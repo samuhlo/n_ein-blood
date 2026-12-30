@@ -1,0 +1,382 @@
+// =============================================================================
+// [CORE] TEXTO EN CELDAS
+// Medir, cortar y partir texto que lleva colores. Las secuencias de escape no
+// ocupan y sobreviven a los cortes: lo que se recorta es siempre lo visible.
+// =============================================================================
+namespace nein.text
+
+@derive(Copy)
+priv struct Token { end: u64, cells: u64, escape: bool }
+
+const ESC: u8 = 27
+
+/// Dónde acaba la secuencia de escape que empieza en `at`.
+priv fn escape_end(b: [u8], at: u64) -> u64 {
+    let n = b.len()
+    if at + 1 >= n { return at + 1 }
+    let kind = b[at + 1]
+    if kind == '[' {
+        let i = at + 2
+        while i < n && b[i] >= 0x30 && b[i] <= 0x3f { i += 1 }
+        while i < n && b[i] >= 0x20 && b[i] <= 0x2f { i += 1 }
+        return if i < n && b[i] >= 0x40 && b[i] <= 0x7e { i + 1 } else { at + 1 }
+    }
+    if kind == ']' || kind == 'P' || kind == '^' || kind == '_' || kind == 'X' {
+        let i = at + 2
+        while i < n {
+            if b[i] == 7 && kind == ']' { return i + 1 }
+            if b[i] == ESC && i + 1 < n && b[i + 1] == '\\' { return i + 2 }
+            if b[i] == ESC && kind == ']' { break }
+            i += 1
+        }
+        return at + 1
+    }
+    let i = at + 1
+    while i < n && b[i] >= 0x20 && b[i] <= 0x2f { i += 1 }
+    if i < n && b[i] >= 0x30 && b[i] <= 0x7e { i + 1 } else { at + 1 }
+}
+
+priv fn token_at(s: str, b: [u8], at: u64) -> Token {
+    let c = b[at]
+    if c == ESC { return Token { end: escape_end(b, at), cells: 0, escape: true } }
+    if c >= 0x20 && c < 0x7f && (at + 1 >= b.len() || b[at + 1] < 0x80) { return Token { end: at + 1, cells: 1, escape: false } }
+    if c < 0x20 || c == 0x7f { return Token { end: at + 1, cells: 0, escape: false } }
+    let end = std.text.next_grapheme(s, at)
+    let piece: view str = s[at..end]
+    Token { end, cells: std.text.grapheme_width(piece), escape: false }
+}
+
+priv fn is_plain(b: [u8]) -> bool {
+    for c in b { if c < 0x20 || c > 0x7e { return false } }
+    true
+}
+
+pub fn width(s: str) -> u64 {
+    let b: [u8] = s
+    if is_plain(b) { return b.len() }
+    let total: u64 = 0
+    let at: u64 = 0
+    while at < b.len() {
+        let t = token_at(s, b, at)
+        total += t.cells
+        at = t.end
+    }
+    total
+}
+
+/// El texto sin secuencias de escape.
+pub fn strip(s: str) -> str {
+    if !s.contains("\u{1b}") { return s.clone() }
+    let b: [u8] = s
+    let out = ""
+    let at: u64 = 0
+    while at < b.len() {
+        if b[at] == ESC { at = escape_end(b, at); continue }
+        let from = at
+        while at < b.len() && b[at] != ESC { at += 1 }
+        out.push(s[from..at])
+    }
+    out
+}
+
+/// Deja `s` en `cells` celdas como mucho; si hubo que cortar, acaba en `tail`.
+pub fn truncate_with(s: str, cells: u64, tail: str) -> str {
+    if width(s) <= cells { return s.clone() }
+    let end = width(tail)
+    if end > cells { return "" }
+    let room = cells - end
+    let b: [u8] = s
+    let out = ""
+    let at: u64 = 0
+    let used: u64 = 0
+    let cut = false
+    while at < b.len() {
+        let t = token_at(s, b, at)
+        if t.escape { out.push(s[at..t.end]) }
+        else if !cut {
+            used += t.cells
+            if used > room { cut = true; out.push(tail) } else { out.push(s[at..t.end]) }
+        }
+        at = t.end
+    }
+    out
+}
+
+pub fn truncate(s: str, cells: u64) -> str { truncate_with(s, cells, "…") }
+
+/// Quita las primeras `cells` celdas y pone `prefix` en su sitio.
+pub fn truncate_left(s: str, cells: u64, prefix: str) -> str {
+    if cells == 0 { return s.clone() }
+    let b: [u8] = s
+    let out = ""
+    let at: u64 = 0
+    let used: u64 = 0
+    let open = false
+    while at < b.len() {
+        let t = token_at(s, b, at)
+        if t.escape || open { out.push(s[at..t.end]) }
+        else {
+            used += t.cells
+            if used > cells { open = true; out.push(prefix); out.push(s[at..t.end]) }
+        }
+        at = t.end
+    }
+    out
+}
+
+/// Las celdas de `from` a antes de `to`, con los colores que les tocan.
+pub fn cut(s: str, from: u64, to: u64) -> str { truncate_left(truncate_with(s, to, ""), from, "") }
+
+pub fn space(cells: u64) -> str { std.text.repeat(" ", cells) }
+
+/// `a - b` sin bajar de cero.
+pub fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+pub fn least(a: u64, b: u64) -> u64 { if a < b { a } else { b } }
+
+pub fn most(a: u64, b: u64) -> u64 { if a > b { a } else { b } }
+
+/// Rellena con espacios hasta `cells`, o recorta si no cabe.
+pub fn pad(s: str, cells: u64) -> str {
+    let shown = truncate(s, cells)
+    let gap = less(cells, width(shown))
+    shown.push(space(gap))
+    shown
+}
+
+pub fn pad_left(s: str, cells: u64) -> str {
+    let gap = space(less(cells, width(s)))
+    "$gap$s"
+}
+
+priv struct Wrap { limit: u64, out: str = "", word: str = "", gap: str = "", used: u64 = 0, word_cells: u64 = 0, gap_cells: u64 = 0 }
+
+fn Wrap.add_gap(mut w: Wrap) {
+    w.used += w.gap_cells
+    w.out.push(w.gap)
+    w.gap = ""
+    w.gap_cells = 0
+}
+
+fn Wrap.add_word(mut w: Wrap) {
+    if w.word.is_empty() { return }
+    w.add_gap()
+    w.used += w.word_cells
+    w.out.push(w.word)
+    w.word = ""
+    w.word_cells = 0
+}
+
+fn Wrap.newline(mut w: Wrap) {
+    w.out.push("\n")
+    w.used = 0
+    w.gap = ""
+    w.gap_cells = 0
+}
+
+fn Wrap.end_line(mut w: Wrap) {
+    if w.word_cells != 0 { return }
+    if w.used + w.gap_cells > w.limit { w.used = 0 } else { w.out.push(w.gap) }
+    w.gap = ""
+    w.gap_cells = 0
+}
+
+/// Parte en líneas de `limit` celdas por los espacios y tras un guion; una palabra más larga se corta.
+pub fn wrap(s: str, limit: u64) -> Vec<str> {
+    if limit < 1 { return s.split("\n") }
+    let b: [u8] = s
+    let w = Wrap { limit }
+    let at: u64 = 0
+    while at < b.len() {
+        let t = token_at(s, b, at)
+        let piece: view str = s[at..t.end]
+        let c = b[at]
+        at = t.end
+        if t.escape { w.word.push(piece); continue }
+        if c == '\n' { w.end_line(); w.add_word(); w.newline(); continue }
+        if c == ' ' || c == '\t' || c == '\r' || piece == "\u{3000}" || piece == "\u{2003}" {
+            w.add_word()
+            w.gap.push(piece)
+            w.gap_cells += t.cells
+            continue
+        }
+        if c == '-' {
+            w.add_gap()
+            if w.used + w.word_cells >= limit { w.word.push("-"); w.word_cells += 1 }
+            else { w.add_word(); w.out.push("-"); w.used += 1 }
+            continue
+        }
+        if c < 0x80 {
+            if w.used == limit { w.newline() }
+            w.word.push(piece)
+            w.word_cells += 1
+            if w.word_cells == limit { w.add_word() }
+            if w.used + w.word_cells + w.gap_cells > limit { w.newline() }
+            continue
+        }
+        if w.word_cells + t.cells > limit { w.add_word() }
+        w.word.push(piece)
+        w.word_cells += t.cells
+        if w.used + w.word_cells + w.gap_cells > limit { w.newline() }
+        if w.word_cells == limit { w.add_word() }
+    }
+    w.end_line()
+    w.add_word()
+    w.out.split("\n")
+}
+
+priv fn hostile(c: u32) -> bool {
+    (c < 0x20 && c != 10) || (c >= 0x7f && c <= 0x9f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+}
+
+/// [AUTH] El texto del modelo, de una herramienta o de un fichero puede traer secuencias que mueven
+/// el cursor o escriben en el portapapeles, y marcas que reordenan lo visible: se quitan antes de pintar.
+pub fn clean(s: str) -> str {
+    let bad = false
+    for ch in s.chars() {
+        let c: u32 = ch
+        if hostile(c) { bad = true; break }
+    }
+    if !bad { return s.clone() }
+    let bare = strip(s)
+    let out = ""
+    for ch in bare.chars() {
+        let c: u32 = ch
+        if c == 9 { out.push("    ") } else if !hostile(c) { out.push_char(ch) }
+    }
+    out
+}
+
+/// Limpia todas las cadenas de un valor.
+pub fn clean_value(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Str(value) => .Str(clean(value))
+        .List(_) => {
+            let o: Vec<str> = [clean_value(one).encode() for one in nein.js.items(v)]
+            nein.js.parse(nein.js.array(o))
+        }
+        .Object { .. } => {
+            let o = nein.js.obj()
+            for key in nein.js.keys(v) { o.raw(key, clean_value(nein.js.child(v, key)).encode()) }
+            nein.js.parse(o.end())
+        }
+        _ => v.clone()
+    }
+}
+
+pub fn one_line(s: str) -> str { std.text.join(s.split_whitespace(), " ") }
+
+/// Los primeros `limit` caracteres, sin partir ninguno.
+pub fn limit_runes(s: str, limit: u64) -> str {
+    if s.len() <= limit { return s.clone() }
+    let n: u64 = 0
+    for (at, _) in std.text.char_indices(s) {
+        if n == limit { return s[0..at].clone() }
+        n += 1
+    }
+    s.clone()
+}
+
+pub fn runes(s: str) -> u64 { std.text.char_count(s) }
+
+pub fn drop_last(s: str) -> str {
+    if s.is_empty() { return "" }
+    let at = s.len() - 1
+    while !s.is_char_boundary(at) { at -= 1 }
+    s[0..at].clone()
+}
+
+/// Recorta por caracteres y acaba en puntos suspensivos.
+pub fn clip(s: str, room: u64) -> str {
+    if room == 0 { return "" }
+    if runes(s) <= room { return s.clone() }
+    let out = limit_runes(s, room - 1)
+    out.push("…")
+    out
+}
+
+/// Corta por caracteres y deja dicho que se cortó.
+pub fn cut_note(s: str, limit: u64) -> str {
+    if runes(s) <= limit { s.clone() } else { "${limit_runes(s, limit)}…[cut]" }
+}
+
+pub fn plural(count: u64, one: str, many: str) -> str { if count == 1 { "1 $one" } else { "$count $many" } }
+
+pub fn line_count(s: str) -> u64 {
+    let end = s.len()
+    while end > 0 && s.byte(end - 1) == '\n' { end -= 1 }
+    if end == 0 { return 0 }
+    let n: u64 = 1
+    for i in 0..end { if s.byte(i) == '\n' { n += 1 } }
+    n
+}
+
+pub fn last_line(s: str) -> str {
+    let last = ""
+    for line in s.split("\n") { if !line.trim().is_empty() { last = line.clone() } }
+    one_line(clean(last))
+}
+
+/// Minúsculas y sin tildes, para comparar lo que escribe una persona.
+pub fn fold(s: str) -> str {
+    let out = ""
+    for ch in std.text.lower(s).chars() {
+        let c: u32 = ch
+        if c >= 0x300 && c <= 0x36f { continue }
+        if c < 0x80 { out.push_char(ch); continue }
+        if std.text.decompose(ch) is .Some(.Pair(base, mark)) {
+            let m: u32 = mark
+            if m >= 0x300 && m <= 0x36f { out.push_char(base); continue }
+        }
+        out.push_char(ch)
+    }
+    out
+}
+
+pub fn first_line(s: str) -> str { if s.split("\n").get_view(0) is .Some(line) { line.trim() } else { "" } }
+
+/// Miles con punto, como en castellano.
+pub fn thousands(n: u64) -> str {
+    let raw = "$n"
+    let out = ""
+    for i in 0..raw.len() {
+        if i > 0 && (raw.len() - i) % 3 == 0 { out.push(".") }
+        out.push(raw[i..i + 1])
+    }
+    out
+}
+
+pub fn after(s: str, prefix: str) -> str { if s.starts_with(prefix) { s[prefix.len()..].clone() } else { s.clone() } }
+
+pub fn last_of(s: str, sep: str) -> str {
+    let at = std.text.rfind(s, sep) ?? return s.clone()
+    s[at + sep.len()..].clone()
+}
+
+test "los colores no ocupan y sobreviven al corte" {
+    let red = "\u{1b}[31mhola mundo\u{1b}[0m"
+    assert width(red) == 10 && strip(red) == "hola mundo"
+    assert truncate(red, 5) == "\u{1b}[31mhola…\u{1b}[0m"
+    assert truncate_left("abcdef", 2, "…") == "…cdef"
+    assert cut("abcdef", 1, 4) == "bcd"
+    assert pad("ab", 4) == "ab  " && width("日本") == 4 && width("👩‍👩‍👧") == 2
+}
+
+test "se parte por palabras y una larga se corta" {
+    assert wrap("uno dos tres", 7) == ["uno dos", "tres"]
+    assert wrap("abcdefgh", 3) == ["abc", "def", "gh"]
+    assert wrap("a\n\nb", 5) == ["a", "", "b"]
+    assert wrap("bien-hecho", 6) == ["bien-", "hecho"]
+}
+
+test "lo hostil se quita antes de pintar" {
+    assert clean("a\u{1b}]52;c;eA==\u{7}b\tc\u{202e}d\r\n") == "ab    cd\n"
+    assert clean_value(nein.js.parse("{\"a\":[\"x\\u001b[2J\"],\"n\":1}")).encode() == "{\"a\":[\"x\"],\"n\":1}"
+}
+
+test "auxiliares de texto" {
+    assert fold("Añade SESIÓN") == "anade sesion"
+    assert clip("abcdef", 4) == "abc…" && drop_last("añ") == "a"
+    assert line_count("a\nb\n\n") == 2 && last_line("a\n b  c \n\n") == "b c"
+    assert thousands(1234567) == "1.234.567" && plural(1, "a", "b") == "1 a"
+}

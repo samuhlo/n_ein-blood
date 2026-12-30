@@ -1,0 +1,10 @@
+// [API] LA RED
+// Los servicios que necesita una petición. `http://` y las direcciones privadas
+// solo se admiten contra el servidor simulado de esta máquina.
+namespace nein.web
+
+pub layer Net = { std.sys.Net.Live, std.sys.Poll.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live, std.tasks.PoolTasks }
+
+pub fn config(local: bool) -> http.ClientReactorConfig {
+    http.ClientReactorConfig { allow_http: local, allow_private_ips: local, idle_pool_timeout_ms: 90_000 }
+}

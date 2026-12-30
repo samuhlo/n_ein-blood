@@ -1,0 +1,78 @@
+// =============================================================================
+// [CORE] EXPRESIONES REGULARES
+// Los patrones de n_ein pasan casi tal cual. `(?!…)` y `(?<=…)` van por el motor
+// PCRE del paquete; el resto, por el lineal.
+// =============================================================================
+namespace nein.re
+
+fn lookaround(pattern: str) -> bool { pattern.contains("(?=") || pattern.contains("(?!") || pattern.contains("(?<=") || pattern.contains("(?<!") }
+
+fn compile(pattern: str) -> Option<regex.Matcher> {
+    (try regex.Matcher.compile(pattern, regex.CompileOptions { budget: .Runtime })).ok()
+}
+
+/// Un patrón que no compila no casa: los tests de cada patrón lo detectan.
+pub fn hits(pattern: str, s: str) -> bool {
+    if lookaround(pattern) {
+        return if (try regex.compile_pcre(pattern)) is .Ok(m) { m.is_match(s) } else { false }
+    }
+    if compile(pattern) is .Some(m) { regex.is_match(m, s) } else { false }
+}
+
+/// Si el patrón compila: para comprobarlos todos en los tests.
+pub fn compiles(pattern: str) -> bool {
+    if lookaround(pattern) { (try regex.compile_pcre(pattern)).is_ok() } else { compile(pattern).is_some() }
+}
+
+/// El texto de cada grupo de la primera coincidencia; el 0 es la coincidencia entera y un grupo ausente, vacío.
+pub fn groups(pattern: str, s: str) -> Option<Vec<str>> {
+    let m = compile(pattern) ?? return .None
+    let c = m.captures(s) ?? return .None
+    .Some(texts_of(c, s))
+}
+
+fn texts_of(c: regex.Captures, s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..c.len() {
+        out.push(if c.get(i) is .Some(span) { s[span.lo..span.hi].clone() } else { "" })
+    }
+    out
+}
+
+pub fn all(pattern: str, s: str) -> Vec<Vec<str>> {
+    if compile(pattern) is .Some(m) { [texts_of(c, s) for c in m.captures_all(s)] } else { [] }
+}
+
+/// Dónde empieza y acaba la primera coincidencia.
+pub fn span(pattern: str, s: str) -> Option<(u64, u64)> {
+    let m = compile(pattern) ?? return .None
+    let c = m.captures(s) ?? return .None
+    let whole = c.get(0) ?? return .None
+    .Some((whole.lo, whole.hi))
+}
+
+/// Cambia cada coincidencia por lo que devuelve `with` para sus grupos.
+pub fn replace(pattern: str, s: str, with: Vec<str> -> str) -> str {
+    let m = compile(pattern) ?? return s.clone()
+    let out = ""
+    let at: u64 = 0
+    for c in m.captures_all(s) {
+        if c.get(0) is .Some(whole) {
+            out.push(s[at..whole.lo])
+            out.push(with(texts_of(c, s)))
+            at = whole.hi
+        }
+    }
+    out.push(s[at..])
+    out
+}
+
+pub fn drop(pattern: str, s: str) -> str { replace(pattern, s) { _ => "" } }
+
+test "grupos, sustitución y miradas" {
+    assert hits("^a+$", "aaa") && !hits("^a+$", "ab")
+    assert groups("(\\w+)=(\\w+)?", "x=") == .Some(["x=", "x", ""])
+    assert replace("(\\d+)", "a1b22") { g => "<${g[1]}>" } == "a<1>b<22>"
+    assert hits("^\\+(?!\\+\\+)", "+uno") && !hits("^\\+(?!\\+\\+)", "+++ b/x")
+    assert all("[a-z]+", "ab 1 cd").len() == 2
+}
