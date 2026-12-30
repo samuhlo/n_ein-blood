@@ -1,0 +1,154 @@
+// =============================================================================
+// [CORE] MOTOR DE LA SESIÓN
+// La interfaz pinta y recoge teclas; el motor lleva el bucle, las sesiones, los
+// modelos y las herramientas, en su propia tarea. Entre ambos solo cruzan
+// órdenes y eventos. El texto de los eventos llega limpio de secuencias de control.
+// =============================================================================
+namespace nein.engine
+
+pub struct Command { pub name: str, pub description: str }
+
+pub struct Stats {
+    pub session: str = ""
+    pub path: str = ""
+    pub model: str = ""
+    pub thinking: str = ""
+    /// Negativo mientras no se sabe, como justo después de compactar.
+    pub context_percent: i64 = -1
+    /// Los tokens que el modelo lleva escritos en toda la sesión.
+    pub output: u64 = 0
+}
+
+@derive(Copy, Eq)
+pub enum Method { Confirm, Select, Input, Editor }
+
+pub struct Question {
+    pub id: u64
+    pub method: Method
+    pub title: str
+    pub message: str = ""
+    pub options: Vec<str> = []
+    pub placeholder: str = ""
+    pub prefill: str = ""
+}
+
+/// Sin valor cancela: es lo seguro.
+@derive(Eq)
+pub enum Answer { None, Confirmed(bool), Value(str) }
+
+@derive(Copy, Eq)
+pub enum Level { Info, Warning, Error }
+
+pub enum Event {
+    User(str)
+    Route { model: str, thinking: str, job: str }
+    Queue(Vec<str>)
+    Text { block: u64, text: str }
+    Thinking { block: u64, text: str }
+    Message { blocks: Vec<nein.responses.Block>, stop: str, error: str }
+    ToolStart { id: str, name: str, args: str }
+    ToolEnd { id: str, name: str, output: str, details: str, failed: bool, ran: bool }
+    Question(Question)
+    /// La pregunta ya no espera respuesta.
+    Withdrawn(u64)
+    Notice { level: Level, text: str }
+    Status { key: str, text: str }
+    Retrying { attempt: u64, max: u64, delay_ms: u64, error: str }
+    Retried { success: bool, error: str }
+    Compacting
+    Compacted { aborted: bool, error: str, before: u64, after: u64 }
+    Settled { aborted: bool }
+    Stats(Stats)
+    Commands(Vec<Command>)
+    Models(Vec<nein.catalog.Model>)
+    /// La sesión pasa a ser otra: su conversación, como los eventos que la habrían contado.
+    History { stats: Stats, events: Vec<Event> }
+    Exited(str)
+}
+
+/// Lo que la interfaz pide al motor. Los encargos van por la cola de `Desk`.
+pub enum Order {
+    /// Hay algo en la cola.
+    Go
+    Slash { name: str, args: str }
+    NewSession
+    Open(str)
+    Compact(str)
+    Model { id: str, thinking: str }
+    /// Los modelos guardados han cambiado.
+    Reload
+    Quit
+}
+
+/// Lo que comparten las dos tareas y se puede cambiar con un turno en marcha.
+pub struct Desk {
+    /// Encargos que esperan a que acaben las herramientas en curso.
+    pub waiting: Vec<str> = []
+    pub mode: nein.guard.Mode = .Auto
+    pub bypass: bool = false
+    /// Un turno en marcha.
+    pub busy: bool = false
+}
+
+/// El hilo entre las dos tareas, visto desde el motor.
+pub linear struct Port {
+    pub out: std.sync.Sink<Event>
+    pub wake: std.sys.Waker
+    pub desk: std.sync.Shared<std.sync.Mutex<Desk>>
+    pub answers: std.sync.Channel<(u64, Answer)>
+    pub orders: std.sync.Channel<Order>
+    /// Cada mensaje interrumpe el turno en marcha.
+    pub stops: std.sync.Channel<()>
+    /// Hay alguien delante que puede contestar.
+    pub ui: bool
+}
+
+pub fn Port.tell(p: Port, move e: Event) {
+    let _ = p.out.send(move e)
+    p.wake.wake()
+}
+
+pub fn Port.notice(p: Port, level: Level, text: str) { p.tell(.Notice { level, text: nein.text.clean(text) }) }
+
+pub fn Port.status(p: Port, key: str, text: str) { p.tell(.Status { key: key.clone(), text: nein.text.clean(text) }) }
+
+pub fn Port.mode(p: Port) -> nein.guard.Mode { p.desk.with_mutex { d => d.mode } }
+
+/// Pregunta y espera. Interrumpir el turno, o no tener a quién preguntar, es no contestar.
+pub fn Port.ask(p: Port, move q: Question) -> Answer needs { std.sys.Random } {
+    if !p.ui { return .None }
+    q.id = std.bytes.load_u32_le(std.sys.Random.bytes(4) ?? [1, 0, 0, 0], 0).to_u64()
+    let id = q.id
+    p.tell(.Question(move q))
+    loop {
+        let (to, answer) = p.answers.recv() catch { std.sync.ChannelClosed { .. } => {
+            p.tell(.Withdrawn(id))
+            return .None
+        } }
+        if to == id { return answer }
+    }
+}
+
+pub fn Port.select(p: Port, title: str, options: Vec<str>) -> str needs { std.sys.Random } {
+    match p.ask(Question { id: 0, method: .Select, title: nein.text.clean(title), options: [nein.text.clean(one) for one in options] }) {
+        .Value(chosen) => chosen
+        _ => ""
+    }
+}
+
+pub fn Port.input(p: Port, title: str, placeholder: str) -> str needs { std.sys.Random } {
+    match p.ask(Question { id: 0, method: .Input, title: nein.text.clean(title), placeholder: placeholder.clone() }) {
+        .Value(text) => text.trim()
+        _ => ""
+    }
+}
+
+pub fn Port.release(move p: Port) {
+    let Port { out, wake, desk, answers, orders, stops, .. } = move p
+    std.sync.Sink.release(move out)
+    std.sys.Waker.release(move wake)
+    std.sync.Shared.release_mutex(move desk)
+    std.sync.Channel.release(move answers)
+    std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move stops)
+}

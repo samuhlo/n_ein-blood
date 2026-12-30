@@ -1,0 +1,302 @@
+// =============================================================================
+// [API] RESPONSES API DE OPENAI
+// Una petición y su respuesta en streaming. Con el plan de ChatGPT hay que
+// mandar `store: false`, `stream: true` y la conversación entera cada vez.
+// Las herramientas van en un elemento `additional_tools` al principio.
+// =============================================================================
+namespace nein.responses
+
+pub struct Ask {
+    pub model: str
+    pub effort: str
+    pub instructions: str
+    /// Elementos de `input` ya codificados.
+    pub input: Vec<str>
+    /// Lista de herramientas ya codificada; vacía, sin herramientas.
+    pub tools: str = ""
+    /// Las conversaciones con la misma clave comparten la caché del prompt.
+    pub cache_key: str = ""
+}
+
+pub enum Delta {
+    Text { block: u64, text: str }
+    Thinking { block: u64, text: str }
+}
+
+pub struct Usage { pub input: u64 = 0, pub cached: u64 = 0, pub output: u64 = 0, pub reasoning: u64 = 0 }
+
+pub struct Call { pub id: str, pub name: str, pub args: str }
+
+pub struct Block { pub index: u64, pub thinking: bool, pub text: str }
+
+pub struct Reply {
+    /// Los elementos de la respuesta tal como llegaron: se devuelven así en la petición siguiente.
+    pub items: Vec<str> = []
+    pub blocks: Vec<Block> = []
+    pub calls: Vec<Call> = []
+    pub usage: Usage = Usage {}
+    /// `stop` o `length`.
+    pub stop: str = "stop"
+    pub limits: Vec<(str, str)> = []
+}
+
+pub enum Trouble {
+    Cancelled
+    /// La sesión no vale: hay que volver a entrar.
+    Auth(str)
+    /// Se agotó la cuota. `resets` en milisegundos, si se sabe.
+    Limit { message: str, resets: Option<i64> }
+    /// Un fallo pasajero: se puede repetir la petición.
+    Retry { message: str, after_ms: u64 }
+    /// La conversación no cabe en el modelo.
+    TooLong(str)
+    Refused(str)
+}
+
+pub fn Trouble.message(t: Trouble) -> str {
+    match t {
+        .Cancelled => "interrumpido"
+        .Auth(m) | .TooLong(m) | .Refused(m) => m.clone()
+        .Limit { message, .. } | .Retry { message, .. } => message.clone()
+    }
+}
+
+pub fn user_item(text: str) -> str {
+    "{\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":${nein.js.quoted(text)}}]}"
+}
+
+pub fn developer_item(text: str) -> str { "{\"role\":\"developer\",\"content\":${nein.js.quoted(text)}}" }
+
+pub fn output_item(call: str, output: str) -> str {
+    let shown = if output.trim().is_empty() { "(no tool output)" } else { output.clone() }
+    "{\"type\":\"function_call_output\",\"call_id\":${nein.js.quoted(call)},\"output\":${nein.js.quoted(shown)}}"
+}
+
+/// Una imagen que lee una herramienta viaja dentro de su resultado.
+pub fn image_item(call: str, note: str, mime: str, data: str) -> str {
+    let text = "{\"type\":\"input_text\",\"text\":${nein.js.quoted(note)}}"
+    let image = "{\"type\":\"input_image\",\"detail\":\"auto\",\"image_url\":\"data:$mime;base64,$data\"}"
+    "{\"type\":\"function_call_output\",\"call_id\":${nein.js.quoted(call)},\"output\":[$text,$image]}"
+}
+
+pub fn body(ask: Ask) -> str {
+    let o = nein.js.obj()
+    o.str("model", ask.model)
+    let input: Vec<str> = []
+    if !ask.tools.is_empty() { input.push("{\"type\":\"additional_tools\",\"role\":\"developer\",\"tools\":${ask.tools}}") }
+    if !ask.instructions.is_empty() { input.push(developer_item(ask.instructions)) }
+    input.append_cloned(ask.input)
+    o.raw("input", nein.js.array(input))
+    o.bool("stream", true)
+    o.bool("store", false)
+    if !ask.cache_key.is_empty() { o.str("prompt_cache_key", nein.text.limit_runes(ask.cache_key, 64)) }
+    if ask.effort == "off" || ask.effort.is_empty() { o.raw("reasoning", "{\"effort\":\"none\"}") }
+    else {
+        o.raw("reasoning", "{\"effort\":${nein.js.quoted(ask.effort)},\"summary\":\"auto\"}")
+        o.raw("include", "[\"reasoning.encrypted_content\"]")
+    }
+    if !ask.tools.is_empty() { o.bool("parallel_tool_calls", true) }
+    o.end()
+}
+
+// -----------------------------------------------------------------------------
+// LO QUE LLEGA
+// -----------------------------------------------------------------------------
+
+/// Un error de la API, sea del servidor de entrada (`detail`) o de Responses (`error`).
+pub fn trouble_of(status: u64, body: str, retry_after: Option<u64>) -> Trouble {
+    let v = nein.js.parse(body)
+    let e = nein.js.child(v, "error")
+    let code = nein.js.text(e, "code")
+    if code.is_empty() { code = nein.js.text(e, "type") }
+    let said = nein.js.text(e, "message")
+    if said.is_empty() { said = nein.js.text(v, "detail") }
+    if said.is_empty() { said = nein.text.limit_runes(body.trim(), 300) }
+    let message = nein.text.clean(if code.is_empty() { "$status $said" } else { "$code: $said" }).trim()
+    if code.contains("usage_limit") || code == "insufficient_quota" || code == "usage_not_included" {
+        let at = nein.js.whole(e, "resets_at")
+        return .Limit { message, resets: if at is .Some(s) { .Some(s * 1000) } else { .None } }
+    }
+    if code == "context_length_exceeded" || said.contains("context window") { return .TooLong(message) }
+    if status == 401 || code == "subscription_sharing_invalid_user" { return .Auth(message) }
+    if status == 408 || status == 409 || status == 429 || status >= 500 || code == "server_error" || code == "rate_limit_exceeded" || code == "server_is_overloaded" {
+        return .Retry { message, after_ms: (retry_after ?? 0) * 1000 }
+    }
+    .Refused(message)
+}
+
+/// Lo que va llegando de una respuesta, evento a evento.
+pub struct Stream { pub reply: Reply = Reply {}, pub done: bool = false }
+
+fn Stream.grow(mut s: Stream, index: u64, thinking: bool, text: str) {
+    for one in mut s.reply.blocks {
+        if one.index == index { one.text.push(text); return }
+    }
+    s.reply.blocks.push(Block { index, thinking, text: text.clone() })
+}
+
+fn Stream.settle(mut s: Stream, index: u64, thinking: bool, text: str) {
+    for one in mut s.reply.blocks {
+        if one.index == index { if !text.is_empty() { one.text = text.clone() }; return }
+    }
+    if !text.is_empty() { s.reply.blocks.push(Block { index, thinking, text: text.clone() }) }
+}
+
+fn joined(parts: Vec<std.json.Value>, sep: str) -> str {
+    let out: Vec<str> = []
+    for one in parts {
+        let text = nein.js.text(one, "text")
+        out.push(if text.is_empty() { nein.js.text(one, "refusal") } else { text })
+    }
+    std.text.join(out, sep)
+}
+
+/// Aplica un evento y devuelve lo que hay que enseñar.
+pub fn Stream.take(mut s: Stream, data: str) -> Option<Delta> fails { Trouble } {
+    let v = nein.js.parse(data)
+    let kind = nein.js.text(v, "type")
+    let index = nein.js.count(v, "output_index")
+    match kind {
+        "response.output_text.delta" | "response.refusal.delta" => {
+            let text = nein.js.text(v, "delta")
+            s.grow(index, false, text)
+            return .Some(.Text { block: index, text })
+        }
+        "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
+            let text = nein.js.text(v, "delta")
+            s.grow(index, true, text)
+            return .Some(.Thinking { block: index, text })
+        }
+        "response.reasoning_summary_part.done" => {
+            s.grow(index, true, "\n\n")
+            return .Some(.Thinking { block: index, text: "\n\n" })
+        }
+        "response.output_item.done" => {
+            let item = nein.js.child(v, "item")
+            s.reply.items.push(item.encode())
+            match nein.js.text(item, "type") {
+                "message" => s.settle(index, false, joined(nein.js.list(item, "content"), ""))
+                "reasoning" => {
+                    let summary = joined(nein.js.list(item, "summary"), "\n\n")
+                    s.settle(index, true, if summary.is_empty() { joined(nein.js.list(item, "content"), "\n\n") } else { summary })
+                }
+                "function_call" => s.reply.calls.push(Call { id: nein.js.text(item, "call_id"), name: nein.js.text(item, "name"), args: nein.js.text(item, "arguments") })
+                _ => ()
+            }
+        }
+        "response.completed" | "response.incomplete" => {
+            let r = nein.js.child(v, "response")
+            let u = nein.js.child(r, "usage")
+            s.reply.usage = Usage {
+                input: nein.js.count(u, "input_tokens")
+                cached: nein.js.count(nein.js.child(u, "input_tokens_details"), "cached_tokens")
+                output: nein.js.count(u, "output_tokens")
+                reasoning: nein.js.count(nein.js.child(u, "output_tokens_details"), "reasoning_tokens")
+            }
+            s.done = true
+            if kind == "response.incomplete" {
+                let why = nein.js.text(nein.js.child(r, "incomplete_details"), "reason")
+                if why != "max_output_tokens" { fail .Refused("respuesta incompleta: ${if why.is_empty() { "sin motivo" } else { why }}") }
+                s.reply.stop = "length"
+            }
+        }
+        "response.failed" => {
+            let r = nein.js.child(v, "response")
+            fail trouble_of(0, "{\"error\":${nein.js.child(r, "error").encode()}}", .None)
+        }
+        "error" => {
+            let inner = nein.js.child(v, "error")
+            fail trouble_of(0, "{\"error\":${if inner.is_null() { v.encode() } else { inner.encode() }}}", .None)
+        }
+        _ => ()
+    }
+    .None
+}
+
+fn from_client(e: http.ClientError) -> Trouble {
+    match e {
+        http.ClientError.Request { kind: .Cancelled, .. } => .Cancelled
+        http.ClientError.Request { kind: .Insecure, .. } | http.ClientError.Request { kind: .PrivateAddress { .. }, .. } => .Refused(e.describe())
+        // BLINDAJE -> Un corte de red no dice si la petición llegó, pero sin `store` repetirla no deja nada a medias.
+        _ => .Retry { message: e.describe(), after_ms: 0 }
+    }
+}
+
+const READ: u64 = 65_536
+
+fn slurp(mut body: http.BodyHandle) -> str needs { http.Client } {
+    let all = std.bytes.Bytes.new()
+    while all.len() < 1_000_000 {
+        let chunk = http.Client.read_body(mut body, READ) ?? break
+        all.push_bytes(chunk.data)
+        if chunk.done { break }
+    }
+    all.into_str_lossy()
+}
+
+fn request(base: str, token: str, ask: Ask, session: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    http.ClientRequest.post("$base/responses")
+        .with_bearer(token)?
+        .with_header("Accept", "text/event-stream")?
+        .with_header("session-id", session)?
+        .with_header("User-Agent", "n_ein-blood")?
+        .with_json_body(body(ask))
+        .with_timeout(http.ClientTimeout { connect_ms: 15_000, headers_ms: 300_000, total_ms: 0, idle_ms: 300_000 })
+}
+
+/// Pide una respuesta y va contando lo que llega.
+pub fn respond(base: str, token: str, ask: Ask, session: str, told: Delta -> ()) -> Reply needs { http.Client } fails { Trouble } {
+    let req = request(base, token, ask, session) catch { _ => fail .Auth("la credencial guardada no es válida") }
+    let opened = http.Client.open(req) catch { e => fail from_client(e) }
+    let (status, headers, handle) = opened.into_parts()
+    defer http.Client.close_body_quiet(move handle)
+    if status != 200 {
+        let after: Option<u64> = if headers.get("retry-after") is .Some(s) { (try std.text.parse_u64(s)).ok() } else { .None }
+        fail trouble_of(status.to_u64(), slurp(mut handle), after)
+    }
+    let parser = http.SseParser.new()
+    let stream = Stream {}
+    for one in headers.entries() {
+        if one.name.starts_with("x-codex-") || one.name.starts_with("x-ratelimit-") { stream.reply.limits.push((std.text.lower(one.name), std.text.from_utf8_lossy(one.value))) }
+    }
+    while !stream.done {
+        let chunk = http.Client.read_body(mut handle, READ) catch { e => fail from_client(e) }
+        let at: u64 = 0
+        loop {
+            let ev = parser.step(chunk.data, mut at) catch { http.BadReply { .. } => fail .Retry { message: "respuesta ilegible", after_ms: 0 } }
+            let .Some(event) = ev else { break }
+            if stream.take(event.data)? is .Some(delta) { told(delta) }
+        }
+        if chunk.done { break }
+    }
+    if !stream.done { fail .Retry { message: "la respuesta se cortó antes de terminar", after_ms: 0 } }
+    stream.reply
+}
+
+test "la petición lleva herramientas, instrucciones y conversación en su sitio" {
+    let ask = Ask { model: "m", effort: "high", instructions: "haz", input: [user_item("hola \"tú\"")], tools: "[{\"type\":\"function\",\"name\":\"read\"}]", cache_key: "k" }
+    let v = nein.js.parse(body(ask))
+    let input = nein.js.list(v, "input")
+    assert input.len() == 3 && nein.js.text(input[0], "type") == "additional_tools" && nein.js.text(input[1], "content") == "haz"
+    assert nein.js.has(v, "store") && !nein.js.flag(v, "store") && nein.js.flag(v, "stream")
+    assert nein.js.text(nein.js.child(v, "reasoning"), "effort") == "high"
+}
+
+test "una respuesta en trozos acaba en texto, llamadas y consumo" {
+    let s = Stream {}
+    assert s.take("{\"type\":\"response.reasoning_summary_text.delta\",\"output_index\":0,\"delta\":\"pienso\"}")? is .Some(.Thinking { .. })
+    let _ = s.take("{\"type\":\"response.output_text.delta\",\"output_index\":1,\"delta\":\"ho\"}")?
+    let _ = s.take("{\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"hola\"}]}}")?
+    let _ = s.take("{\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"read\",\"arguments\":\"{}\"}}")?
+    let _ = s.take("{\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"output_tokens\":4,\"input_tokens_details\":{\"cached_tokens\":8}}}}")?
+    assert s.done && s.reply.blocks.len() == 2 && s.reply.blocks[1].text == "hola" && s.reply.blocks[0].text == "pienso"
+    assert s.reply.calls.len() == 1 && s.reply.calls[0].id == "c1" && s.reply.items.len() == 2 && s.reply.usage.cached == 8
+}
+
+test "cada error va a su salida" {
+    assert trouble_of(429, "{\"error\":{\"code\":\"subscription_sharing_usage_limit_exceeded\",\"message\":\"x\",\"resets_at\":5}}", .None) is .Limit { resets: .Some(5000), .. }
+    assert trouble_of(401, "{\"detail\":\"no\"}", .None) is .Auth(_)
+    assert trouble_of(503, "", .Some(2)) is .Retry { after_ms: 2000, .. }
+    assert trouble_of(400, "{\"error\":{\"code\":\"context_length_exceeded\",\"message\":\"x\"}}", .None) is .TooLong(_)
+    assert trouble_of(400, "{\"error\":{\"code\":\"otra\",\"message\":\"x\"}}", .None) is .Refused(_)
+}

@@ -1,0 +1,98 @@
+// =============================================================================
+// [DATA] MODELOS QUE SE PUEDEN USAR
+// La lista que da OpenAI para la cuenta, y otra de partida para trabajar antes
+// de pedirla o sin conexión. El proveedor va delante del nombre, como en n_ein.
+// =============================================================================
+namespace nein.catalog
+
+pub const PROVIDER: str = "openai"
+
+pub struct Model { pub id: str, pub name: str, pub context: u64 = 272_000, pub levels: Vec<str> = [] }
+
+fn gpt(id: str, name: str, silent: bool) -> Model {
+    let levels: Vec<str> = if silent { ["off"] } else { [] }
+    levels.append_move(["low", "medium", "high", "xhigh", "max"])
+    Model { id: id.clone(), name: name.clone(), levels }
+}
+
+pub fn builtin() -> Vec<Model> {
+    [
+        gpt("gpt-6.3-astra", "GPT-6.3 Astra", false),
+        gpt("gpt-6.2-sol", "GPT-6.2 Sol", false),
+        gpt("gpt-6.1-sol", "GPT-6.1 Sol", false),
+        gpt("gpt-6.1-terra", "GPT-6.1 Terra", true),
+        gpt("gpt-6-luna", "GPT-6 Luna", true),
+    ]
+}
+
+/// `openai/gpt-6.2-sol` → `gpt-6.2-sol`.
+pub fn bare(full: str) -> str { nein.text.after(full, "openai/") }
+
+pub fn full(id: str) -> str { "$PROVIDER/$id" }
+
+pub fn find(models: Vec<Model>, id: str) -> Option<Model> {
+    let wanted = bare(id)
+    for one in models { if one.id == wanted { return .Some(one.clone()) } }
+    .None
+}
+
+/// La respuesta de `GET /v1/models`. Solo entran los que la cuenta enseña.
+pub fn from_reply(body: str) -> Vec<Model> {
+    let v = nein.js.parse(body)
+    let known = builtin()
+    let out: Vec<Model> = []
+    let listed = nein.js.list(v, "models")
+    if listed.is_empty() { listed = nein.js.list(v, "data") }
+    for one in listed {
+        let slug = nein.js.text(one, "slug")
+        let id = if slug.is_empty() { nein.js.text(one, "id") } else { slug }
+        let shown = nein.js.text(one, "visibility")
+        if id.is_empty() || !(shown.is_empty() || shown == "list") { continue }
+        let base = find(known, id) ?? Model { id: id.clone(), name: id.clone(), levels: ["low", "medium", "high"] }
+        let name = nein.js.text(one, "display_name")
+        if !name.is_empty() { base.name = name }
+        let context = nein.js.count(one, "context_window")
+        if context > 0 { base.context = context }
+        let levels: Vec<str> = []
+        for level in nein.js.list(one, "supported_reasoning_levels") {
+            let effort = nein.js.text(level, "effort")
+            let named = if effort.is_empty() { level.as_str() ?? "" } else { effort }
+            if named == "none" { levels.push("off") } else if !named.is_empty() { levels.push(named) }
+        }
+        if !levels.is_empty() { base.levels = levels }
+        out.push(base)
+    }
+    out
+}
+
+/// El esfuerzo pedido, o el más cercano que el modelo admita.
+pub fn clamp(m: Model, level: str) -> str {
+    nearest(m.levels, level)
+}
+
+const ORDER: [str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+fn rank(level: str) -> u64 {
+    for i in 0..ORDER.len() { if ORDER[i] == level { return i } }
+    3
+}
+
+fn nearest(levels: Vec<str>, level: str) -> str {
+    if levels.is_empty() || levels.contains(level) { return level.clone() }
+    let want = rank(level)
+    let best = levels[0].clone()
+    let gap: u64 = 99
+    for one in levels {
+        let at = rank(one)
+        let far = if at > want { at - want } else { want - at }
+        if far < gap { gap = far; best = one.clone() }
+    }
+    best
+}
+
+test "la lista de la cuenta manda sobre la de partida" {
+    let list = from_reply("{\"models\":[{\"slug\":\"gpt-6.2-sol\",\"display_name\":\"Sol\",\"visibility\":\"list\",\"context_window\":500000,\"supported_reasoning_levels\":[{\"effort\":\"low\"},{\"effort\":\"high\"}]},{\"slug\":\"oculto\",\"visibility\":\"hide\"},{\"slug\":\"nuevo\",\"visibility\":\"list\"}]}")
+    assert list.len() == 2 && list[0].context == 500_000 && list[0].levels == ["low", "high"] && list[1].name == "nuevo"
+    assert clamp(list[0], "xhigh") == "high" && clamp(list[0], "off") == "low"
+    assert find(builtin(), "openai/gpt-6-luna").is_some() && find(builtin(), "otro/x").is_none()
+}

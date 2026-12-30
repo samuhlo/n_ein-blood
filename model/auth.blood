@@ -1,0 +1,371 @@
+// =============================================================================
+// [AUTH] ENTRAR CON CHATGPT
+// Sign in with ChatGPT para programas que corren en local: cliente público, sin
+// secreto, con PKCE y vuelta por 127.0.0.1. La credencial es solo de este
+// programa y vive en un fichero que solo lee su dueño; nunca se escribe en un
+// log ni en un mensaje. El token se renueva solo, y de uno en uno: cada
+// renovación invalida el anterior.
+// =============================================================================
+namespace nein.auth
+
+pub struct Servers { pub api: str = "https://api.openai.com/v1", pub auth: str = "https://auth.openai.com" }
+
+const RESOURCE: str = "https://api.openai.com/v1"
+const FIRST_CLIENT: str = "dynamic_agent_client"
+const DIRECT: str = "chatgpt.tokens.use.direct"
+const SCOPE: str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+const CALLBACK: str = "/auth/callback"
+const PORT: u16 = 1455
+// Se renueva antes de caducar: una petición no empieza con un token a punto de morir.
+const MARGIN_MS: i64 = 180_000
+const WAIT_NS: u64 = 600_000_000_000
+
+pub enum Fault {
+    /// No hay sesión, o la que hay ya no vale.
+    SignedOut(str)
+    /// Red o servidor: la credencial sigue valiendo.
+    Unreachable(str)
+    Refused(str)
+    Cancelled
+}
+
+pub fn Fault.message(f: Fault) -> str {
+    match f {
+        .SignedOut(m) | .Unreachable(m) | .Refused(m) => m.clone()
+        .Cancelled => "cancelado"
+    }
+}
+
+pub struct Login {
+    pub email: str
+    pub subject: str
+    pub client: str
+    pub host: str
+    pub id_token: str
+    pub access: str
+    pub refresh: str
+    pub scopes: Vec<str>
+    pub expires: i64
+}
+
+/// GUARD -> Los servidores solo se cambian por uno de esta máquina: el token no puede acabar en otro sitio.
+pub fn servers(h: nein.home.Home) -> Servers {
+    let local = h.var("N_EIN_MOCK_URL")
+    if !nein.re.hits(r"^http://127\.0\.0\.1:\d{1,5}$", local) { return Servers {} }
+    Servers { api: "$local/v1", auth: local }
+}
+
+pub fn path(h: nein.home.Home) -> str { h.path("auth.json") }
+
+pub fn load(h: nein.home.Home) -> Option<Login> needs { std.sys.Fs } {
+    let v = nein.js.parse(nein.home.read(path(h)) ?? return .None)
+    let l = Login {
+        email: nein.js.text(v, "email"), subject: nein.js.text(v, "subject"), client: nein.js.text(v, "client_id"), host: nein.js.text(v, "ext_agent_host_id")
+        id_token: nein.js.text(v, "id_token"), access: nein.js.text(v, "access_token"), refresh: nein.js.text(v, "refresh_token"), scopes: nein.js.texts(v, "scopes"), expires: nein.js.whole(v, "expires_at") ?? 0
+    }
+    if l.client.is_empty() { .None } else { .Some(l) }
+}
+
+fn save(h: nein.home.Home, l: Login) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let o = nein.js.obj()
+    o.str("email", l.email)
+    o.str("subject", l.subject)
+    o.str("client_id", l.client)
+    o.str("ext_agent_host_id", l.host)
+    o.opt("id_token", l.id_token)
+    o.opt("access_token", l.access)
+    o.opt("refresh_token", l.refresh)
+    o.strs("scopes", l.scopes)
+    o.num("expires_at", l.expires)
+    nein.home.write_private(path(h), "${o.end()}\n")?
+}
+
+/// El identificador de esta máquina: se crea una vez y no dice nada de quién la usa.
+fn host_id(h: nein.home.Home) -> str needs { std.sys.Fs, std.sys.Random } {
+    let at = std.path.join(h.root, "host-id")
+    let known = (nein.home.read(at) ?? "").trim()
+    if known.starts_with("urn:uuid:") { return known }
+    let fresh = "urn:uuid:${nein.home.uuid()}"
+    let _ = try nein.home.write_private(at, "$fresh\n")
+    fresh
+}
+
+// -----------------------------------------------------------------------------
+// EL SERVIDOR DE TOKENS
+// -----------------------------------------------------------------------------
+
+fn form(pairs: [(str, str)]) -> str {
+    let out: Vec<str> = []
+    for (key, value) in pairs {
+        let one = "$key="
+        std.enc.push_percent(mut one, value, .Component)
+        out.push(one)
+    }
+    std.text.join(out, "&")
+}
+
+fn quick() -> http.ClientTimeout { http.ClientTimeout { connect_ms: 15_000, headers_ms: 30_000, total_ms: 60_000, idle_ms: 30_000 } }
+
+fn post_form(url: str, body: str) -> http.ClientResponse needs { http.Client } fails { Fault } {
+    let req = http.ClientRequest.post(url).with_text_body(body).with_timeout(quick())
+    let ready = req.with_header("Content-Type", "application/x-www-form-urlencoded") catch { _ => fail .Refused("cabecera no válida") }
+    http.Client.execute(ready) catch { e => fail failed_request(e) }
+}
+
+fn failed_request(e: http.ClientError) -> Fault {
+    if e is http.ClientError.Request { kind: .Cancelled, .. } { .Cancelled } else { .Unreachable("no se pudo hablar con OpenAI: ${e.describe()}") }
+}
+
+const DEAD: [str; 6] = ["invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired", "refresh_token_invalidated", "refresh_token_reused"]
+
+fn error_code(body: str) -> str {
+    let v = nein.js.parse(body)
+    let plain = nein.js.text(v, "error")
+    if plain.is_empty() { nein.js.text(nein.js.child(v, "error"), "code") } else { plain }
+}
+
+/// Lo que devuelve el servidor de tokens. El cuerpo de un error no se enseña: puede citar la credencial.
+fn token_reply(r: http.ClientResponse) -> std.json.Value fails { Fault } {
+    let body = std.text.from_utf8_lossy(r.body)
+    if r.status == 200 { return nein.js.parse(body) }
+    let code = error_code(body)
+    if nein.guard.one_of(DEAD, code) { fail .SignedOut("la sesión de ChatGPT ya no vale ($code): entra otra vez con «nein login»") }
+    if r.status >= 500 || r.status == 429 { fail .Unreachable("OpenAI respondió ${r.status} al pedir el token") }
+    fail .Refused("OpenAI no dio el token: ${r.status} $code")
+}
+
+fn filled(mut l: Login, v: std.json.Value, now: i64) fails { Fault } {
+    let access = nein.js.text(v, "access_token")
+    let refresh = nein.js.text(v, "refresh_token")
+    let seconds = nein.js.whole(v, "expires_in") ?? 0
+    if access.is_empty() || refresh.is_empty() || seconds <= 0 { fail .Refused("la respuesta de OpenAI no trae la credencial completa") }
+    l.access = access
+    l.refresh = refresh
+    l.expires = now + seconds * 1000
+    let scope = nein.js.text(v, "scope")
+    if !scope.is_empty() { l.scopes = scope.split_whitespace() }
+    let id = nein.js.text(v, "id_token")
+    if !id.is_empty() { l.id_token = id }
+}
+
+/// Un token que vale ahora mismo. Si toca renovarlo, lo hace una sola sesión: las demás leen el suyo.
+pub fn token(h: nein.home.Home, s: Servers) -> str needs { nein.home.World, http.Client } fails { Fault } {
+    let known = load(h) ?? fail .SignedOut("no has entrado en ChatGPT: usa «nein login»")
+    if known.access.is_empty() { fail .SignedOut("la sesión de ChatGPT está cerrada: usa «nein login»") }
+    if known.expires - nein.home.now_ms() > MARGIN_MS { return known.access }
+    let lock = std.sys.Fs.lock_path_within("${path(h)}.lock", std.time.seconds(45)) catch { _ => fail .Unreachable("otra sesión está renovando la de ChatGPT") }
+    defer std.sys.Fs.Lock.release(move lock)
+    let l = load(h) ?? known
+    let now = nein.home.now_ms()
+    if l.expires - now > MARGIN_MS { return l.access }
+    let body = form([("grant_type", "refresh_token"), ("client_id", l.client.clone()), ("refresh_token", l.refresh.clone()), ("resource", RESOURCE)])
+    let v = token_reply(post_form("${s.auth}/api/accounts/oauth/token", body)?) catch {
+        Fault.SignedOut(why) => {
+            // Lo que ya no sirve se borra; la cuenta y su registro se quedan para volver a entrar.
+            l.access = ""
+            l.refresh = ""
+            let _ = try save(h, l)
+            fail .SignedOut(why)
+        }
+        e => fail e
+    }
+    filled(mut l, v, now)?
+    save(h, l) catch { _ => fail .Refused("no se pudo guardar la credencial renovada") }
+    l.access
+}
+
+/// Obliga a renovar en la próxima petición: el servidor ha rechazado el token que parecía vigente.
+pub fn expire(h: nein.home.Home) needs { std.sys.Fs } {
+    if load(h) is .Some(l) { if !l.access.is_empty() { l.expires = 0; let _ = try save(h, l) } }
+}
+
+// -----------------------------------------------------------------------------
+// EL TOKEN DE IDENTIDAD
+// -----------------------------------------------------------------------------
+
+fn b64(s: str) -> Vec<u8> { std.enc.base64_decode_vec(s, .UrlNoPad) ?? [] }
+
+/// Comprueba firma, emisor, destinatario, caducidad y `nonce`; devuelve lo que dice.
+fn identity(jwt: str, keys: str, issuer: str, client: str, nonce: str, now_s: i64) -> std.json.Value fails { Fault } {
+    let parts = jwt.split(".")
+    if parts.len() != 3 { fail .Refused("OpenAI no devolvió un token de identidad") }
+    let head = nein.js.parse(std.text.from_utf8_lossy(b64(parts[0])))
+    if nein.js.text(head, "alg") != "RS256" { fail .Refused("firma del token de identidad no admitida") }
+    let kid = nein.js.text(head, "kid")
+    let signed = false
+    let digest = std.crypto.sha256("${parts[0]}.${parts[1]}")
+    let sig = b64(parts[2])
+    for key in nein.js.list(nein.js.parse(keys), "keys") {
+        if nein.js.text(key, "kid") != kid || nein.js.text(key, "kty") != "RSA" { continue }
+        let n = b64(nein.js.text(key, "n"))
+        let e = b64(nein.js.text(key, "e"))
+        if sig.len() == n.len() && tls.rsa_key_ok(n, e) { signed = (try tls.rsa_pkcs1_verify(n, e, .Sha256, digest, sig)).is_ok() }
+    }
+    if !signed { fail .Refused("la firma del token de identidad no es de OpenAI") }
+    let v = nein.js.parse(std.text.from_utf8_lossy(b64(parts[1])))
+    let aud = nein.js.text(v, "aud")
+    if nein.js.text(v, "iss") != issuer { fail .Refused("el token de identidad es de otro emisor") }
+    if aud != client && !nein.js.texts(v, "aud").contains(client) { fail .Refused("el token de identidad es para otro programa") }
+    if nein.js.text(v, "nonce") != nonce { fail .Refused("el token de identidad es de otro intento") }
+    if (nein.js.whole(v, "exp") ?? 0) + 60 < now_s { fail .Refused("el token de identidad ha caducado") }
+    if nein.js.text(v, "sub").is_empty() { fail .Refused("el token de identidad no dice de quién es") }
+    v
+}
+
+// -----------------------------------------------------------------------------
+// ENTRAR Y SALIR
+// -----------------------------------------------------------------------------
+
+fn random_value() -> str needs { std.sys.Random } fails { Fault } {
+    let bytes = std.sys.Random.bytes(32) catch { _ => fail .Refused("no hay números aleatorios seguros") }
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+struct Attempt { client: str, state: str, nonce: str, verifier: str, redirect: str, host: str, known: Option<Login> }
+
+fn authorize_url(s: Servers, a: Attempt) -> str {
+    let digest = std.crypto.sha256(a.verifier)
+    let pairs: Vec<(str, str)> = [
+        ("client_id", a.client.clone()), ("ext_agent_host_id", a.host.clone()), ("response_type", "code"), ("redirect_uri", a.redirect.clone()), ("scope", SCOPE), ("resource", RESOURCE),
+        ("state", a.state.clone()), ("nonce", a.nonce.clone()), ("code_challenge_method", "S256"), ("code_challenge", std.enc.base64_str(digest, .UrlNoPad)),
+    ]
+    if a.known is .Some(l) {
+        if !l.id_token.is_empty() { pairs.push(("id_token_hint", l.id_token.clone())) }
+        if !l.email.is_empty() { pairs.push(("login_hint", l.email.clone())) }
+    } else { pairs.push(("agent_name_hint", "n_ein-blood")) }
+    "${s.auth}/api/accounts/authorize?${form(pairs)}"
+}
+
+fn query(target: str) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    let at = target.find("?") ?? return out
+    for pair in target[at + 1..].clone().split("&") {
+        if (try pair.split_once("=")) is .Ok(p) {
+            let value = ""
+            std.enc.push_percent_decode_form_lossy(mut value, p.after)
+            out.insert(p.before.clone(), value)
+        }
+    }
+    out
+}
+
+fn page(status: str, title: str, text: str) -> str {
+    let body = "<!doctype html><meta charset=\"utf-8\"><title>n_ein</title><body style=\"font:16px ui-monospace,monospace;background:#0b0b0b;color:#e8e8e8;padding:4rem\"><p style=\"color:#ffca40\">// 004 N_EIN</p><h1>$title</h1><p>$text</p></body>"
+    "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n$body"
+}
+
+fn request_target(fd: std.os.Fd) -> str needs { std.sys.Net, std.sys.Clock } {
+    let rx = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + 5_000_000_000
+    let _ = try std.sys.Net.set_nonblocking(fd, true)
+    while rx.len() < 32_768 && std.sys.Clock.now() < until {
+        let got = std.sys.Net.recv_upto(fd, mut rx, 8192) catch { std.sys.IoError { kind: .WouldBlock, .. } => { std.sys.Clock.sleep(std.time.millis(5)); continue }, _ => break }
+        if got == 0 { break }
+        let text = std.text.from_utf8_lossy(rx)
+        if text.contains("\r\n\r\n") {
+            let words = nein.text.first_line(text).split(" ")
+            return if words.len() == 3 && words[0] == "GET" { words[1].clone() } else { "" }
+        }
+    }
+    ""
+}
+
+/// Espera la vuelta del navegador. Lo que llegue sin nuestro `state` no cuenta: puede ser de otro intento.
+fn wait_callback(l: std.os.Fd, a: Attempt) -> (str, str) needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } fails { Fault } {
+    let until = std.sys.Clock.now() + WAIT_NS
+    let _ = try std.sys.Net.set_nonblocking(l, true)
+    while std.sys.Clock.now() < until {
+        if std.tasks.scope_cancelled() { fail .Cancelled }
+        let peer = std.sys.Net.accept(l) catch { std.sys.IoError { .. } => { std.sys.Clock.sleep(std.time.millis(25)); continue } }
+        defer std.sys.Net.close_quiet(move peer)
+        let target = request_target(peer)
+        if !target.starts_with("$CALLBACK?") { let _ = try std.sys.Net.send(peer, page("404 Not Found", "Aquí no hay nada", "")); continue }
+        let q = query(target)
+        if (q.lookup("state") ?? "") != a.state { let _ = try std.sys.Net.send(peer, page("400 Bad Request", "Este intento no es de esta sesión", "Vuelve a la terminal y prueba otra vez.")); continue }
+        let error = q.lookup("error") ?? ""
+        if !error.is_empty() {
+            let _ = try std.sys.Net.send(peer, page("200 OK", "No se ha conectado", "Puedes cerrar esta página."))
+            fail .Refused(if error == "access_denied" { "no diste permiso para usar tu plan de ChatGPT" } else { "ChatGPT respondió: ${nein.text.limit_runes(nein.text.clean(error), 60)}" })
+        }
+        let code = q.lookup("code") ?? ""
+        let issued = q.lookup("client_id") ?? ""
+        if code.is_empty() { let _ = try std.sys.Net.send(peer, page("400 Bad Request", "Falta el código", "")); continue }
+        let _ = try std.sys.Net.send(peer, page("200 OK", "Conectado", "Ya puedes cerrar esta página y volver a la terminal."))
+        return (code, issued)
+    }
+    fail .Refused("nadie completó la entrada en diez minutos")
+}
+
+fn listen() -> std.os.Fd needs { std.sys.Net } fails { Fault } {
+    let options = std.sys.ListenOptions {}
+    std.sys.Net.listen(std.sys.SocketAddr.localhost(PORT), options) catch {
+        // El puerto de siempre está ocupado, quizá por otra entrada a medias: solo él puede cambiar.
+        _ => std.sys.Net.listen(std.sys.SocketAddr.localhost(0), options) catch { _ => fail .Refused("no se pudo abrir un puerto para la vuelta del navegador") }
+    }
+}
+
+/// Entra y guarda la credencial. `show` recibe la dirección que hay que abrir.
+pub fn login(h: nein.home.Home, s: Servers, show: str -> ()) -> Login needs { nein.home.World, http.Client, std.sys.Net, std.tasks.Tasks } fails { Fault } {
+    let l = listen()?
+    defer std.sys.Net.close_quiet(move l)
+    let port = std.sys.Net.local_port(l) catch { _ => fail .Refused("no se sabe en qué puerto escuchar") }
+    let known = load(h)
+    let client = if known is .Some(k) { k.client.clone() } else { FIRST_CLIENT }
+    let a = Attempt { client, state: random_value()?, nonce: random_value()?, verifier: random_value()?, redirect: "http://127.0.0.1:$port$CALLBACK", host: host_id(h), known }
+    show(authorize_url(s, a))
+    let (code, issued) = wait_callback(l, a)?
+    if a.known.is_none() && (issued.is_empty() || issued == FIRST_CLIENT) { fail .Refused("OpenAI no registró el programa: prueba otra vez") }
+    if a.known.is_some() && !issued.is_empty() && issued != a.client { fail .Refused("ChatGPT devolvió otro registro; cierra la sesión con «nein logout --olvidar» para empezar de cero") }
+    let used = if a.known.is_some() { a.client.clone() } else { issued }
+    let body = form([("grant_type", "authorization_code"), ("client_id", used.clone()), ("code", code), ("code_verifier", a.verifier.clone()), ("redirect_uri", a.redirect.clone()), ("resource", RESOURCE)])
+    let now = nein.home.now_ms()
+    let v = token_reply(post_form("${s.auth}/api/accounts/oauth/token", body)?)?
+    let keys = http.Client.execute(http.ClientRequest.get("${s.auth}/.well-known/jwks.json").with_timeout(quick())) catch { e => fail failed_request(e) }
+    let who = identity(nein.js.text(v, "id_token"), std.text.from_utf8_lossy(keys.body), s.auth, used, a.nonce, now / 1000)?
+    let subject = nein.js.text(who, "sub")
+    if a.known is .Some(k) { if !k.subject.is_empty() && k.subject != subject { fail .Refused("has entrado con otra cuenta; para cambiar de cuenta usa antes «nein logout --olvidar»") } }
+    let fresh = Login { email: nein.js.text(who, "email"), subject, client: used, host: a.host.clone(), id_token: "", access: "", refresh: "", scopes: [], expires: 0 }
+    filled(mut fresh, v, now)?
+    save(h, fresh) catch { _ => fail .Refused("no se pudo guardar la credencial") }
+    if !fresh.scopes.contains(DIRECT) { fail .Refused("has entrado, pero sin permiso para usar tu plan de ChatGPT: vuelve a entrar y acéptalo") }
+    fresh
+}
+
+/// Cierra la sesión aquí y en OpenAI; falso si OpenAI no lo confirmó. `forget` borra también el registro del programa.
+pub fn logout(h: nein.home.Home, s: Servers, forget: bool) -> bool needs { nein.home.World, http.Client } {
+    let l = load(h) ?? return true
+    let revoked = true
+    if !l.refresh.is_empty() {
+        let body = form([("token", l.refresh.clone()), ("token_type_hint", "refresh_token"), ("client_id", l.client.clone())])
+        revoked = false
+        for wait in [0i64, 500, 1500] {
+            if wait > 0 { std.sys.Clock.sleep(std.time.millis(wait)) }
+            if (try post_form("${s.auth}/api/accounts/oauth/revoke", body)) is .Ok(r) { if r.status == 200 { revoked = true; break } else if r.status < 500 { break } }
+        }
+    }
+    if forget { let _ = try std.sys.Fs.remove(path(h)) } else {
+        l.access = ""
+        l.refresh = ""
+        l.id_token = ""
+        l.expires = 0
+        let _ = try save(h, l)
+    }
+    revoked
+}
+
+/// Los modelos de la cuenta; se guardan para la próxima vez.
+pub fn models(h: nein.home.Home, s: Servers, token: str) -> Vec<nein.catalog.Model> needs { std.sys.Fs, http.Client } {
+    let req = http.ClientRequest.get("${s.api}/models").with_timeout(quick()).with_bearer(token) ?? return cached_models(h)
+    let r = http.Client.execute(req) ?? return cached_models(h)
+    if r.status != 200 { return cached_models(h) }
+    let body = std.text.from_utf8_lossy(r.body)
+    let list = nein.catalog.from_reply(body)
+    if list.is_empty() { return cached_models(h) }
+    let _ = try nein.home.write_private(h.path("models-cache.json"), body)
+    list
+}
+
+pub fn cached_models(h: nein.home.Home) -> Vec<nein.catalog.Model> needs { std.sys.Fs } {
+    let list = nein.catalog.from_reply(nein.home.read(h.path("models-cache.json")) ?? "")
+    if list.is_empty() { nein.catalog.builtin() } else { list }
+}

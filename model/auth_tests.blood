@@ -1,0 +1,85 @@
+namespace nein.auth
+
+/// Lo que haría el navegador: abre la dirección y sigue la vuelta.
+fn browser(urls: std.sync.Channel<str>) needs { http.Client } {
+    while (try urls.recv()).ok() is .Some(url) {
+        let r = http.Client.get(url) ?? return
+        let back = r.header("Location") ?? return
+        // Un intento ajeno llega antes: no puede colarse.
+        let _ = try http.Client.get(nein.re.replace("state=.*", back) { _ => "state=otro" })
+        let _ = try http.Client.get(back)
+    }
+}
+
+fn enter(h: nein.home.Home, s: Servers) -> Result<Login, Fault> needs { nein.home.World, http.Client, std.sys.Net, std.tasks.Tasks } {
+    let urls: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move urls)
+    scope {
+        let b = fork { browser(urls) }
+        let out = try login(h, s, { url => { let _ = urls.send(url.clone()) } })
+        std.sync.Channel.close(urls)
+        std.tasks.Task.join_ok(move b)
+        out
+    }
+}
+
+test "entrar, usar, renovar una sola vez, caducar y salir" {
+    provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move l)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(l)?}"
+        let s = Servers { api: "$base/v1", auth: base.clone() }
+        let shared = std.sync.Mutex.new(nein.mock.State {})
+        defer { let _ = std.sync.Mutex.into_inner(move shared) }
+        scope {
+            let server = fork { nein.mock.serve(l, base, shared) }
+            defer std.tasks.Task.cancel(move server)
+            assert (try token(h, s)) is .Err(.SignedOut(_))
+            let one = enter(h, s)
+            assert one.is_ok()
+            assert one is .Ok(who) && who.email == "prueba@example.com" && who.client == "oaiapp_prueba"
+            assert std.sys.Fs.stat(path(h))?.mode & 0o777 == 0o600
+            assert token(h, s)? == "acceso-1"
+            assert models(h, s, "acceso-1").len() == 3
+            // Caduca: dos sesiones a la vez piden el token y solo una lo renueva.
+            expire(h)
+            let (a, b) = all { token(h, s) ?? "", token(h, s) ?? "" }
+            assert a == "acceso-2" && b == "acceso-2"
+            // Volver a entrar conserva el registro.
+            assert enter(h, s) is .Ok(_)
+            assert shared.with { st => st.renewed } == 3
+            // OpenAI la da por muerta: se dice y se borra lo que no sirve.
+            shared.with { st => st.refresh = "otra" }
+            expire(h)
+            assert (try token(h, s)) is .Err(.SignedOut(_))
+            assert load(h) is .Some(k) && k.access.is_empty() && k.client == "oaiapp_prueba"
+            assert enter(h, s) is .Ok(_)
+            assert logout(h, s, false) && shared.with({ st => st.revoked })
+            assert (try token(h, s)) is .Err(.SignedOut(_))
+            assert logout(h, s, true) && load(h).is_none()
+        }
+    }
+}
+
+test "un token de identidad alterado, ajeno o de otro intento no vale" {
+    let now: i64 = 1_000
+    let good = nein.mock.sample_token("https://e", "c", "n", now)
+    let keys = nein.mock.sample_keys()
+    assert identity(good, keys, "https://e", "c", "n", now)?.is_object()
+    assert_refused(good, keys, "https://otro", "c", "n", now)
+    assert_refused(good, keys, "https://e", "x", "n", now)
+    assert_refused(good, keys, "https://e", "c", "z", now)
+    assert_refused(good, keys, "https://e", "c", "n", now + 100_000)
+    let parts = good.split(".")
+    let forged = std.enc.base64_str("{\"iss\":\"https://e\",\"aud\":\"c\",\"nonce\":\"n\",\"exp\":999999,\"sub\":\"otra\"}", .UrlNoPad)
+    assert_refused("${parts[0]}.$forged.${parts[2]}", keys, "https://e", "c", "n", now)
+    let none = std.enc.base64_str("{\"alg\":\"none\"}", .UrlNoPad)
+    assert_refused("$none.${parts[1]}.", keys, "https://e", "c", "n", now)
+}
+
+fn assert_refused(jwt: str, keys: str, issuer: str, client: str, nonce: str, now: i64) {
+    assert (try identity(jwt, keys, issuer, client, nonce, now)).is_err()
+}

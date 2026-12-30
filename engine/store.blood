@@ -1,0 +1,240 @@
+// =============================================================================
+// [DATA] SESIONES EN DISCO
+// Un fichero por conversación, una línea por hecho, y solo se añade: si el
+// programa muere, se pierde como mucho la línea a medias. Lo que el modelo ya no
+// recibe (compactado o retirado) sigue en el fichero.
+// =============================================================================
+namespace nein.store
+
+pub enum Entry {
+    User { text: str, at: i64 }
+    /// Un mensaje de n_ein para el modelo: el resultado de un proceso, una continuación.
+    Note { text: str, at: i64 }
+    Assistant { model: str, items: Vec<str>, blocks: Vec<nein.responses.Block>, calls: Vec<nein.responses.Call>, usage: nein.responses.Usage, stop: str, error: str, at: i64 }
+    Tool { id: str, name: str, output: str, details: str, failed: bool, ran: bool, mime: str, image: str, at: i64 }
+    Route { clase: str, motivo: str, fuente: str, model: str, thinking: str }
+    /// Un modelo elegido a mano para la conversación.
+    Model { id: str, thinking: str }
+    /// Lo anterior a `keep` lo sustituye el resumen.
+    Compaction { summary: str, keep: u64, before: u64, after: u64 }
+    /// El resultado de esa llamada deja de viajar: en su lugar va una nota.
+    Retire { id: str, text: str }
+}
+
+pub struct Session { pub id: str, pub path: str, pub cwd: str, pub entries: Vec<Entry> = [], pub saved: bool = false }
+
+fn encode(e: Entry) -> str {
+    let o = nein.js.obj()
+    match e {
+        .User { text, at } => { o.str("type", "user"); o.str("text", text); o.num("at", at) }
+        .Note { text, at } => { o.str("type", "note"); o.str("text", text); o.num("at", at) }
+        .Assistant { model, items, blocks, calls, usage, stop, error, at } => {
+            o.str("type", "assistant")
+            o.str("model", model)
+            o.raw("items", nein.js.array(items))
+            o.raw("blocks", nein.js.array([block_text(one) for one in blocks]))
+            o.raw("calls", nein.js.array([call_text(one) for one in calls]))
+            o.raw("usage", "{\"input\":${usage.input},\"cached\":${usage.cached},\"output\":${usage.output},\"reasoning\":${usage.reasoning}}")
+            o.str("stop", stop)
+            o.opt("error", error)
+            o.num("at", at)
+        }
+        .Tool { id, name, output, details, failed, ran, mime, image, at } => {
+            o.str("type", "tool")
+            o.str("id", id)
+            o.str("name", name)
+            o.str("output", output)
+            if !details.is_empty() { o.raw("details", details) }
+            o.bool("failed", failed)
+            o.bool("ran", ran)
+            o.opt("mime", mime)
+            o.opt("image", image)
+            o.num("at", at)
+        }
+        .Route { clase, motivo, fuente, model, thinking } => {
+            o.str("type", "route")
+            o.str("clase", clase)
+            o.str("motivo", motivo)
+            o.str("fuente", fuente)
+            o.str("model", model)
+            o.str("thinking", thinking)
+        }
+        .Model { id, thinking } => { o.str("type", "model"); o.str("id", id); o.str("thinking", thinking) }
+        .Compaction { summary, keep, before, after } => {
+            o.str("type", "compaction")
+            o.str("summary", summary)
+            o.num("keep", keep.to_i64())
+            o.num("before", before.to_i64())
+            o.num("after", after.to_i64())
+        }
+        .Retire { id, text } => { o.str("type", "retire"); o.str("id", id); o.str("text", text) }
+    }
+    o.end()
+}
+
+fn block_text(b: nein.responses.Block) -> str { "{\"index\":${b.index},\"thinking\":${b.thinking},\"text\":${nein.js.quoted(b.text)}}" }
+
+fn call_text(c: nein.responses.Call) -> str { "{\"id\":${nein.js.quoted(c.id)},\"name\":${nein.js.quoted(c.name)},\"args\":${nein.js.quoted(c.args)}}" }
+
+fn decode(v: std.json.Value) -> Option<Entry> {
+    let at = nein.js.whole(v, "at") ?? 0
+    match nein.js.text(v, "type") {
+        "user" => .Some(.User { text: nein.js.text(v, "text"), at })
+        "note" => .Some(.Note { text: nein.js.text(v, "text"), at })
+        "assistant" => {
+            let u = nein.js.child(v, "usage")
+            .Some(.Assistant {
+                model: nein.js.text(v, "model")
+                items: [one.encode() for one in nein.js.list(v, "items")]
+                blocks: [nein.responses.Block { index: nein.js.count(one, "index"), thinking: nein.js.flag(one, "thinking"), text: nein.js.text(one, "text") } for one in nein.js.list(v, "blocks")]
+                calls: [nein.responses.Call { id: nein.js.text(one, "id"), name: nein.js.text(one, "name"), args: nein.js.text(one, "args") } for one in nein.js.list(v, "calls")]
+                usage: nein.responses.Usage { input: nein.js.count(u, "input"), cached: nein.js.count(u, "cached"), output: nein.js.count(u, "output"), reasoning: nein.js.count(u, "reasoning") }
+                stop: nein.js.text(v, "stop")
+                error: nein.js.text(v, "error")
+                at
+            })
+        }
+        "tool" => {
+            let details = nein.js.child(v, "details")
+            .Some(.Tool {
+                id: nein.js.text(v, "id"), name: nein.js.text(v, "name"), output: nein.js.text(v, "output"), details: if details.is_null() { "" } else { details.encode() }
+                failed: nein.js.flag(v, "failed"), ran: nein.js.flag(v, "ran"), mime: nein.js.text(v, "mime"), image: nein.js.text(v, "image"), at
+            })
+        }
+        "route" => .Some(.Route { clase: nein.js.text(v, "clase"), motivo: nein.js.text(v, "motivo"), fuente: nein.js.text(v, "fuente"), model: nein.js.text(v, "model"), thinking: nein.js.text(v, "thinking") })
+        "model" => .Some(.Model { id: nein.js.text(v, "id"), thinking: nein.js.text(v, "thinking") })
+        "compaction" => .Some(.Compaction { summary: nein.js.text(v, "summary"), keep: nein.js.count(v, "keep"), before: nein.js.count(v, "before"), after: nein.js.count(v, "after") })
+        "retire" => .Some(.Retire { id: nein.js.text(v, "id"), text: nein.js.text(v, "text") })
+        _ => .None
+    }
+}
+
+// -----------------------------------------------------------------------------
+// EL FICHERO
+// -----------------------------------------------------------------------------
+
+pub fn folder(h: nein.home.Home) -> str { h.path("sessions") }
+
+pub fn fresh(h: nein.home.Home) -> Session needs { std.sys.Clock, std.sys.Random } {
+    let id = nein.home.uuid()
+    let stamp = std.time.format_rfc3339(std.sys.Clock.wall()).replace(":", "-").replace(".", "-")
+    let place = nein.home.base(h.cwd)
+    Session { path: std.path.join(folder(h), "$place/${stamp}_$id.jsonl"), id, cwd: h.cwd.clone() }
+}
+
+/// Añade un hecho. El fichero nace con el primero: abrir y cerrar no deja sesiones vacías.
+pub fn Session.add(mut s: Session, move e: Entry) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let line = "${encode(e)}\n"
+    s.entries.push(move e)
+    if !s.saved {
+        nein.home.make_dir(nein.home.parent(s.path))?
+        let o = nein.js.obj()
+        o.str("type", "session")
+        o.num("version", 1)
+        o.str("id", s.id)
+        o.str("cwd", s.cwd)
+        o.num("at", nein.home.now_ms())
+        nein.home.append(s.path, "${o.end()}\n")?
+        // Lo que se eligió antes del primer encargo.
+        for i in 0..s.entries.len() - 1 { nein.home.append(s.path, "${encode(s.entries[i])}\n")? }
+        s.saved = true
+    }
+    nein.home.append(s.path, line)?
+}
+
+/// Guarda en memoria lo elegido antes de que haya conversación.
+pub fn Session.hold(mut s: Session, move e: Entry) { s.entries.push(move e) }
+
+pub fn load(path: str) -> Option<Session> needs { std.sys.Fs } {
+    let text = nein.home.read(path) ?? return .None
+    let s = Session { id: "", path: path.clone(), cwd: "", saved: true }
+    for line in text.lines_views() {
+        if line.is_empty() { continue }
+        let v = nein.js.parse(line)
+        if nein.js.text(v, "type") == "session" { s.id = nein.js.text(v, "id"); s.cwd = nein.js.text(v, "cwd"); continue }
+        // Una línea a medias es donde murió el programa: lo demás vale.
+        if decode(v) is .Some(e) { s.entries.push(move e) }
+    }
+    if s.id.is_empty() { .None } else { .Some(s) }
+}
+
+pub struct Saved { pub id: str, pub path: str, pub last: str, pub when: i64 }
+
+const HEAD: u64 = 4096
+const LISTED: u64 = 100
+
+fn start_of(path: str) -> str needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .Read) ?? return ""
+    defer std.sys.Fs.close_quiet(move fd)
+    let into = std.bytes.Bytes.new()
+    let _ = try std.sys.Fs.read_at(fd, 0, HEAD, mut into)
+    let text = into.into_str_lossy()
+    nein.text.first_line(text)
+}
+
+/// Lo último que pidió la persona, leyendo desde el final.
+fn last_asked(path: str) -> str needs { std.sys.Fs } {
+    let text = nein.home.read(path) ?? return ""
+    let end = text.len()
+    loop {
+        let at = std.text.rfind(text[0..end].clone(), "\n{\"type\":\"user\"") ?? return ""
+        let stop = text.find_from("\n", at + 1) ?? text.len()
+        let said = nein.js.text(nein.js.parse(text[at + 1..stop].clone()), "text")
+        if !said.trim().is_empty() { return nein.text.one_line(nein.text.clean(said)) }
+        end = at
+    }
+}
+
+/// Las sesiones guardadas de un proyecto, la más reciente primero.
+pub fn list(h: nein.home.Home, project: str) -> Vec<Saved> needs { std.sys.Fs } {
+    let files: Vec<(i64, str)> = []
+    for dir in std.sys.Fs.list(folder(h)) ?? [] {
+        let at = std.path.join(folder(h), dir.name)
+        for one in std.sys.Fs.list(at) ?? [] {
+            if !one.name.ends_with(".jsonl") { continue }
+            let path = std.path.join(at, one.name)
+            if (try std.sys.Fs.stat(path)) is .Ok(st) { files.push((st.modified.ns / 1_000_000, path)) }
+        }
+    }
+    files.sort_by { a, b => b.0.cmp(a.0) }
+    let real = nein.home.real(project)
+    let out: Vec<Saved> = []
+    for (when, path) in files {
+        if out.len() == LISTED { break }
+        let v = nein.js.parse(start_of(path))
+        let cwd = nein.js.text(v, "cwd")
+        if cwd != project && nein.home.real(cwd) != real { continue }
+        out.push(Saved { id: nein.js.text(v, "id"), path: path.clone(), last: last_asked(path), when })
+    }
+    out
+}
+
+/// La sesión de ese id, entero o su principio, en el proyecto; o la del fichero, si es una ruta.
+pub fn named(h: nein.home.Home, project: str, wanted: str) -> Option<str> needs { std.sys.Fs } {
+    if wanted.contains("/") || wanted.ends_with(".jsonl") { return .Some(nein.home.absolute(wanted, h.cwd, h.user)) }
+    let all = list(h, project)
+    for one in all { if one.id == wanted { return .Some(one.path.clone()) } }
+    for one in all { if one.id.starts_with(wanted) { return .Some(one.path.clone()) } }
+    .None
+}
+
+test "una sesión se guarda, se retoma y aguanta una línea a medias" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        let s = fresh(h)
+        s.hold(.Model { id: "openai/x", thinking: "high" })
+        assert list(h, h.cwd).is_empty()
+        s.add(.User { text: "arregla\nesto", at: 1 })?
+        s.add(.Assistant { model: "m", items: ["{\"a\":1}"], blocks: [nein.responses.Block { index: 0, thinking: false, text: "voy" }], calls: [nein.responses.Call { id: "c", name: "read", args: "{}" }], usage: nein.responses.Usage { input: 5 }, stop: "stop", error: "", at: 2 })?
+        s.add(.Tool { id: "c", name: "read", output: "x", details: "{\"k\":2}", failed: false, ran: true, mime: "", image: "", at: 3 })?
+        nein.home.append(s.path, "{\"type\":\"us")?
+        let back = load(s.path) ?? fresh(h)
+        assert back.id == s.id && back.entries.len() == 4 && back.entries[0] is .Model { .. }
+        assert back.entries[2] is .Assistant { .. } && encode(back.entries[2]) == encode(s.entries[2]) && encode(back.entries[3]) == encode(s.entries[3])
+        let all = list(h, h.cwd)
+        assert all.len() == 1 && all[0].last == "arregla esto" && named(h, h.cwd, s.id[0..8].clone()) == .Some(s.path.clone())
+        assert list(h, "/otro").is_empty()
+    }
+}

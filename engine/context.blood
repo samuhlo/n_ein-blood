@@ -1,0 +1,345 @@
+// =============================================================================
+// [FLOW] LO QUE RECIBE EL MODELO
+// La conversación guardada, como los elementos de `input` de la petición. Lo
+// anterior a un resumen no viaja, y lo ya explorado se cambia por una nota en
+// dos fronteras: la primera escritura y un commit con tareas pendientes. Cada
+// turno vuelve a leer todo lo anterior, así que lo que sobra se paga cada vez.
+// =============================================================================
+namespace nein.context
+
+
+pub const RETIRED_MARK: str = "[n_ein: retired from context"
+// Por debajo de esto la nota ahorra poco y romper la caché no compensa.
+const MIN_CHARS: u64 = 1200
+
+/// Desde dónde viaja la conversación, y el resumen de lo anterior.
+fn start(entries: Vec<nein.store.Entry>) -> (u64, str) {
+    let from: u64 = 0
+    let summary = ""
+    for one in entries { if one is .Compaction { summary: text, keep, .. } { from = keep; summary = text.clone() } }
+    (from, summary)
+}
+
+/// Un elemento que escribió otro modelo: sin su razonamiento, que es cifrado y solo suyo, ni los identificadores que lo citan.
+fn foreign(item: str) -> str {
+    let v = nein.js.parse(item)
+    if nein.js.text(v, "type") == "reasoning" { return "" }
+    let o = nein.js.obj()
+    for key in nein.js.keys(v) { if key != "id" { o.raw(key, nein.js.child(v, key).encode()) } }
+    o.end()
+}
+
+pub fn summary_item(summary: str) -> str {
+    nein.responses.user_item("The conversation history before this point was compacted into the following summary:\n\n<summary>\n$summary\n</summary>")
+}
+
+pub fn input(entries: Vec<nein.store.Entry>, model: str) -> Vec<str> {
+    let (from, summary) = start(entries)
+    let out: Vec<str> = []
+    if !summary.is_empty() { out.push(summary_item(summary)) }
+    let notes: Map<str, str> = Map.new()
+    let answered: Set<str> = Set.new()
+    for one in entries {
+        if one is .Retire { id, text } { notes.insert(id.clone(), text.clone()) }
+        if one is .Tool { id, .. } { let _ = answered.insert(id.clone()) }
+    }
+    for i in from..entries.len() {
+        match entries[i] {
+            .User { text, .. } | .Note { text, .. } => out.push(nein.responses.user_item(text))
+            .Assistant { model: author, items, calls, stop, .. } => {
+                // Una respuesta que no terminó puede traer llamadas a medias: no se repite.
+                if stop == "error" || stop == "aborted" { continue }
+                for item in items {
+                    let shown = if author == model { item.clone() } else { foreign(item) }
+                    if !shown.is_empty() { out.push(shown) }
+                }
+                // BLINDAJE -> Si el programa murió con una herramienta en marcha, la API exige igualmente su resultado.
+                for call in calls { if !answered.contains(call.id) { out.push(nein.responses.output_item(call.id, "The session ended before this tool returned a result.")) } }
+            }
+            .Tool { id, output, mime, image, .. } => {
+                if notes.get_view(id) is .Some(note) { out.push(nein.responses.output_item(id, note)) }
+                else if !image.is_empty() { out.push(nein.responses.image_item(id, output, mime, image)) }
+                else { out.push(nein.responses.output_item(id, output)) }
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+/// Tokens que ocupará la conversación: los que midió la última respuesta y una estimación de lo que vino después.
+pub fn tokens(entries: Vec<nein.store.Entry>) -> u64 {
+    let known: u64 = 0
+    let after: u64 = 0
+    let (from, summary) = start(entries)
+    let compacted = false
+    for i in 0..entries.len() {
+        match entries[i] {
+            .Compaction { .. } => { compacted = true; known = 0; after = summary.len() / 4 }
+            .Retire { .. } => ()
+            .Assistant { usage, stop, blocks, .. } => {
+                if usage.input > 0 && stop != "error" && stop != "aborted" { known = usage.input + usage.output; after = 0; compacted = false }
+                else { for b in blocks { after += b.text.len() / 4 } }
+            }
+            .User { text, .. } | .Note { text, .. } => after += text.len() / 4 + 4
+            .Tool { output, image, .. } => after += output.len() / 4 + (if image.is_empty() { 0 } else { 1500 })
+            _ => ()
+        }
+    }
+    if compacted {
+        // Lo que se conservó ya estaba antes del resumen: se vuelve a contar.
+        for i in from..entries.len() {
+            match entries[i] {
+                .Compaction { .. } => break
+                .User { text, .. } | .Note { text, .. } => after += text.len() / 4
+                .Tool { output, .. } => after += output.len() / 4
+                .Assistant { items, .. } => for item in items { after += item.len() / 4 }
+                _ => ()
+            }
+        }
+    }
+    known + after
+}
+
+// -----------------------------------------------------------------------------
+// COMPACTAR
+// -----------------------------------------------------------------------------
+
+pub const RESERVE: u64 = 16_384
+const KEEP_RECENT: u64 = 20_000
+const RESULT_CHARS: u64 = 2_000
+
+/// Dónde cortar: se conserva lo último, empezando siempre por un mensaje de la persona o una respuesta.
+pub fn cut_point(entries: Vec<nein.store.Entry>) -> u64 {
+    let (from, _) = start(entries)
+    let kept: u64 = 0
+    let at = entries.len()
+    let best = at
+    while at > from {
+        at -= 1
+        match entries[at] {
+            .User { text, .. } | .Note { text, .. } => { kept += text.len() / 4; best = at }
+            .Assistant { items, .. } => { for item in items { kept += item.len() / 4 }; best = at }
+            .Tool { output, .. } => kept += output.len() / 4
+            _ => ()
+        }
+        if kept >= KEEP_RECENT && best == at { break }
+    }
+    best
+}
+
+pub const SUMMARIZER: str = "You are a context summarization assistant. Read a conversation between a user and an AI coding assistant, then produce a structured summary following the exact format specified. Do NOT continue the conversation or answer questions in it. ONLY output the structured summary."
+
+const FORMAT: str = "Create a structured context checkpoint summary that another LLM will use to continue the work. Write it in the language of the conversation. Use this EXACT format:
+
+## Goal
+[What the user is trying to accomplish, with their exact words for each ask]
+
+## Constraints & Preferences
+- [Limits, authorizations and preferences the user stated, or (none)]
+
+## Progress
+### Done
+- [x] [Completed work, with commits]
+
+### In Progress
+- [ ] [Current work]
+
+### Blocked
+- [Issues, if any]
+
+## Key Decisions
+- **[Decision]**: [Reason]
+
+## Next Steps
+1. [What should happen next]
+
+## Critical Context
+- [Data, paths, commands, error messages and check results needed to continue, or (none)]
+
+Keep each section concise. Preserve exact file paths, function names, commands and error messages."
+
+/// Lo que se va a resumir, como texto: así el modelo no lo toma por una conversación que seguir.
+pub fn transcript(entries: Vec<nein.store.Entry>, to: u64) -> str {
+    let (from, summary) = start(entries)
+    let out = ""
+    let reads: Set<str> = Set.new()
+    let writes: Set<str> = Set.new()
+    for i in from..to {
+        match entries[i] {
+            .User { text, .. } => out.push("[User]: $text\n\n")
+            .Note { text, .. } => out.push("[n_ein]: $text\n\n")
+            .Assistant { blocks, calls, .. } => {
+                for b in blocks { if !b.thinking { out.push("[Assistant]: ${b.text}\n\n") } }
+                for c in calls {
+                    out.push("[Assistant tool call]: ${c.name}(${nein.text.cut_note(c.args, 1000)})\n\n")
+                    let path = nein.js.text(nein.js.parse(c.args), "path")
+                    if path.is_empty() { continue }
+                    if c.name == "read" { let _ = reads.insert(path) } else if c.name == "edit" || c.name == "write" { let _ = writes.insert(path) }
+                }
+            }
+            .Tool { output, .. } => out.push("[Tool result]: ${nein.text.cut_note(output, RESULT_CHARS)}\n\n")
+            _ => ()
+        }
+    }
+    let files = ""
+    let only = [one.clone() for one in reads.items_view() if !writes.contains(one)]
+    if !only.is_empty() { files.push("\n\n<read-files>\n${std.text.join(only, "\n")}\n</read-files>") }
+    let changed = writes.items()
+    if !changed.is_empty() { files.push("\n\n<modified-files>\n${std.text.join(changed, "\n")}\n</modified-files>") }
+    let before = if summary.is_empty() { "" } else { "\n\n<previous-summary>\n$summary\n</previous-summary>\n\nUpdate the previous summary with the new messages: keep what still holds, move finished work to Done and drop what is no longer relevant." }
+    "<conversation>\n$out</conversation>$files$before\n\n$FORMAT"
+}
+
+// -----------------------------------------------------------------------------
+// RETIRAR LO RECUPERABLE
+// -----------------------------------------------------------------------------
+
+struct Item { at: u64, turn: u64, id: str, name: str, args: std.json.Value, output: str, failed: bool }
+
+fn items(entries: Vec<nein.store.Entry>, from: u64) -> Vec<Item> {
+    let calls: Map<str, (u64, str, str)> = Map.new()
+    let gone: Set<str> = Set.new()
+    for one in entries { if one is .Retire { id, .. } { let _ = gone.insert(id.clone()) } }
+    let out: Vec<Item> = []
+    let turn: u64 = 0
+    for i in from..entries.len() {
+        match entries[i] {
+            .Assistant { calls: asked, .. } => {
+                turn += 1
+                for c in asked { calls.insert(c.id.clone(), (turn, c.name.clone(), c.args.clone())) }
+            }
+            .Tool { id, name, output, failed, .. } => {
+                if gone.contains(id) { continue }
+                let (when, _, args) = calls.lookup(id) ?? (turn, "", "")
+                out.push(Item { at: i, turn: when, id: id.clone(), name: name.clone(), args: nein.js.parse(args), output: output.clone(), failed })
+            }
+            _ => ()
+        }
+    }
+    out
+}
+
+/// Solo comandos simples y visibles. No evaluamos shell ni adivinamos variables o scripts.
+fn simple_commands(command: str) -> Vec<Vec<str>> {
+    if nein.re.hits(r"[$`\\(){}<>]", command) { return [] }
+    [one.words.clone() for one in nein.guard.segments(command)]
+}
+
+const READ_ONLY: str = r"^(rg|grep|find|ls|cat|head|tail|sed -n|wc|tree|pwd|git (status|log|show|diff|grep|ls-files|blame))\b"
+
+fn is_exploration(one: Item) -> bool {
+    if nein.guard.one_of(["codegraph_explore", "grep", "find", "ls"], one.name) { return true }
+    if one.name != "bash" { return false }
+    let commands = simple_commands(nein.js.text(one.args, "command"))
+    !commands.is_empty() && commands.any({ words => words[0] != "cd" }) && commands.all({ words => words[0] == "cd" || nein.re.hits(READ_ONLY, std.text.join(words, " ")) })
+}
+
+/// La documentación puede contener decisiones o instrucciones, también fuera de SKILL.md.
+fn is_instruction(one: Item) -> bool {
+    let source = nein.js.text(one.args, if one.name == "bash" { "command" } else { "path" })
+    nein.re.hits(r"(?i)\.md\b|(^|/)skills/", source)
+}
+
+fn target(one: Item) -> str {
+    for key in ["path", "query", "command", "pattern"] {
+        let said = nein.js.text(one.args, key)
+        if !said.is_empty() {
+            let line = nein.text.one_line(said)
+            return if nein.text.runes(line) > 80 { "${nein.text.limit_runes(line, 77)}..." } else { line }
+        }
+    }
+    ""
+}
+
+fn reads_doc(one: Item, doc: str, cwd: str) -> bool {
+    if doc.is_empty() || one.failed { return false }
+    if one.name == "read" { return nein.home.absolute(nein.js.text(one.args, "path"), cwd, "") == doc }
+    if one.name != "bash" || !is_exploration(one) { return false }
+    simple_commands(nein.js.text(one.args, "command")).any({ words => words.any({ word => nein.home.absolute(word, cwd, "") == doc }) })
+}
+
+/// Qué resultados retirar al acabar un turno. Solo los de turnos anteriores a la frontera: lo del
+/// turno en curso el modelo aún no lo ha visto. `commit` es el HEAD nuevo si este turno commiteó y
+/// aún quedan tareas; `doc`, el documento de trabajo.
+pub fn retirements(entries: Vec<nein.store.Entry>, commit: str, doc: str, cwd: str) -> Vec<(str, str)> {
+    let (from, _) = start(entries)
+    let all = items(entries, from)
+    if all.is_empty() { return [] }
+    let current = all[all.len() - 1].turn
+    let first_write: u64 = 0
+    for one in all { if first_write == 0 && !one.failed && (one.name == "edit" || one.name == "write") { first_write = one.turn } }
+    // El documento se edita en cada tarea: sus lecturas anteriores ya no dicen lo vigente, la última sí.
+    let last_doc = ""
+    for one in all { if reads_doc(one, doc, cwd) { last_doc = one.id.clone() } }
+    let short = nein.text.limit_runes(commit, 7)
+    let out: Vec<(str, str)> = []
+    for one in all {
+        if one.turn == current || one.failed || one.output.len() < MIN_CHARS { continue }
+        if !commit.is_empty() && !last_doc.is_empty() && one.id != last_doc && reads_doc(one, doc, cwd) {
+            out.push((one.id.clone(), "$RETIRED_MARK at commit $short: superseded by a later read of the work document ${target(one)}; the latest one stays in context.]"))
+            continue
+        }
+        if is_instruction(one) { continue }
+        let shown = target(one)
+        // Los checks y las mutaciones no son lecturas: un commit no demuestra que su evidencia se haya guardado.
+        let explored = is_exploration(one)
+        if !(one.name == "read" || explored) || nein.re.hits(r"\.(log|jsonl)\b", shown) { continue }
+        let boundary = if !commit.is_empty() { "commit $short" } else if one.turn < first_write && explored { "the first edit" } else { "" }
+        if !boundary.is_empty() { out.push((one.id.clone(), "$RETIRED_MARK at $boundary: ${one.name} $shown returned ${one.output.len()} chars. Git, the work document and the files hold the current state; run it again if you need it.]")) }
+    }
+    out
+}
+
+fn did(id: str, name: str, args: str) -> nein.store.Entry {
+    .Assistant { model: "m", items: ["{\"type\":\"reasoning\",\"id\":\"r$id\"}", "{\"type\":\"function_call\",\"id\":\"fc_$id\",\"call_id\":\"$id\",\"name\":\"$name\"}"], blocks: [], calls: [nein.responses.Call { id: id.clone(), name: name.clone(), args: args.clone() }], usage: nein.responses.Usage { input: 100, output: 10 }, stop: "stop", error: "", at: 0 }
+}
+
+fn got(id: str, name: str, output: str) -> nein.store.Entry { .Tool { id: id.clone(), name: name.clone(), output: output.clone(), details: "", failed: false, ran: true, mime: "", image: "", at: 0 } }
+
+test "otro modelo no recibe el razonamiento, y una llamada sin resultado lo lleva" {
+    let entries: Vec<nein.store.Entry> = [.User { text: "hola", at: 0 }, did("a", "read", "{}")]
+    let own = input(entries, "m")
+    assert own.len() == 4 && own[1].contains("reasoning") && own[3].contains("ended before this tool")
+    let other = input(entries, "n")
+    assert other.len() == 3 && !other[1].contains("fc_a") && other[1].contains("\"call_id\":\"a\"")
+}
+
+test "la primera edición retira lo explorado y un commit, las lecturas" {
+    let big = std.text.repeat("x", 2000)
+    let entries: Vec<nein.store.Entry> = [
+        .User { text: "u", at: 0 },
+        did("1", "grep", "{\"pattern\":\"foo\"}"), got("1", "grep", big),
+        did("2", "read", "{\"path\":\"src/a.ts\"}"), got("2", "read", big),
+        did("3", "read", "{\"path\":\"AGENTS.md\"}"), got("3", "read", big),
+        did("4", "bash", "{\"command\":\"bun test\"}"), got("4", "bash", big),
+        did("5", "edit", "{\"path\":\"src/a.ts\"}"), got("5", "edit", "ok"),
+    ]
+    let first = retirements(entries, "", "", "/p")
+    assert first.len() == 1 && first[0].0 == "1" && first[0].1.contains("at the first edit: grep foo returned 2000 chars")
+    let at_commit = retirements(entries, "abcdef0123", "", "/p")
+    assert at_commit.len() == 2 && at_commit[1].0 == "2" && at_commit[1].1.contains("commit abcdef0")
+    entries.push(.Retire { id: "1", text: "nota" })
+    assert retirements(entries, "", "", "/p").is_empty()
+    assert input(entries, "m").any({ item => item.contains("nota") })
+}
+
+test "del documento de trabajo queda solo la última lectura" {
+    let big = std.text.repeat("x", 2000)
+    let doc = "{\"path\":\"docs/work/a.md\"}"
+    let entries: Vec<nein.store.Entry> = [did("1", "read", doc), got("1", "read", big), did("2", "read", doc), got("2", "read", big), did("3", "bash", "{\"command\":\"git commit\"}"), got("3", "bash", "ok")]
+    let out = retirements(entries, "abcdef0", "/p/docs/work/a.md", "/p")
+    assert out.len() == 1 && out[0].0 == "1" && out[0].1.contains("superseded")
+}
+
+test "compactar conserva lo último y cuenta de nuevo" {
+    let big = std.text.repeat("x", 60_000)
+    let entries: Vec<nein.store.Entry> = [.User { text: "primero", at: 0 }, did("1", "bash", "{}"), got("1", "bash", big), .User { text: "segundo", at: 0 }, did("2", "read", "{\"path\":\"b\"}"), got("2", "read", big), did("3", "bash", "{}"), got("3", "bash", big)]
+    let at = cut_point(entries)
+    assert at == 4
+    assert transcript(entries, at).contains("[User]: segundo") && transcript(entries, at).contains("## Goal")
+    entries.push(.Compaction { summary: "RESUMEN", keep: at, before: 1, after: 1 })
+    let sent = input(entries, "m")
+    assert sent[0].contains("RESUMEN") && sent.len() == 7 && !sent.any({ item => item.contains("primero") })
+    assert tokens(entries) > 25_000
+}

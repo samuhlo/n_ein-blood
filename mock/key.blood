@@ -1,0 +1,91 @@
+// Clave RSA de mentira: solo firma los tokens del servidor simulado. No protege nada.
+namespace nein.mock
+
+const KEY_N: str = "dbeb02399b50547c3f106b91de51d414661bb95bf80831e0c5238c4eb68a1d10ecd6aa5e66d21572d22da963ce2d4e185b5bbbdc1fd7e8653d15baaaf373f68cd37ce2db7808c0346eb6f4ab1eb1103789aa9064ca11ffa5b9be0ba1cb2da13cf0491fe4bd8977d58ae88531b144b828713823697d3f14d67f365e542be49563dc2d7c91c6731d24cc82c274688173070f00eec5cce69002244a58b867e6533e4100f7121d5c9056fa9344d94470a94eebfc251285ac835d6f175335c2c4dc56e245a9499b9225187eb40a506b2edc2aab1add110b2951c830ce5a4c19d28d06d064bd780e37ea3caa13c68970c7c8c2950e27ff1f5b0827fbeec6909d2a30eb"
+const KEY_D: str = "1196aa9f63da195fb485822cf0ec777b482d587650108bb8afdba7799624d6ad475be5d55600e06146090bdea51b3f7f38334e838cf26e2e46a3e9c18966116672f5ae892201052a4c5e8a93f308f34495d893e2d3bc7bc74be334b7f4718a4f3ee2824fff8eb28c5c273b9bdd53232d6cdcb20c5a4d84c3a0f9feb259ae56fa372987153835811ca6f8396f7f64bbceefaf8773ff4092cc1e81f9457f6351c68bac050e6402a7cfc35afe998d7aa2adfe8bc496a10c04a3b9e80734ebd43f6e1e58e14619f0cc5bd5b6d07efc31170ef2c0577c383dacec01de941ceb32916af82956c9cab50fbf9da2a3d1581d1f0c453fd3f5250ec2f20e49cbc469054585"
+
+// Montgomery con cifras de 32 bits. Variable en el tiempo: vale para firmar tokens de prueba y para nada más.
+struct Mont { n: Vec<u64>, inv: u64 }
+
+fn digits(hex: str) -> Vec<u64> {
+    let b = std.text.from_hex(hex) ?? []
+    let out: Vec<u64> = Vec.filled(b.len() / 4, 0)
+    for i in 0..b.len() { out[(b.len() - 1 - i) / 4] |= b[i].to_u64() << (8 * ((b.len() - 1 - i) % 4)) }
+    out
+}
+
+@overflow(wrap)
+fn Mont.mul(m: Mont, a: Vec<u64>, b: Vec<u64>) -> Vec<u64> {
+    let k = m.n.len()
+    let t: Vec<u64> = Vec.filled(k + 2, 0)
+    for i in 0..k {
+        let carry: u64 = 0
+        for j in 0..k {
+            let sum = t[j] + a[j] * b[i] + carry
+            t[j] = sum & 0xffff_ffff
+            carry = sum >> 32
+        }
+        let top = t[k] + carry
+        t[k] = top & 0xffff_ffff
+        t[k + 1] = top >> 32
+        let q = (t[0] * m.inv) & 0xffff_ffff
+        carry = (t[0] + q * m.n[0]) >> 32
+        for j in 1..k {
+            let sum = t[j] + q * m.n[j] + carry
+            t[j - 1] = sum & 0xffff_ffff
+            carry = sum >> 32
+        }
+        let end = t[k] + carry
+        t[k - 1] = end & 0xffff_ffff
+        t[k] = t[k + 1] + (end >> 32)
+    }
+    m.reduced(t)
+}
+
+@overflow(wrap)
+fn Mont.reduced(m: Mont, t: Vec<u64>) -> Vec<u64> {
+    let k = m.n.len()
+    let out: Vec<u64> = Vec.filled(k, 0)
+    let borrow: u64 = 0
+    for i in 0..k {
+        let d = t[i] - m.n[i] - borrow
+        out[i] = d & 0xffff_ffff
+        borrow = (d >> 32) & 1
+    }
+    if t[k] >= borrow && (t[k] > 0 || borrow == 0) { out } else { t.slice(0, k) }
+}
+
+/// `base ^ d mod n` con la clave de prueba.
+@overflow(wrap)
+fn sign(block: [u8]) -> Vec<u8> {
+    let n = digits(KEY_N)
+    let k = n.len()
+    let inv: u64 = 1
+    for _ in 0..5u64 { inv = (inv * (2 - n[0] * inv)) & 0xffff_ffff }
+    let m = Mont { n, inv: (0 - inv) & 0xffff_ffff }
+    // R mod n y R² mod n, doblando desde 1.
+    let one: Vec<u64> = Vec.filled(k + 1, 0)
+    one[0] = 1
+    let r2: Vec<u64> = one.clone()
+    for _ in 0..64 * k {
+        let carry: u64 = 0
+        for i in 0..k + 1 { let v = (r2[i] << 1) | carry; r2[i] = v & 0xffff_ffff; carry = v >> 32 }
+        let small = m.reduced(r2)
+        for i in 0..k { r2[i] = small[i] }
+        r2[k] = 0
+    }
+    let square = r2.slice(0, k)
+    let x = m.mul(digits(std.text.to_hex(block.to_vec())), square)
+    let acc = m.mul(one.slice(0, k), square)
+    let e = std.text.from_hex(KEY_D) ?? []
+    for byte in e {
+        for bit in 0..8u64 {
+            acc = m.mul(acc, acc)
+            if (byte.to_u64() >> (7 - bit)) & 1 == 1 { acc = m.mul(acc, x) }
+        }
+    }
+    let plain = m.mul(acc, one.slice(0, k))
+    let out: Vec<u8> = []
+    for i in 0..k { out.push_u32_be(plain[k - 1 - i].to_u32()) }
+    out
+}

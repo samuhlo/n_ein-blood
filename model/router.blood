@@ -1,0 +1,187 @@
+// =============================================================================
+// [CORE] ENRUTADO POR ENCARGO
+// Un modelo para todo el encargo, elegido con la primera petición y mantenido
+// para no perder la caché del prompt. Solo sube de clase, nunca baja sola: bajar
+// sin pedirlo podría dejar un cambio de riesgo en un modelo barato. Las reglas
+// van de lo más caro de equivocar a lo más barato.
+// =============================================================================
+namespace nein.router
+
+@derive(Copy, Eq)
+pub enum Job { Mechanical, Ordinary, Risk, Open }
+
+pub const CLASSES: [str; 4] = ["mecanico", "ordinario", "riesgo", "abierto"]
+/// El modelo virtual que elige uno por encargo.
+pub const AUTO: str = "nein/auto"
+
+pub fn Job.name(j: Job) -> str {
+    match j {
+        .Mechanical => "mecanico"
+        .Ordinary => "ordinario"
+        .Risk => "riesgo"
+        .Open => "abierto"
+    }
+}
+
+pub fn job_named(name: str) -> Option<Job> {
+    match nein.text.fold(name.trim()) {
+        "mecanico" => .Some(.Mechanical)
+        "ordinario" => .Some(.Ordinary)
+        "riesgo" => .Some(.Risk)
+        "abierto" => .Some(.Open)
+        _ => .None
+    }
+}
+
+fn Job.rank(j: Job) -> u64 {
+    match j {
+        .Mechanical => 0
+        .Ordinary => 1
+        .Risk | .Open => 2
+    }
+}
+
+@derive(Eq)
+pub struct Route { pub model: str, pub thinking: str }
+
+@derive(Copy, Eq)
+pub enum Source { User, Rule, Default }
+
+pub fn Source.name(s: Source) -> str {
+    match s {
+        .User => "usuario"
+        .Rule => "regla"
+        .Default => "defecto"
+    }
+}
+
+pub struct State { pub job: Job, pub why: str, pub source: Source, pub route: Option<Route> = .None }
+
+/// Los modelos que se piden por su nombre: llevan a ese modelo diga lo que diga la tabla.
+fn named(key: str) -> Option<(Job, Route)> {
+    match key {
+        "luna" => .Some((.Mechanical, Route { model: "openai/gpt-6-luna", thinking: "high" }))
+        "sol" => .Some((.Ordinary, Route { model: "openai/gpt-6.2-sol", thinking: "medium" }))
+        "sol high" => .Some((.Risk, Route { model: "openai/gpt-6.2-sol", thinking: "high" }))
+        "astra" => .Some((.Risk, Route { model: "openai/gpt-6.3-astra", thinking: "high" }))
+        _ => .None
+    }
+}
+
+// Una propuesta o una pregunta de diseño: se conversa antes de construir.
+const OPEN: str = r"\b(como lo (enfocamos|planteamos|hacemos|harias)|que te parece|que opinas|propon(me)?|deberiamos|how (should|would) we|what do you think)\b|^\s*(quiero|me gustaria)\b[^.?!]*\?"
+const TOGETHER: str = r"\b(ayudame a (pensar|definir|disenar)|disenemos|pensemos|help me (think|design|define)|let'?s (design|think))\b"
+// Solo texto: lo dice la propia petición o su verbo principal es documentar.
+const DOCS_ONLY: str = r"\b(solo (es )?documentacion|no cambies (el )?codigo|only docs?|docs? only|do not change (the )?code)\b|^\s*(documenta|redacta|reescribe el readme|actualiza (el readme|la documentacion|los docs)|document|rewrite (the )?readme|update (the )?(readme|documentation|docs))\b|^\s*(deja|compacta)\b[^.]*\b(documento|documentacion|diseno y (las )?tareas)\b"
+// Lo que el flujo considera difícil de ver o de deshacer.
+const RISK: str = r"\b(migraci\w*|base de datos|bd|esquema|tablas?|sql|drizzle|neon|produccion|deploy\w*|despliegue|release|publica[rd]?|ci|e2e de release|instalador|actualizador|actualizacion|sube[^.]*version|ultima version|dependencia\w*|usuarios?|cuentas?|permisos?|da(r)? de alta|alta (de|manual)\w*|rechac\w*|lo que manda el cliente|cuerpo que manda|deje de mandar\w*|guardad[ao] del|en el servidor|roles? de|autentica\w*|auth|authentication|authorization|login|(inici\w*|cerr\w*|cierr\w*|caduc\w*|expir\w*|invalid\w*|revo[cq]\w*) (de )?((la|las|una|su|sus|todas las) )?sesion(es)?|sesion(es)? (caduc|expir)\w*|cookies?|contrasena|token|credencial\w*|secretos?|seguridad|origen aceptado|cors|websocket|cifra\w*|pagos?|borra\w* (los |de )?datos|guarda[^.]*base de datos|persist\w*|contrato|api publica|formato de (la )?configuracion|de la configuracion|concurren\w*|verificada|solo se pueden?|no puede ser|databases?|migrations?|schemas?|tables?|permissions?|contracts?|credentials?|secrets?|passwords?|privileges?|public api|users?|accounts?|security|production)\b"
+// Cambios sin lógica ni diseño: texto, estilo, rutas de import, configuración de una línea.
+const MECHANICAL: str = r"\b(readme|documentacion|docs?|textos?|errata|typo|renombra\w*|traduc\w*|comentarios?|estilo|formato|color(es)?|iconos?|titulos?|etiquetas?|label|gitignore|git ignore|importacion|import|alinea el test|el mismo formato|mismo boton|se vean|que se vea|mensaje nuevo)\b"
+// Una segunda acción de implementación invalida «documenta...» como señal de solo texto.
+const MIXED_WRITE: str = r"(?:\b(?:y|ademas|tambien|and|also|then)\b|[.;])\s*(?:arregl\w*|corrig\w*|cambi\w*|anad\w*|implement\w*|modific\w*|migr\w*|borr\w*|elimin\w*|actualiz\w*|configur\w*|habilit\w*|deshabilit\w*|fix|change|add|modify|migrate|delete|update|remove|repair|build|create|configure|enable|disable)\b"
+const LOGIC: str = r"\b(validacion|validat\w*|logica|logic|algoritm\w*|endpoint|calcula\w*)\b"
+const IMPLEMENTATION: str = r"\b(implement\w*|anad\w*|crea|creat\w*|constru\w*|desarroll\w*|refactor\w*)\b"
+
+fn rule(job: Job, why: str) -> State { State { job, why: why.clone(), source: .Rule } }
+
+fn seen(pattern: str, s: str) -> str { if nein.re.groups(pattern, s) is .Some(g) { g[0].clone() } else { "" } }
+
+/// Clasifica la primera petición de un encargo. Sin señal clara, ordinario: ni el más caro ni el más arriesgado.
+pub fn classify(text: str) -> State {
+    let t = nein.text.fold(text)
+    if nein.re.hits(OPEN, t) || nein.re.hits(TOGETHER, t) { return rule(.Open, "propuesta o decisión abierta") }
+    let docs = nein.re.hits(DOCS_ONLY, t)
+    let mixed = nein.re.hits(MIXED_WRITE, t)
+    if docs && !mixed { return rule(.Mechanical, "solo documentación") }
+    let risk = seen(RISK, t)
+    if !risk.is_empty() { return rule(.Risk, "toca $risk") }
+    if (docs && mixed) || nein.re.hits(LOGIC, t) || nein.re.hits(IMPLEMENTATION, t) { return rule(.Ordinary, "incluye implementación o lógica") }
+    let mech = seen(MECHANICAL, t)
+    if !mech.is_empty() { return rule(.Mechanical, "cambio de $mech") }
+    State { job: .Ordinary, why: "sin señales de riesgo ni de cambio mecánico", source: .Default }
+}
+
+/// Solo señales explícitas de otro encargo; «otra cosa del mismo encargo» no lo es.
+pub fn new_job_text(text: str) -> str {
+    if nein.re.groups(r"(?is)^\s*(?:ahora\s+)?(?:otra cosa|otro encargo|nuevo encargo|nueva tarea|cambiando de tema|new task|new job|unrelated task)\s*[:,.—]\s*(\S.*)$", text) is .Some(g) { g[1].clone() } else { "" }
+}
+
+/// Un modelo por su nombre ([luna], [sol high]) o una clase entre corchetes al principio de la petición.
+pub fn override_in(text: str) -> Option<State> {
+    let g = nein.re.groups(r"(?i)^\s*\[([^\]\n]{1,20})\]", text) ?? return .None
+    let key = nein.text.fold(g[1].trim())
+    if named(key) is .Some((job, route)) { return .Some(State { job, why: "pedido en el mensaje", source: .User, route: .Some(route) }) }
+    let job = job_named(key) ?? return .None
+    .Some(State { job, why: "pedido en el mensaje", source: .User })
+}
+
+@derive(Copy, Eq)
+pub enum Move { NewJob, StartImplementation, Reassess, UserChoice }
+
+pub fn move_named(name: str) -> Option<Move> {
+    match name {
+        "new_job" => .Some(.NewJob)
+        "start_implementation" => .Some(.StartImplementation)
+        "reassess" => .Some(.Reassess)
+        "user_choice" => .Some(.UserChoice)
+        _ => .None
+    }
+}
+
+/// Lo que espera a la próxima petición del modelo.
+pub struct Pending {
+    pub force: Option<State> = .None
+    pub new_job: bool = false
+    pub escalate: str = ""
+    pub choice: Option<(Job, Move, str)> = .None
+}
+
+/// La clase del encargo para esta petición. `asked`: es un mensaje de la persona, no la vuelta de una herramienta.
+pub fn next(state: Option<State>, pending: Pending, asked: bool, text: str) -> State {
+    let fresh = if asked { new_job_text(text) } else { "" }
+    let current: Option<State> = if asked && (pending.new_job || !fresh.is_empty()) { .None } else { state.clone() }
+    if pending.force is .Some(s) { return s.clone() }
+    let said = if fresh.is_empty() { text.clone() } else { fresh }
+    if asked { if override_in(said) is .Some(s) { return s } }
+    let chosen_by_user = pending.choice is .Some((_, .NewJob | .UserChoice, _))
+    if current is .Some(c) { if c.source == .User && !chosen_by_user { return c.clone() } }
+    if !pending.escalate.is_empty() { return rule(.Risk, "escalado: ${pending.escalate}") }
+    if pending.choice is .Some((job, how, reason)) {
+        if current is .Some(c) {
+            let may_lower = how == .NewJob || how == .UserChoice || (how == .StartImplementation && c.job == .Open)
+            if !may_lower && job.rank() < c.job.rank() { return c.clone() }
+        }
+        return State { job, why: reason.clone(), source: if how == .UserChoice { .User } else { .Rule } }
+    }
+    let .Some(c) = current else { return classify(said) }
+    if !asked { return c }
+    // Una petición nueva en el mismo encargo solo puede subir de clase.
+    let found = classify(said)
+    if found.job.rank() > c.job.rank() { found } else { c }
+}
+
+test "todos los patrones compilan" {
+    for one in [OPEN, TOGETHER, DOCS_ONLY, RISK, MECHANICAL, MIXED_WRITE, LOGIC, IMPLEMENTATION] { assert nein.re.compiles(one) }
+}
+
+test "cada petición a su clase" {
+    assert classify("¿Qué te parece si lo hacemos con colas?").job == .Open && classify("Ayúdame a pensar esta idea").job == .Open
+    assert classify("documenta el módulo de fechas").job == .Mechanical && classify("documenta el módulo y arregla el fallo").job == .Ordinary
+    assert classify("añade una migración para la tabla").job == .Risk && classify("cierra la sesión al caducar").job == .Risk && classify("retoma la sesión de ayer").job == .Ordinary
+    assert classify("cambia el color del botón").job == .Mechanical && classify("el listado sale vacío").job == .Ordinary
+}
+
+test "un encargo solo sube de clase, salvo que la persona diga otra cosa" {
+    let first = next(.None, Pending {}, true, "cambia el color del botón")
+    assert first.job == .Mechanical
+    let up = next(.Some(first.clone()), Pending {}, true, "y guarda el usuario en la base de datos")
+    assert up.job == .Risk
+    assert next(.Some(up.clone()), Pending {}, true, "cambia el texto").job == .Risk
+    assert next(.Some(up.clone()), Pending {}, true, "Otra cosa: cambia el texto").job == .Mechanical
+    assert next(.Some(up.clone()), Pending {}, true, "[luna] sigue").route == .Some(Route { model: "openai/gpt-6-luna", thinking: "high" })
+    assert next(.Some(up.clone()), Pending { choice: .Some((.Ordinary, .Reassess, "x")) }, false, "").job == .Risk
+    let open = next(.None, Pending {}, true, "¿qué opinas?")
+    assert next(.Some(open.clone()), Pending { choice: .Some((.Ordinary, .StartImplementation, "x")) }, false, "").job == .Ordinary
+    let fixed = next(.None, Pending {}, true, "[ordinario] haz esto")
+    assert next(.Some(fixed.clone()), Pending { escalate: "datos" }, false, "").job == .Ordinary && next(.Some(first.clone()), Pending { escalate: "datos" }, false, "").job == .Risk
+}

@@ -1,0 +1,157 @@
+// =============================================================================
+// [DATA] MODELOS Y AJUSTES DEL CANAL
+// `agents` es la tabla efectiva; `profiles` guarda juegos con nombre y `profile`
+// dice cuál está activo: al guardar, el activo recibe lo que haya en la tabla.
+// Es el mismo formato que models.json de n_ein, con los modelos de ChatGPT.
+// =============================================================================
+namespace nein.settings
+
+pub const SLOTS: [str; 5] = ["principal", "mecanico", "ordinario", "riesgo", "abierto"]
+pub const PACKAGE: str = "paquete"
+
+pub struct Table { pub routes: Map<str, nein.router.Route> = Map.new() }
+
+pub struct Models {
+    /// Lo que la persona ha cambiado; lo demás es del paquete.
+    pub agents: Table = Table {}
+    pub reviewer: Option<nein.router.Route> = .None
+    pub profile: str = ""
+    pub profiles: Vec<(str, Table)> = []
+}
+
+pub struct Invalid { pub why: str }
+
+pub fn default_route(slot: str) -> nein.router.Route {
+    match slot {
+        "principal" => nein.router.Route { model: "nein/auto", thinking: "medium" }
+        "mecanico" => nein.router.Route { model: "openai/gpt-6-luna", thinking: "high" }
+        "ordinario" => nein.router.Route { model: "openai/gpt-6.2-sol", thinking: "medium" }
+        _ => nein.router.Route { model: "openai/gpt-6.2-sol", thinking: "high" }
+    }
+}
+
+pub fn default_reviewer() -> nein.router.Route { nein.router.Route { model: "openai/gpt-6.3-astra", thinking: "high" } }
+
+pub fn Table.route(t: Table, slot: str) -> nein.router.Route { t.routes.lookup(slot) ?? default_route(slot) }
+
+pub fn Models.route(m: Models, slot: str) -> nein.router.Route { m.agents.route(slot) }
+
+pub fn path(h: nein.home.Home) -> str { h.path("models.json") }
+
+fn route_of(v: std.json.Value, where_: str) -> nein.router.Route fails { Invalid } {
+    let model = nein.js.text(v, "model")
+    let thinking = nein.js.text(v, "thinking")
+    if !nein.re.hits(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._:/+-]+$", model) || !nein.guard.one_of(["off", "minimal", "low", "medium", "high", "xhigh", "max"], thinking) { fail Invalid { why: "models.json inválido: $where_" } }
+    nein.router.Route { model, thinking }
+}
+
+fn table_of(v: std.json.Value, where_: str) -> Table fails { Invalid } {
+    let t = Table {}
+    for key in nein.js.keys(v) { t.routes.insert(key.clone(), route_of(nein.js.child(v, key), "$where_$key")?) }
+    t
+}
+
+pub fn valid_profile(name: str) -> bool {
+    nein.re.hits(r"^[\p{L}\p{N}][\p{L}\p{N} _.-]*$", name) && nein.text.runes(name) <= 24 && name.trim() == name && std.text.lower(name) != PACKAGE
+}
+
+/// Lo que la persona fijó. Sin fichero no hay ajustes; si no se entiende, falla.
+pub fn load(h: nein.home.Home) -> Models needs { std.sys.Fs } fails { Invalid } {
+    let text = nein.home.read(path(h)) ?? return Models {}
+    let v = nein.js.parse(text)
+    if nein.js.count(v, "schema") != 1 || !nein.js.child(v, "agents").is_object() { fail Invalid { why: "models.json inválido" } }
+    let m = Models { agents: table_of(nein.js.child(v, "agents"), "")? }
+    if nein.js.has(v, "reviewer") { m.reviewer = .Some(route_of(nein.js.child(v, "reviewer"), "reviewer")?) }
+    let saved = nein.js.child(v, "profiles")
+    for name in nein.js.keys(saved) {
+        if !valid_profile(name) { fail Invalid { why: "models.json inválido: perfil $name" } }
+        m.profiles.push((name.clone(), table_of(nein.js.child(saved, name), "$name.")?))
+    }
+    m.profile = nein.js.text(v, "profile")
+    if !m.profile.is_empty() && !m.profiles.any({ one => one.0 == m.profile }) { fail Invalid { why: "models.json inválido: profile" } }
+    m
+}
+
+fn table_text(t: Table) -> str {
+    let o = nein.js.obj()
+    let known = [slot.clone() for slot in SLOTS if t.routes.contains(slot)]
+    // Un uso que esta versión no conoce se conserva.
+    for key in t.routes.keys() { if !known.contains(key) { known.push(key.clone()) } }
+    for key in known {
+        let r = t.route(key)
+        o.raw(key, "{\"model\":${nein.js.quoted(r.model)},\"thinking\":${nein.js.quoted(r.thinking)}}")
+    }
+    o.end()
+}
+
+pub fn save(h: nein.home.Home, move m: Models) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let o = nein.js.obj()
+    o.num("schema", 1)
+    o.raw("agents", table_text(m.agents))
+    if m.reviewer is .Some(r) { o.raw("reviewer", "{\"model\":${nein.js.quoted(r.model)},\"thinking\":${nein.js.quoted(r.thinking)}}") }
+    if !m.profiles.is_empty() {
+        let p = nein.js.obj()
+        for (name, table) in m.profiles { p.raw(name, table_text(if name == m.profile { m.agents } else { table })) }
+        o.raw("profiles", p.end())
+    }
+    o.opt("profile", m.profile)
+    nein.home.write_private(path(h), "${std.json.format_pretty(o.end()) ?? "{}"}\n")?
+}
+
+// -----------------------------------------------------------------------------
+// IDIOMA Y PREFERENCIAS
+// -----------------------------------------------------------------------------
+
+@derive(Eq)
+pub struct Lang { pub chat: str = "es", pub artifacts: str = "proyecto" }
+
+pub fn lang(h: nein.home.Home) -> Lang needs { std.sys.Fs } {
+    let v = nein.js.parse(nein.home.read(h.path("lang.json")) ?? "")
+    let chat = nein.js.text(v, "chat")
+    let artifacts = nein.js.text(v, "artifacts")
+    // Un ajuste ilegible no impide trabajar: se habla en el idioma por defecto.
+    Lang { chat: if chat == "en" { chat } else { "es" }, artifacts: if artifacts == "es" || artifacts == "en" { artifacts } else { "proyecto" } }
+}
+
+pub fn save_lang(h: nein.home.Home, l: Lang) needs { std.sys.Fs } fails { std.sys.IoError } {
+    nein.home.write_private(h.path("lang.json"), "{\n  \"chat\": \"${l.chat}\",\n  \"artifacts\": \"${l.artifacts}\"\n}\n")?
+}
+
+fn language(code: str) -> str { if code == "en" { "English" } else { "Spanish" } }
+
+/// Está en inglés, como todo lo que lee el agente; solo cambia el idioma que nombra.
+pub fn lang_directive(l: Lang) -> str {
+    let artifacts = if l.artifacts == "proyecto" {
+        "Write code, comments, identifiers, commit messages, PRs, the work document and repository docs in the language the project already uses; in a project with no convention yet, use ${language(l.chat)}."
+    } else { "Write code comments, commit messages, PRs, the work document and repository docs in ${language(l.artifacts)}, whatever the conversation language." }
+    "Language: talk with the user in ${language(l.chat)}. $artifacts"
+}
+
+pub fn preferences_path(h: nein.home.Home) -> str { std.path.join(h.root, "preferences.md") }
+
+pub fn preferences(h: nein.home.Home) -> str needs { std.sys.Fs } {
+    let path = preferences_path(h)
+    let head = "Shared user preferences: ${nein.js.quoted(path)}. These are defaults, not authorization; the current request, selected language instruction and explicit project conventions take precedence."
+    if nein.home.read(path) is .Some(text) { "$head\n\n${text.trim()}" } else { "$head\nNo preferences file exists yet. Record lasting user preferences here only when the user asks to remember them; do not infer them from a single task." }
+}
+
+test "la tabla se guarda, el perfil activo la sigue y un fichero roto lo dice" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        let m = load(h)?
+        assert m.route("ordinario").model == "openai/gpt-6.2-sol" && m.profile.is_empty()
+        m.agents.routes.insert("riesgo", nein.router.Route { model: "openai/gpt-6.3-astra", thinking: "high" })
+        m.profiles.push(("caro", Table {}))
+        m.profile = "caro"
+        save(h, move m)?
+        let back = load(h)?
+        assert back.route("riesgo").model == "openai/gpt-6.3-astra" && back.profiles[0].1.route("riesgo").model == "openai/gpt-6.3-astra"
+        nein.home.write_private(path(h), "{\"schema\":1,\"agents\":{\"riesgo\":{\"model\":\"x\",\"thinking\":\"high\"}}}")?
+        assert (try { let _ = load(h)?; "" } catch { Invalid { why } => why }) == "models.json inválido: riesgo"
+        assert valid_profile("todo claro") && !valid_profile("paquete") && !valid_profile(" x")
+        save_lang(h, Lang { chat: "en", artifacts: "es" })?
+        assert lang_directive(lang(h)).starts_with("Language: talk with the user in English.")
+    }
+}
