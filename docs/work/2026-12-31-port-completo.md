@@ -3,7 +3,7 @@
 Estado: activo · Rama: feat/port-completo · Tests: `./scripts/check.sh`
 Autorización: implementar el port en este repositorio, en local. No incluye publicar, crear el remoto, instalar nada en el sistema ni tocar el repositorio n_ein.
 Objetivo: un `nein` propio en Blood que haga lo que hace n_ein hoy (launcher, instalador, interfaz de sesión, motor, herramientas, permisos, skills y revisor), sin Pi ni Claude Code, y saber si se nota más rápido.
-Siguiente: T1, el turno completo contra un servidor simulado.
+Siguiente: T6, la interfaz de sesión.
 
 ## Pedidos
 
@@ -37,18 +37,19 @@ Rutas de `/Users/samu/Documents/01_Proyectos/n_ein`. Sus tests, en `tests/`, son
 - **Fuera de esta entrega:** el relevo a Claude y sus modelos. El revisor usará ChatGPT, así que por ahora se pierde que otra familia de modelo revise.
 - **TLS con `tls.awslc`,** no con el TLS propio de Blood, que no está auditado. El aviso de Blood cubre también ese enlace: el token viaja por ahí y es un riesgo aceptado de la investigación.
 - **Un solo binario.** Las extensiones de n_ein pasan a ser módulos compilados. No hay plugins de TypeScript.
-- **CodeGraph, como programa externo** por MCP, igual que hoy.
+- **CodeGraph, como programa externo** por su CLI (`sync` y `explore`), igual que lo usa hoy n_ein en Pi. No hace falta MCP.
 - **Datos en `~/.n_ein-blood`,** separados de `~/.n_ein`: las dos versiones pueden convivir.
+- **Los textos viajan junto al binario.** Blood 0.0.28 no puede incrustar ficheros: `assets/` se instala al lado de `bin/nein`.
 - **Compilador fijado a 0.0.28** en `toolchain.lock`.
 
 ## Tareas
 
 - [x] T0 · Base — `./scripts/check.sh` en verde: compilador fijado, prueba y binario
-- [ ] T1 · Turno completo — escribir, recibir la respuesta en streaming, ejecutar `read` y terminar, contra el servidor simulado y sin interfaz. Pedidos: P2. Blocked by: T0.
-- [ ] T2 · Herramientas — `bash` con cancelación y límite de salida, `edit`, `write`, `grep`, `find` y `ls`, sin dejar procesos vivos. Pedidos: P2. Blocked by: T1.
-- [ ] T3 · Permisos — los seis modos y el reconocimiento de órdenes peligrosas, con los casos de n_ein como prueba. Pedidos: P1, P2. Blocked by: T2.
-- [ ] T4 · Entrar con ChatGPT — inicio de sesión, token guardado solo para el usuario, renovación y lista de modelos. Pedidos: P3. Blocked by: T1.
-- [ ] T5 · Sesiones — guardar, retomar, reintentar, encolar y compactar. Pedidos: P1, P2. Blocked by: T2.
+- [x] T1 · Turno completo — `engine/run_tests.blood`, y `nein -p` contra `nein mock`: 23 ms de punta a punta
+- [x] T2 · Herramientas — `tools/*.blood`: cancelar y agotar el plazo matan el grupo de procesos
+- [x] T3 · Permisos — `guard/guard_tests.blood`, los 268 casos de n_ein; preguntas y revisión en `engine/run_tests.blood`
+- [x] T4 · Entrar con ChatGPT — `model/auth_tests.blood`: entrar, caducar, renovar una vez con dos sesiones, cancelar y salir. Falta con la cuenta real: T14
+- [x] T5 · Sesiones — `engine/store.blood` y `engine/run_tests.blood`: guardar, retomar, reintentar, encolar y compactar
 - [ ] T6 · Interfaz de sesión — conversación, editor, recibos, preguntas y carril, con el estilo `// NNN`. Pedidos: P1. Blocked by: T3, T5.
 - [ ] T7 · Primera medida — la tabla de P4 con lo que haya, y el cliente mínimo en Bun. Pedidos: P4. Blocked by: T6.
 - [ ] T8 · Flujo y skills — persona, flujo, instrucciones del proyecto, preferencias y skills. Pedidos: P1. Blocked by: T5.

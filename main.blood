@@ -1,17 +1,21 @@
 // =============================================================================
 // [FLOW] ENTRADA DE NEIN
-// Por ahora solo dice su versión: el port va por tareas en docs/work/.
+// Elige qué abrir según los argumentos y pone los servicios del sistema. Es el
+// único sitio que los da: lo demás solo dice cuáles usa.
 // =============================================================================
 namespace nein
 
-const VERSION: str = "0.1.0"
-
-pub fn version_line() -> str { "nein $VERSION (blood)\n" }
-
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
-    std.sys.Stdio.write_out(version_line())?
-}
-
-test "dice su versión" {
-    assert version_line() == "nein 0.1.0 (blood)\n"
+pub fn main() -> u8 needs { std.sys.Stdio } {
+    provide { nein.home.World, std.sys.SystemEnv } {
+        let env = std.sys.Env.snapshot()
+        let args = std.os.args()
+        let o = nein.app.parse(args) catch { nein.app.Usage { why } => { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: $why\n\n${nein.app.HELP}"); return 64 } }
+        let h = nein.app.home(move env, o.project)
+        if !nein.home.is_dir(h.cwd) { std.sys.Stdio.eprintln("[ERR] :: NO_PROJECT :: path: ${o.project}"); return 66 }
+        if nein.app.early(h, o) is .Some(code) { return code }
+        let local = nein.auth.servers(h).auth.starts_with("http://")
+        provide { nein.web.Net, std.sys.Unix.Live, std.sys.Tty.Live, http.Client.Reactor(nein.web.config(local)) } {
+            nein.app.start(h, o) catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("[ERR] :: IO_FAIL :: reason: ${kind.message()} | path: $path"); 74 } }
+        }
+    }
 }

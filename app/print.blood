@@ -1,0 +1,40 @@
+// [FLOW] UN ENCARGO SIN INTERFAZ
+// `nein -p "…"`: ejecuta, escribe la respuesta y sale. Sin nadie que conteste,
+// lo que pide permiso se detiene y el agente lo cuenta.
+namespace nein.app
+
+/// 0 si terminó, 1 si falló.
+pub fn print(h: nein.home.Home, o: nein.run.Opening, prompt: str, json: bool) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll } fails { std.sys.IoError } {
+    let code: u8 = 0
+    nein.run.host(h, o, false) { mut poller, p =>
+        let _ = std.sys.Poll.batch_capacity()
+        p.desk.with { d => d.waiting.push(prompt.clone()) }
+        let _ = p.orders.send(.Go)
+        let session = ""
+        let last = ""
+        while (try p.out.recv()).ok() is .Some(ev) {
+            match ev {
+                .Message { blocks, stop, error } => {
+                    last = ""
+                    for b in blocks { if !b.thinking { last.push(b.text) } }
+                    if !error.is_empty() { std.sys.Stdio.eprintln("[ERR] :: TURN_FAIL :: reason: $error") }
+                    if stop == "error" || stop == "aborted" { code = 1 }
+                }
+                .ToolStart { name, args, .. } => std.sys.Stdio.eprintln("[TOOL] >> ${std.text.ascii_upper_str(name)} :: ${nein.text.limit_runes(args, 160)}")
+                .Notice { level, text } => if level != .Info { std.sys.Stdio.eprintln("[WARN] :: ${nein.text.one_line(text)}") }
+                .Stats(s) => session = s.session.clone()
+                .Settled { .. } => break
+                _ => ()
+            }
+        }
+        if json {
+            let o = nein.js.obj()
+            o.str("session", session)
+            o.str("result", last)
+            o.bool("ok", code == 0)
+            last = o.end()
+        }
+        let _ = try std.sys.Stdio.write_out("$last\n")
+    }?
+    code
+}

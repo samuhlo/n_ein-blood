@@ -1,0 +1,44 @@
+// [FLOW] CADA ENTRADA A SU SITIO
+namespace nein.app
+
+/// Lo que no necesita red ni terminal.
+pub fn early(h: nein.home.Home, o: Options) -> Option<u8> needs { nein.home.World } {
+    match o.verb {
+        .Version => { let _ = try std.sys.Stdio.write_out("nein $VERSION (blood)\n"); .Some(0) }
+        .Help => { let _ = try std.sys.Stdio.write_out("$HELP\n"); .Some(0) }
+        _ => .None
+    }
+}
+
+fn opening(h: nein.home.Home, o: Options) -> nein.run.Opening needs { std.sys.Fs } fails { Usage } {
+    let resume = ""
+    if !o.session.is_empty() { resume = nein.store.named(h, h.cwd, o.session) ?? fail Usage { why: "no hay ninguna sesión «${o.session}» en este proyecto" } }
+    if o.proceed { let all = nein.store.list(h, h.cwd); if !all.is_empty() { resume = all[0].path.clone() } }
+    nein.run.Opening { resume, model: o.model.clone(), thinking: o.thinking.clone(), mode: o.mode, bypass: o.bypass, bad_mode: o.bad_mode }
+}
+
+/// El servidor simulado, para probar sin cuenta: `nein mock 4599`.
+fn mock(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
+    let port = if rest.is_empty() { 0 } else { std.text.parse_u64(rest[0]) ?? 0 }
+    let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(port.to_u16()), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move l)
+    let base = "http://127.0.0.1:${std.sys.Net.local_port(l)?}"
+    std.sys.Stdio.write_out("$base\n")?
+    let shared = std.sync.Mutex.new(nein.mock.State {})
+    defer { let _ = std.sync.Mutex.into_inner(move shared) }
+    nein.mock.serve(l, base, shared)
+    0
+}
+
+pub fn start(h: nein.home.Home, o: Options) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Tty } fails { std.sys.IoError } {
+    match o.verb {
+        .Login => login(h)
+        .Logout => logout(h, o.forget)
+        .Mock => mock(h, o.rest)?
+        .Print => {
+            let open = opening(h, o) catch { Usage { why } => { std.sys.Stdio.eprintln("[ERR] :: NO_SESSION :: reason: $why"); return 66 } }
+            print(with_scratch(h.clone()), open, o.prompt, o.json)?
+        }
+        _ => { std.sys.Stdio.eprintln(HELP); 64 }
+    }
+}

@@ -1,40 +1,17 @@
 // El motor entero contra el servidor simulado: sin interfaz, sin red y sin cuenta.
 namespace nein.run
 
-struct Bench { events: Vec<nein.engine.Event> = [] }
-
-/// Abre una sesión, le pasa los encargos y devuelve lo que contó. `drive` puede contestar y parar.
+/// Le pasa los encargos y devuelve lo que contó. `drive` puede contestar y parar.
 fn play(h: nein.home.Home, o: Opening, ui: bool, prompts: Vec<str>, drive: (nein.engine.Event, nein.engine.Port) -> ()) -> Vec<nein.engine.Event>
     needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll } fails { std.sys.IoError } {
-    let poller = std.sys.Poll.open()?
-    defer { let _ = try std.sys.Poll.close(mut poller) }
-    let wake = poller.waker(std.sys.Token { raw: 1 })?
-    defer std.sys.Waker.release(move wake)
-    let out: std.sync.Channel<nein.engine.Event> = std.sync.Channel.unbounded()
-    defer std.sync.Channel.release(move out)
-    let desk = std.sync.Mutex.new(nein.engine.Desk {})
-    defer { let _ = std.sync.Mutex.into_inner(move desk) }
-    let answers: std.sync.Channel<(u64, nein.engine.Answer)> = std.sync.Channel.unbounded()
-    defer std.sync.Channel.release(move answers)
-    let orders: std.sync.Channel<nein.engine.Order> = std.sync.Channel.unbounded()
-    defer std.sync.Channel.release(move orders)
-    let stops: std.sync.Channel<()> = std.sync.Channel.unbounded()
-    defer std.sync.Channel.release(move stops)
-    let table = std.sync.Mutex.new(nein.jobs.Table {})
-    defer { let _ = std.sync.Mutex.into_inner(move table) }
-    let line: std.sync.Channel<str> = std.sync.Channel.unbounded()
-    defer std.sync.Channel.release(move line)
-    let p = nein.engine.Port { out, wake, desk, answers, orders, stops, ui }
-    let b = nein.jobs.Board { table, line }
     let seen: Vec<nein.engine.Event> = []
-    scope {
-        let motor = fork { serve(h, p, b, o) }
-        defer std.tasks.Task.join_ok(move motor)
+    host(h, o, ui) { mut poller, p =>
+        let _ = std.sys.Poll.batch_capacity()
         for text in prompts {
-            desk.with { d => d.waiting.push(text.clone()) }
-            let _ = orders.send(.Go)
+            p.desk.with { d => d.waiting.push(text.clone()) }
+            let _ = p.orders.send(.Go)
             loop {
-                let got = out.recv_timeout(20_000_000_000)
+                let got = p.out.recv_timeout(20_000_000_000)
                 let .Ok(ev) = got else { break }
                 drive(ev, p)
                 let last = ev is .Settled { .. }
@@ -42,9 +19,7 @@ fn play(h: nein.home.Home, o: Opening, ui: bool, prompts: Vec<str>, drive: (nein
                 if last { break }
             }
         }
-        let _ = orders.send(.Quit)
-    }
-    while out.try_recv() is .Ok(ev) { seen.push(ev) }
+    }?
     seen
 }
 

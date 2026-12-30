@@ -1,0 +1,35 @@
+// [FLOW] LAS DOS TAREAS DE UNA SESIÓN
+// El motor corre en la suya y quien la usa (la interfaz, un guion) en esta. Al
+// volver `body`, el motor cierra: no queda ningún proceso ni nada a medias.
+namespace nein.run
+
+pub fn host(h: nein.home.Home, o: Opening, ui: bool, body: (mut std.sys.Poller, nein.engine.Port) -> ()) needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let wake = poller.waker(std.sys.Token { raw: 1 })?
+    defer std.sys.Waker.release(move wake)
+    let out: std.sync.Channel<nein.engine.Event> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move out)
+    let desk = std.sync.Mutex.new(nein.engine.Desk {})
+    defer { let _ = std.sync.Mutex.into_inner(move desk) }
+    let answers: std.sync.Channel<(u64, nein.engine.Answer)> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move answers)
+    let orders: std.sync.Channel<nein.engine.Order> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move orders)
+    let stops: std.sync.Channel<()> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move stops)
+    let table = std.sync.Mutex.new(nein.jobs.Table {})
+    defer { let _ = std.sync.Mutex.into_inner(move table) }
+    let line: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move line)
+    let p = nein.engine.Port { out, wake, desk, answers, orders, stops, ui }
+    let b = nein.jobs.Board { table, line }
+    scope {
+        let motor = fork { serve(h, p, b, o) }
+        body(mut poller, p)
+        // Salir con algo en marcha lo interrumpe: lo hecho queda guardado.
+        let _ = stops.send(())
+        let _ = orders.send(.Quit)
+        std.tasks.Task.join_ok(move motor)
+    }
+}

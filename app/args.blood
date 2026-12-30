@@ -1,0 +1,126 @@
+// =============================================================================
+// [FLOW] QUÉ SE HA PEDIDO
+// Los argumentos de `nein`. Lo que no se entiende se rechaza: una opción de
+// permisos mal escrita no puede acabar siendo otra cosa.
+// =============================================================================
+namespace nein.app
+
+pub const VERSION: str = "0.1.0"
+
+pub struct Usage { pub why: str }
+
+@derive(Copy, Eq)
+pub enum Verb { Home, Tui, Print, Login, Logout, Version, Help, Mock, Previewer, Work, Setup, Doctor, Restore, Uninstall, Demo, Check }
+
+pub struct Options {
+    pub verb: Verb = .Home
+    pub project: str = ""
+    pub prompt: str = ""
+    pub json: bool = false
+    pub once: bool = false
+    pub no_intro: bool = false
+    pub view: str = ""
+    pub forget: bool = false
+    pub proceed: bool = false
+    pub session: str = ""
+    pub model: str = ""
+    pub thinking: str = ""
+    pub mode: Option<nein.guard.Mode> = .None
+    pub bad_mode: bool = false
+    pub bypass: bool = false
+    /// Lo que sigue al verbo, para los que tienen sus propias opciones.
+    pub rest: Vec<str> = []
+}
+
+pub const HELP: str = "nein                     abre la portada
+nein tui                 abre una sesión; --continue sigue la última, --session ID una concreta
+nein -p \"encargo\"        hace un encargo sin interfaz y escribe la respuesta (--json)
+nein login | logout      entra o sale de ChatGPT (logout --olvidar borra también el registro)
+nein previewer           la revisión de esta rama: review, open, status, stop, handoff
+nein work                el encargo: status, sessions, check, publish, open, design
+nein setup | doctor      instala, y comprueba lo instalado
+nein restore | uninstall vuelve a la versión anterior, o desinstala el programa
+
+Opciones: --project RUTA · --model ID · --thinking NIVEL · --permission-mode MODO
+          --dangerously-skip-permissions · --view VISTA --once · --no-intro · --version"
+
+fn verb_named(name: str) -> Option<Verb> {
+    match name {
+        "tui" => .Some(.Tui)
+        "login" => .Some(.Login)
+        "logout" => .Some(.Logout)
+        "version" => .Some(.Version)
+        "help" => .Some(.Help)
+        "mock" => .Some(.Mock)
+        "previewer" => .Some(.Previewer)
+        "work" => .Some(.Work)
+        "setup" => .Some(.Setup)
+        "doctor" => .Some(.Doctor)
+        "restore" => .Some(.Restore)
+        "uninstall" => .Some(.Uninstall)
+        _ => .None
+    }
+}
+
+pub fn parse(args: Vec<str>) -> Options fails { Usage } {
+    let o = Options {}
+    let at: u64 = 0
+    while at < args.len() {
+        let arg = args[at].clone()
+        at += 1
+        if o.verb is .Previewer | .Work | .Setup | .Doctor | .Restore | .Uninstall | .Mock {
+            // La carpeta del proyecto vale igual detrás del verbo.
+            if arg == "--project" && at < args.len() { o.project = args[at].clone(); at += 1 } else { o.rest.push(arg) }
+            continue
+        }
+        let name = arg.clone()
+        let value: Option<str> = .None
+        if arg.starts_with("--") && arg.contains("=") {
+            let cut = arg.find("=") ?? 0
+            name = arg[0..cut].clone()
+            value = .Some(arg[cut + 1..].clone())
+        }
+        let takes = nein.guard.one_of(["--project", "--session", "--resume", "--model", "--thinking", "--permission-mode", "--view", "-p", "--print"], name)
+        if takes && value.is_none() {
+            if at >= args.len() { fail Usage { why: "falta el valor de $name" } }
+            value = .Some(args[at].clone())
+            at += 1
+        }
+        let given = value ?? ""
+        match name {
+            "--project" => o.project = given
+            "--session" | "--resume" => { o.session = given; o.verb = .Tui }
+            "--continue" | "-c" => { o.proceed = true; if o.verb == .Home { o.verb = .Tui } }
+            "--model" => o.model = given
+            "--thinking" => o.thinking = given
+            "--permission-mode" => { o.mode = nein.guard.mode_named(given); o.bad_mode = o.mode.is_none() }
+            "--dangerously-skip-permissions" => o.bypass = true
+            "-p" | "--print" => { o.prompt = given; o.verb = .Print }
+            "--json" => o.json = true
+            "--once" => o.once = true
+            "--no-intro" => o.no_intro = true
+            "--view" => o.view = given
+            "--olvidar" => o.forget = true
+            "--demo" => o.verb = .Demo
+            "--check" => o.verb = .Check
+            "--version" | "-v" => o.verb = .Version
+            "--help" | "-h" => o.verb = .Help
+            other => {
+                let .Some(verb) = verb_named(other) else { fail Usage { why: "no conozco «$other»" } }
+                if o.verb != .Home { fail Usage { why: "«$other» sobra" } }
+                o.verb = verb
+            }
+        }
+    }
+    o
+}
+
+test "los argumentos se entienden o se rechazan" {
+    let a = parse(["--project", "/x", "tui", "--permission-mode=plan", "--continue"])?
+    assert a.verb == .Tui && a.project == "/x" && a.mode == .Some(.Plan) && a.proceed
+    assert parse(["-p", "hola", "--json"])?.prompt == "hola" && parse([])?.verb == .Home
+    let w = parse(["work", "check", "--criterion", "T1", "--", "bun", "test"])?
+    assert w.rest == ["check", "--criterion", "T1", "--", "bun", "test"]
+    assert parse(["tui", "--permission-mode", "raro"])?.bad_mode
+    assert (try parse(["--nada"])).is_err() && (try parse(["--session"])).is_err()
+}

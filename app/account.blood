@@ -1,0 +1,27 @@
+// [AUTH] ENTRAR Y SALIR DESDE LA TERMINAL
+namespace nein.app
+
+fn open_browser(url: str) needs { std.sys.Process } {
+    let program = if std.os.target() is .MacOs { "open" } else { "xdg-open" }
+    let _ = nein.home.run_within(program, [url.clone()], "", 10_000)
+}
+
+pub fn login(h: nein.home.Home) -> u8 needs { nein.home.World, http.Client, std.sys.Net, std.tasks.Tasks } {
+    let s = nein.auth.servers(h)
+    std.sys.Stdio.eprintln("// 004 CONTINUAR CON CHATGPT\n\n  Se abre el navegador. n_ein usará tu plan de ChatGPT y guardará su propia\n  credencial en ${nein.auth.path(h)}. Ctrl+C cancela.\n")
+    let who = nein.auth.login(h, s, { url =>
+        // La dirección puede llevar un token de identidad anterior: se enseña en la terminal, no en un log.
+        std.sys.Stdio.eprintln("  Si no se abre, copia esta dirección:\n\n$url\n")
+        if h.var("N_EIN_NO_BROWSER").is_empty() { open_browser(url) }
+    }) catch { f => { std.sys.Stdio.eprintln("[ERR] :: LOGIN_FAIL :: reason: ${f.message()}"); return 1 } }
+    let models = if (try nein.auth.token(h, s)) is .Ok(token) { nein.auth.models(h, s, token).len() } else { 0 }
+    std.sys.Stdio.eprintln("[AUTH] ++ SIGNED_IN :: account: ${who.email} | models: $models\n\n  Estás usando tu plan de ChatGPT. El consumo se gestiona en\n  https://chatgpt.com/settings/usage")
+    0
+}
+
+pub fn logout(h: nein.home.Home, forget: bool) -> u8 needs { nein.home.World, http.Client } {
+    if nein.auth.load(h).is_none() { std.sys.Stdio.eprintln("No había ninguna sesión de ChatGPT."); return 0 }
+    if nein.auth.logout(h, nein.auth.servers(h), forget) { std.sys.Stdio.eprintln("[AUTH] ++ SIGNED_OUT"); return 0 }
+    std.sys.Stdio.eprintln("[AUTH] :: SIGNED_OUT :: remote: sin confirmar\n  Se ha borrado aquí. OpenAI no confirmó el cierre: puedes desconectar n_ein en los ajustes de ChatGPT.")
+    1
+}

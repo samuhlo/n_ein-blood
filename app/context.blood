@@ -1,0 +1,41 @@
+// =============================================================================
+// [FLOW] QUIÉN Y DÓNDE
+// El hogar, el canal y la carpeta temporal de esta ejecución, leídos una vez.
+// =============================================================================
+namespace nein.app
+
+/// La carpeta temporal de una sesión se queda para revisarla: la borra un arranque posterior, cuando
+/// el proceso que la creó ya no vive.
+fn sweep(base: str) needs { std.sys.Fs, std.sys.Process } {
+    for one in std.sys.Fs.list(base) ?? [] {
+        if !(one.kind is .Dir) || !nein.re.hits(r"^n-ein-blood\.[0-9]+\.[0-9a-f]{8}$", one.name) { continue }
+        let pid = std.text.parse_u64(one.name.split(".")[1]) ?? continue
+        if (try std.sys.Process.kill(pid, 0)).is_ok() { continue }
+        let _ = try std.sys.Fs.remove_tree(std.path.join(base, one.name))
+    }
+}
+
+/// Le da a la sesión una carpeta propia en el temporal del sistema.
+pub fn with_scratch(move h: nein.home.Home) -> nein.home.Home needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    sweep(h.system_tmp)
+    let path = std.path.join(h.system_tmp, "n-ein-blood.${std.sys.Process.pid()}.${nein.home.uuid()[0..8]}")
+    if (try std.sys.Fs.create_dir_mode(path, 0o700)).is_ok() { h.tmp = path }
+    h
+}
+
+pub fn home(move env: std.sys.EnvMap, project: str) -> nein.home.Home needs { std.sys.Fs, std.sys.Process } {
+    let user = env.get("HOME") ?? "/"
+    let program = nein.home.real(std.sys.Process.self_path() ?? "nein")
+    let tree = nein.home.parent(nein.home.parent(program))
+    let root = env.get("N_EIN_BLOOD_HOME") ?? std.path.join(user, ".n_ein-blood")
+    let marked = (nein.home.read(std.path.join(tree, ".channel")) ?? "").trim()
+    let channel = env.get("N_EIN_CHANNEL") ?? (if marked.is_empty() { "dev" } else { marked })
+    // GUARD -> El canal acaba en una ruta: solo valen los conocidos.
+    if !nein.guard.one_of(["dev", "preview", "stable"], channel) { channel = "dev" }
+    let tmp = nein.home.real(env.get("TMPDIR") ?? "/tmp")
+    let cwd = nein.home.real(if project.is_empty() { "." } else { nein.home.absolute(project, nein.home.real("."), user) })
+    nein.home.Home {
+        dir: std.path.join(root, channel), root, channel, user, cwd, tmp: tmp.clone(), system_tmp: tmp
+        assets: env.get("N_EIN_ASSETS") ?? std.path.join(tree, "assets"), env, program
+    }
+}
