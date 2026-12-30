@@ -1,0 +1,112 @@
+// =============================================================================
+// [DATA] CUOTA DEL PLAN
+// OpenAI puede informar del consumo en las cabeceras de cada respuesta. Solo se
+// enseña lo que midió: sin duración o sin porcentaje no hay ventana. La última
+// lectura se recuerda en disco para la sesión siguiente.
+// =============================================================================
+namespace nein.usage
+
+pub struct Window { pub label: str, pub percent: u64, pub resets: i64 = 0 }
+
+pub struct Reading { pub windows: Vec<Window>, pub reached: bool, pub at: i64 }
+
+// Una lectura más vieja que la ventana más larga ya no dice nada de la cuota de hoy.
+const REMEMBER_MS: i64 = 604_800_000
+
+fn label_for(minutes: u64) -> str {
+    if minutes == 300 { return "5h" }
+    if minutes == 10_080 { return "sem" }
+    if minutes % 1440 == 0 { return "${minutes / 1440}d" }
+    if minutes % 60 == 0 { "${minutes / 60}h" } else { "${minutes}m" }
+}
+
+fn header(all: Vec<(str, str)>, name: str) -> Option<f64> {
+    for (key, value) in all { if key == name { return (try std.num.parse_f64(value.trim())).ok() } }
+    .None
+}
+
+pub fn from_headers(all: Vec<(str, str)>, now: i64) -> Option<Reading> {
+    let windows: Vec<Window> = []
+    for kind in ["primary", "secondary"] {
+        let .Some(percent) = header(all, "x-codex-$kind-used-percent") else { continue }
+        let .Some(minutes) = header(all, "x-codex-$kind-window-minutes") else { continue }
+        if minutes <= 0.0 { continue }
+        windows.push(Window { label: label_for(minutes.to_u64()), percent: nein.text.least(100, percent.to_u64()), resets: (header(all, "x-codex-$kind-reset-at") ?? 0.0).to_i64() * 1000 })
+    }
+    if windows.is_empty() { return .None }
+    let reached = windows.any { w => w.percent >= 100 }
+    .Some(Reading { windows, reached, at: now })
+}
+
+/// «1h 5m», «5d 3h» o «menos de 1m».
+pub fn until(ms: i64) -> str {
+    let minutes = if ms > 0 { ms.to_u64() / 60_000 } else { 0 }
+    if minutes < 1 { return "<1m" }
+    if minutes < 60 { return "${minutes}m" }
+    if minutes < 1440 { return "${minutes / 60}h ${minutes % 60}m" }
+    "${minutes / 1440}d ${minutes / 60 % 24}h"
+}
+
+pub fn status(r: Reading, now: i64) -> str {
+    let out: Vec<str> = []
+    for w in r.windows {
+        // Una ventana ya reiniciada vale 0 hasta que la próxima respuesta la vuelva a medir.
+        let over = w.resets > 0 && w.resets <= now
+        let left = if !over && w.resets > 0 { " (${until(w.resets - now)})" } else { "" }
+        out.push("${w.label} ${if over { 0 } else { w.percent }}%$left")
+    }
+    "ChatGPT ${std.text.join(out, " · ")}"
+}
+
+pub fn save(h: nein.home.Home, r: Reading) needs { std.sys.Fs } {
+    let all: Vec<str> = ["{\"label\":${nein.js.quoted(w.label)},\"percent\":${w.percent},\"resets\":${w.resets}}" for w in r.windows]
+    // BLINDAJE -> La cuota es un adorno del turno: si el disco falla, el turno sigue.
+    let _ = try nein.home.write_private(h.path("usage.json"), "{\"at\":${r.at},\"reached\":${r.reached},\"windows\":${nein.js.array(all)}}\n")
+}
+
+pub fn load(h: nein.home.Home, now: i64) -> Option<Reading> needs { std.sys.Fs } {
+    let v = nein.js.parse(nein.home.read(h.path("usage.json")) ?? return .None)
+    let at = nein.js.whole(v, "at") ?? return .None
+    if now - at > REMEMBER_MS { return .None }
+    let windows: Vec<Window> = [Window { label: nein.js.text(w, "label"), percent: nein.js.count(w, "percent"), resets: nein.js.whole(w, "resets") ?? 0 } for w in nein.js.list(v, "windows")]
+    if windows.is_empty() { return .None }
+    // Un límite guardado no sobrevive a su ventana.
+    let reached = nein.js.flag(v, "reached") && windows.any({ w => w.resets > now })
+    .Some(Reading { windows, reached, at })
+}
+
+/// Cuándo se restablece: lo que dijo el error o la ventana más llena con reinicio futuro.
+pub fn reset_time(said: Option<i64>, r: Option<Reading>, now: i64) -> Option<i64> {
+    if said is .Some(at) { if at > now { return .Some(at) } }
+    let .Some(reading) = r else { return .None }
+    let best: Option<Window> = .None
+    for w in reading.windows { if w.resets > now && (best is .None || (best ?? w.clone()).percent < w.percent) { best = .Some(w.clone()) } }
+    if best is .Some(w) { .Some(w.resets) } else { .None }
+}
+
+const DAYS: [str; 7] = ["lun", "mar", "mié", "jue", "vie", "sáb", "dom"]
+
+/// «a las 14:35 (en 2h 10m)», o con el día si no es hoy.
+pub fn when(at: i64, now: i64, offset_s: i64) -> str {
+    let local = std.time.at_offset(std.time.Timestamp { ns: at * 1_000_000 }, offset_s)
+    let today = std.time.at_offset(std.time.Timestamp { ns: now * 1_000_000 }, offset_s)
+    let hour: u8 = local.time.hour
+    let minute: u8 = local.time.minute
+    let clock = "${nein.text.pad_left("$hour", 2).replace(" ", "0")}:${nein.text.pad_left("$minute", 2).replace(" ", "0")}"
+    let number: u8 = local.date.day
+    let day = if std.time.days_from_civil(local.date) == std.time.days_from_civil(today.date) { "" } else {
+        let at_day = (std.time.days_from_civil(local.date) + 3) % 7
+        "el ${DAYS[at_day.to_u64()]} $number "
+    }
+    "${day}a las $clock (en ${until(at - now)})"
+}
+
+test "la cuota de las cabeceras y su cuenta atrás" {
+    let all: Vec<(str, str)> = [("x-codex-primary-used-percent", "23"), ("x-codex-primary-window-minutes", "300"), ("x-codex-primary-reset-at", "3900"), ("x-codex-secondary-used-percent", "40"), ("x-codex-secondary-window-minutes", "10080")]
+    let r = from_headers(all, 0) ?? Reading { windows: [], reached: true, at: 0 }
+    assert status(r, 0) == "ChatGPT 5h 23% (1h 5m) · sem 40%" && status(r, 4_000_000) == "ChatGPT 5h 0% · sem 40%" && !r.reached
+    assert from_headers([], 0).is_none()
+    assert reset_time(.None, .Some(r.clone()), 0) == .Some(3_900_000) && reset_time(.Some(5), .None, 9) == .None
+    // 1 de enero de 1970 fue jueves.
+    assert when(52_500_000, 44_700_000, 0) == "a las 14:35 (en 2h 10m)" && when(90_000_000, 0, 0).starts_with("el vie 2 a las 01:00")
+}

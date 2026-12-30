@@ -1,0 +1,90 @@
+// =============================================================================
+// [CORE] PREGUNTAS CON OPCIONES
+// De 1 a 4 decisiones cerradas, con una recomendada si el agente la tiene y
+// «Otra respuesta» siempre al final. Las respuestas vuelven al modelo en inglés.
+// =============================================================================
+namespace nein.ask
+
+pub const OTHER: str = "Otra respuesta"
+
+fn choice(o: std.json.Value, recommended: bool) -> str {
+    let note = nein.js.text(o, "description")
+    "${nein.js.text(o, "label")}${if recommended { " (recomendada)" } else { "" }}${if note.is_empty() { "" } else { " — $note" }}"
+}
+
+fn choices(q: std.json.Value) -> Vec<str> {
+    let options = nein.js.list(q, "options")
+    let best = nein.js.whole(q, "recommended") ?? -1
+    let out: Vec<str> = [nein.text.one_line(nein.text.clean(choice(options[i], best == i.to_i64()))) for i in 0..options.len()]
+    out.push(OTHER.clone())
+    out
+}
+
+/// Lo que impide mostrar las preguntas como decisiones cerradas, para que el modelo lo corrija.
+fn problem(all: Vec<std.json.Value>) -> str {
+    if all.is_empty() || all.len() > 4 { return "Ask 1-4 questions per call." }
+    for i in 0..all.len() {
+        let at = "Question ${i + 1}:"
+        if nein.js.text(all[i], "question").trim().is_empty() { return "$at the question is empty." }
+        let options = nein.js.list(all[i], "options")
+        if options.len() < 2 || options.len() > 4 { return "$at give 2-4 options; ask open questions in text." }
+        let labels: Set<str> = Set.new()
+        for o in options {
+            let label = std.text.lower(nein.js.text(o, "label").trim())
+            if label.is_empty() { return "$at an option label is empty." }
+            if label == std.text.lower(OTHER) { return "$at \"$OTHER\" is reserved; the user always has it." }
+            if !labels.insert(label) { return "$at options need distinct labels." }
+        }
+        if nein.js.whole(all[i], "recommended") is .Some(n) { if n < 0 || n >= options.len().to_i64() { return "$at recommended must be the index of one of its options." } }
+    }
+    ""
+}
+
+/// Cuál es de las que se hacen, cuántas son y cuántas quedan después.
+fn step(number: u64, total: u64) -> str {
+    let left = total - number
+    if total == 1 { "única" } else { "$number de $total · ${if left == 0 { "última" } else if left == 1 { "queda 1" } else { "quedan $left" }}" }
+}
+
+fn title(q: std.json.Value, i: u64, total: u64) -> str { "// 00${i + 1}  DECISIÓN · ${step(i + 1, total)}\n${nein.js.text(q, "question")}" }
+
+/// Deshace `title`: la interfaz pinta el encabezado a su manera.
+pub fn step_of(title: str) -> Option<(u64, u64, str)> {
+    let g = nein.re.groups(r"(?s)^// 0*(\d+)  DECISIÓN · (?:única|\d+ de (\d+) · [^\n]+)\n(.*)$", title) ?? return .None
+    .Some((std.text.parse_u64(g[1]) ?? 1, std.text.parse_u64(g[2]) ?? 1, g[3].clone()))
+}
+
+pub fn run(p: nein.engine.Port, args: std.json.Value) -> nein.tools.Outcome needs { std.sys.Random } {
+    let all = nein.js.list(args, "questions")
+    let wrong = problem(all)
+    if !wrong.is_empty() { return nein.tools.failed(wrong) }
+    if !p.ui { return nein.tools.said("This session has no interactive UI. Ask these questions in your reply as text, with your recommendation, and wait for the user's answer.") }
+    let lines: Vec<str> = []
+    let closed = false
+    let answered: u64 = 0
+    for i in 0..all.len() {
+        let q = all[i]
+        let given = ""
+        // Esc cierra todas: las siguientes quedan sin respuesta, sin seguir preguntando.
+        if !closed {
+            let head = title(q, i, all.len())
+            let list = choices(q)
+            let picked = p.select(head, list)
+            if picked == OTHER {
+                let said = p.input(head, OTHER)
+                if !said.is_empty() { given = "other answer: ${nein.js.quoted(said)}" }
+            } else if list.find_index({ one => one == picked }) is .Some(at) { given = nein.js.text(nein.js.list(q, "options")[at], "label") }
+        }
+        if given.is_empty() { closed = true; given = "no answer: the user dismissed it. Do not assume one." } else { answered += 1 }
+        lines.push("${i + 1}. ${nein.js.text(q, "question")} → $given")
+    }
+    nein.tools.Outcome { output: std.text.join(lines, "\n"), details: "{\"answered\":$answered}" }
+}
+
+test "lo que no es una decisión cerrada se devuelve, y el encabezado va y vuelve" {
+    let good = nein.js.parse("{\"question\":\"¿A?\",\"options\":[{\"label\":\"x\"},{\"label\":\"y\",\"description\":\"z\"}],\"recommended\":1}")
+    assert problem([good.clone()]).is_empty() && choices(good) == ["x", "y (recomendada) — z", "Otra respuesta"]
+    assert problem([]) == "Ask 1-4 questions per call."
+    assert problem([nein.js.parse("{\"question\":\"¿A?\",\"options\":[{\"label\":\"x\"},{\"label\":\"X\"}]}")]).contains("distinct")
+    assert title(good, 1, 4) == "// 002  DECISIÓN · 2 de 4 · quedan 2\n¿A?" && step_of(title(good, 1, 4)) == .Some((2, 4, "¿A?")) && step_of("Permiso").is_none()
+}

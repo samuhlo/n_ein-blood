@@ -1,0 +1,160 @@
+// =============================================================================
+// [DATA] COMPROBACIONES CON VIGENCIA
+// El registro acredita que una orden se ejecutó y sobre qué código, no lo que
+// significa la prueba. La huella incluye los ficheros nuevos y los cambios.
+// =============================================================================
+namespace nein.evidence
+
+pub struct Proof { pub id: str, pub project: str, pub criterion: str, pub command: Vec<str>, pub before: str, pub after: str, pub exit: i64, pub error: str, pub at: i64, pub log: str }
+
+pub struct Trouble { pub why: str }
+
+const MOST_FILES: u64 = 20_000
+const FILE_BYTES: u64 = 16_777_216
+const ALL_BYTES: u64 = 134_217_728
+
+fn folder(h: nein.home.Home) -> str needs { std.sys.Fs } {
+    let digest = std.text.to_hex(std.crypto.sha256(nein.work.project_root(h.cwd)).to_vec())
+    h.path("evidence/${digest[0..16]}")
+}
+
+/// La identidad del código; vacía si no se puede certificar entero.
+pub fn fingerprint(cwd: str, omit: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let root = nein.work.project_root(cwd)
+    let files = [one.clone() for one in nein.home.git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0") if !one.is_empty()]
+    if files.is_empty() || files.len() > MOST_FILES { return "" }
+    files.sort()
+    files.dedup()
+    let hash = std.crypto.Sha256.new()
+    let total: u64 = 0
+    for file in files {
+        let path = std.path.join(root, file)
+        // Marcar una casilla no invalida el código.
+        if path == omit { continue }
+        hash.update(file)
+        hash.update(b"\0")
+        let .Ok(st) = (try std.sys.Fs.lstat(path)) else { hash.update(b"absent\0"); continue }
+        if st.kind is .Symlink { hash.update(b"link\0"); hash.update(std.sys.Fs.read_link(path) ?? ""); continue }
+        total += st.len
+        if !(st.kind is .File) || st.len > FILE_BYTES || total > ALL_BYTES { return "" }
+        let mode: u64 = st.mode.to_u64()
+        hash.update("$mode")
+        hash.update(b"\0")
+        hash.update(std.sys.Fs.read(path) ?? return "")
+        hash.update(b"\0")
+    }
+    std.text.to_hex(hash.finish().to_vec())
+}
+
+/// Lo que se puede comprobar: los pedidos y las tareas del documento.
+fn criteria(doc: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in nein.work.section(doc, ["Pedidos", "Asks", "Criterios", "Criteria"]).split("\n") {
+        let text = nein.re.drop(r"^\s*[-*]\s+", line).trim()
+        if !text.is_empty() && !text.starts_with("|") { out.push(text) }
+    }
+    for one in nein.work.tasks(doc) { out.push(one.text.clone()) }
+    out
+}
+
+fn text_of(e: Proof) -> str {
+    let o = nein.js.obj()
+    o.str("id", e.id)
+    o.str("project", e.project)
+    o.str("criterion", e.criterion)
+    o.strs("command", e.command)
+    o.str("before", e.before)
+    o.str("after", e.after)
+    o.num("exit", e.exit)
+    o.opt("error", e.error)
+    o.num("at", e.at)
+    o.str("log", e.log)
+    o.end()
+}
+
+/// Ejecuta la orden de verdad y guarda su salida, su código y sobre qué código corrió.
+pub fn check(h: nein.home.Home, wanted: str, command: Vec<str>, limit_s: u64) -> Proof needs { nein.home.World, std.tasks.Tasks } fails { Trouble } {
+    let path = nein.work.active(h.cwd, h.var("N_EIN_WORK_DOC"))
+    let doc = nein.home.read(path) ?? fail Trouble { why: "no hay documento de trabajo activo" }
+    let found = [one.clone() for one in criteria(doc) if one == wanted || one.starts_with("$wanted ")]
+    if wanted.trim().is_empty() || found.len() != 1 { fail Trouble { why: "Indica un criterio o id de tarea inequívoco del documento de trabajo." } }
+    if command.is_empty() { fail Trouble { why: "Falta el comando después de --" } }
+    if limit_s < 1 || limit_s > 1800 { fail Trouble { why: "timeout entre 1 y 1800 segundos" } }
+    let id = nein.home.uuid()
+    let log = std.path.join(folder(h), "$id.log")
+    nein.home.write_private(log, "") catch { _ => fail Trouble { why: "no se pudo guardar la comprobación" } }
+    let e = Proof { id: id.clone(), project: nein.work.project_root(h.cwd), criterion: found[0].clone(), command: command.clone(), before: fingerprint(h.cwd, path), after: "", exit: -1, error: "", at: 0, log: log.clone() }
+    let cmd = std.sys.command(command[0])
+    for i in 1..command.len() { std.sys.arg(mut cmd, command[i]) }
+    std.sys.in_dir(mut cmd, h.cwd)
+    let deadline = std.sys.Clock.now() + limit_s * 1_000_000_000
+    if move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log, append: true }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true })).ok() is .Some(child) {
+        loop {
+            if (child.wait_within(100_000_000) ?? .None) is .Some(end) { e.exit = if end is .Code(c) { c.to_i64() } else { -1 }; break }
+            if std.tasks.scope_cancelled() { e.error = "cancelada"; break }
+            if std.sys.Clock.now() > deadline { e.error = "tiempo agotado"; break }
+        }
+        child.abort()
+    } else { e.error = "no se pudo ejecutar ${command[0]}" }
+    e.after = fingerprint(h.cwd, path)
+    e.at = nein.home.now_ms()
+    let _ = try nein.home.write_private(std.path.join(folder(h), "$id.json"), "${text_of(e)}\n")
+    e
+}
+
+/// Cada comprobación con su vigencia: verified, stale, failed o unknown.
+pub fn records(h: nein.home.Home) -> Vec<(Proof, str)> needs { std.sys.Fs, std.sys.Process } {
+    let dir = folder(h)
+    let all: Vec<Proof> = []
+    for one in std.sys.Fs.list(dir) ?? [] {
+        if !one.name.ends_with(".json") { continue }
+        let v = nein.js.parse(nein.home.read(std.path.join(dir, one.name)) ?? "")
+        if nein.js.text(v, "criterion").is_empty() { continue }
+        all.push(Proof { id: nein.js.text(v, "id"), project: nein.js.text(v, "project"), criterion: nein.js.text(v, "criterion"), command: nein.js.texts(v, "command"), before: nein.js.text(v, "before"), after: nein.js.text(v, "after"), exit: nein.js.whole(v, "exit") ?? -1, error: nein.js.text(v, "error"), at: nein.js.whole(v, "at") ?? 0, log: nein.js.text(v, "log") })
+    }
+    if all.is_empty() { return [] }
+    all.sort_by { a, b => b.at.cmp(a.at) }
+    let path = nein.work.active(h.cwd, h.var("N_EIN_WORK_DOC"))
+    let asks = criteria(nein.home.read(path) ?? "")
+    let current = fingerprint(h.cwd, path)
+    let out: Vec<(Proof, str)> = []
+    for e in all {
+        if out.len() == 100 { break }
+        let state = if !e.error.is_empty() || e.exit != 0 { "failed" } else if e.before.is_empty() || e.after.is_empty() || current.is_empty() { "unknown" } else if e.before != e.after || e.after != current || !asks.contains(e.criterion) { "stale" } else { "verified" }
+        out.push((e.clone(), state))
+    }
+    out
+}
+
+fn count(all: Vec<(Proof, str)>, state: str) -> u64 { all.count { one => one.1 == state } }
+
+pub fn summary(h: nein.home.Home) -> str needs { std.sys.Fs, std.sys.Process } {
+    let all = records(h)
+    let unknown = count(all, "unknown")
+    "comprobaciones: ${count(all, "verified")} verificadas · ${count(all, "stale")} obsoletas · ${count(all, "failed")} fallidas${if unknown > 0 { " · $unknown sin vigencia conocida" } else { "" }}"
+}
+
+pub fn json(h: nein.home.Home) -> str needs { std.sys.Fs, std.sys.Process } {
+    nein.js.array(["{\"state\":\"$state\",\"evidence\":${text_of(e)}}" for (e, state) in records(h)])
+}
+
+test "una comprobación vale mientras el código no cambie, y marcar la tarea no la invalida" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        let _ = nein.home.git(h.cwd, ["init", "-q", "-b", "feat/x"])
+        let doc = "${h.cwd}/docs/work/a.md"
+        std.sys.Fs.make_dir_all("${h.cwd}/docs/work")?
+        std.sys.write_text(doc, "# A\n\nEstado: activo · Rama: feat/x\n\n## Tareas\n\n- [ ] T1 · Uno\n- [ ] T2 · Dos\n")?
+        std.sys.write_text("${h.cwd}/a.txt", "1")?
+        let e = check(h, "T1", ["grep", "1", "a.txt"], 10)?
+        assert e.exit == 0 && nein.home.read(e.log) == .Some("1\n")
+        assert records(h)[0].1 == "verified"
+        assert (try check(h, "T", ["true"], 10)).is_err()
+        let _ = check(h, "T2", ["false"], 10)?
+        assert summary(h) == "comprobaciones: 1 verificadas · 0 obsoletas · 1 fallidas"
+        std.sys.write_text("${h.cwd}/a.txt", "2")?
+        assert summary(h).contains("0 verificadas · 1 obsoletas")
+    }
+}

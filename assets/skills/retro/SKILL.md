@@ -7,7 +7,7 @@ disable-model-invocation: true
 Suggest improvements to the agent's **environment**, not to the code, so future sessions go better.
 
 1. Load `agent-docs` for how to write anything an agent reads.
-2. Read the session the user names, or the current one: Pi sessions live in `~/.n_ein/<channel>/pi-agent/sessions`, Claude's in `~/.n_ein/<channel>/claude/projects`.
+2. Read the session the user names, or the current one: sessions live in `~/.n_ein-blood/<channel>/sessions`, one JSON object per line.
 3. Look for candidates in these areas:
 
 - **Navigation**: did finding the right files take long? Hidden dependencies between files? Would a pointer, a `GLOSSARY.md` entry or a better CodeGraph query have saved the search? _When_: a piece of information took long to find.

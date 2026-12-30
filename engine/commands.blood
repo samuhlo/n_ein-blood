@@ -1,0 +1,148 @@
+// =============================================================================
+// [FLOW] ÓRDENES DE LA SESIÓN
+// Lo que se escribe con `/` y lo atiende el motor. Las que solo mueven la
+// interfaz (sesiones, modelos, movimiento, salir) las atiende ella.
+// =============================================================================
+namespace nein.run
+
+/// Todo lo que se puede escribir con `/`, sin lo de la interfaz.
+pub fn Engine.commands(e: Engine) -> Vec<nein.engine.Command> {
+    let out: Vec<nein.engine.Command> = []
+    let add = [
+        ("permisos", "Cambiar el modo de permisos"), ("compactar", "Resumir lo anterior para liberar contexto"), ("nein:nuevo", "Empezar otro encargo en esta conversación: /nein:nuevo petición"),
+        ("nein:modo", "Fijar la clase del encargo: mecanico, ordinario, riesgo o abierto"), ("nein:procesos", "Ver procesos de esta sesión, logs y detenerlos"), ("nein:estado", "Ver objetivo, tareas y siguiente paso"),
+        ("nein:sesiones", "Buscar trabajo publicado por objetivo y siguiente paso"), ("nein:revisor", "Abrir la última revisión de esta rama"), ("disenos", "Ver variantes y comentarios de diseño"),
+        ("todo", "Casillas del documento de trabajo: /todo, /todo done N, /todo add texto"), ("limite", "Desde cuántas líneas avisa de que la rama es grande: /limite 500, o /limite no"),
+    ]
+    for (name, description) in add { out.push(nein.engine.Command { name: name.clone(), description: description.clone() }) }
+    for one in e.skills { out.push(nein.engine.Command { name: "skill:${one.name}", description: nein.text.clean(one.description) }) }
+    out
+}
+
+fn Engine.permissions(mut e: Engine, p: nein.engine.Port, args: str) needs { std.sys.Random } {
+    let lang = e.lang.chat.clone()
+    let bypass = p.desk.with { d => d.bypass }
+    let mode = p.mode()
+    if args.is_empty() {
+        let modes = nein.guard.available(bypass)
+        // La primera es la que hay: enter no cambia nada.
+        modes.retain { one => one != mode }
+        let list: Vec<nein.guard.Mode> = [mode]
+        list.append_move(modes)
+        let options: Vec<str> = ["${nein.gate.mode_words(one, lang).0} — ${nein.gate.mode_words(one, lang).1}" for one in list]
+        let chosen = p.select("${nein.gate.words(lang).choose} · ${nein.gate.mode_words(mode, lang).0}", options)
+        let at = options.find_index({ one => one == chosen }) ?? return
+        // Elegirlo aquí empieza de cero; con shift+tab se conserva lo ya permitido.
+        e.gate.allowed = Set.new()
+        nein.gate.set_mode(p, mut e.gate, list[at], lang)
+        return
+    }
+    if args == "siguiente" { nein.gate.set_mode(p, mut e.gate, nein.guard.next_mode(mode, bypass), lang); return }
+    let .Some(next) = nein.guard.mode_named(args) else { p.notice(.Warning, "No existe ese modo: $args"); return }
+    if next == .DontAsk { p.notice(.Warning, "No existe ese modo: $args"); return }
+    if next == .Bypass && !bypass { p.notice(.Warning, "Saltarse los permisos solo se puede si abres la sesión con --dangerously-skip-permissions."); return }
+    nein.gate.set_mode(p, mut e.gate, next, lang)
+}
+
+fn Engine.todo(e: Engine, p: nein.engine.Port, args: str) needs { std.sys.Fs } {
+    let doc = nein.work.active(e.h.cwd, e.h.var("N_EIN_WORK_DOC"))
+    if doc.is_empty() { p.notice(.Info, "No hay documento de trabajo activo en esta rama; el TODO no aparece para trabajos pequeños."); return }
+    try {
+        if args.starts_with("done ") {
+            let n = std.text.parse_u64(args[5..].clone().trim()) catch { _ => fail nein.work.Trouble { why: "Usa /todo done N con un número de la lista." } }
+            nein.work.mark(doc, n)?
+            p.notice(.Info, "Tarea $n marcada.")
+        } else if args.starts_with("add ") {
+            nein.work.add(doc, args[4..].clone())?
+            p.notice(.Info, "Tarea añadida.")
+        } else {
+            let all = nein.work.tasks(nein.home.read(doc) ?? "")
+            let rows: Vec<str> = ["${one.index}. [${if one.state == .Done { "x" } else { " " }}] ${one.text}" for one in all]
+            p.notice(.Info, if rows.is_empty() { "El documento de trabajo no tiene tareas." } else { std.text.join(rows, "\n") })
+        }
+        p.status("work", "")
+    } catch { nein.work.Trouble { why } => p.notice(.Error, why) }
+}
+
+fn Engine.processes(e: Engine, p: nein.engine.Port, b: nein.jobs.Board) needs { std.sys.Fs, std.sys.Random } {
+    let all = b.list()
+    if all.is_empty() { p.notice(.Info, "No hay procesos de n_ein en esta sesión."); return }
+    let labels: Vec<str> = ["${j.id[0..8]} · ${j.status} · ${j.label}" for j in all]
+    let picked = p.select("// 004 PROCESOS", labels)
+    let at = labels.find_index({ one => one == picked }) ?? return
+    let j = all[at]
+    let options: Vec<str> = ["Ver resultado y log"]
+    if j.status == "running" { options.push("Detener proceso") }
+    let action = p.select(j.label, options)
+    if action == "Detener proceso" { let _ = b.stop(j.id, false) }
+    if !action.is_empty() {
+        let lines = nein.text.clean(nein.home.read(j.log) ?? "").trim_end().split("\n")
+        p.notice(.Info, "${j.command}\nLog: ${j.log}\n${std.text.join(lines.slice(nein.text.less(lines.len(), 20), lines.len()), "\n")}")
+    }
+}
+
+fn Engine.status(e: Engine, p: nein.engine.Port) needs { std.sys.Fs, std.sys.Process } {
+    let doc = nein.work.active(e.h.cwd, e.h.var("N_EIN_WORK_DOC"))
+    if doc.is_empty() { p.notice(.Info, "// 004 ENCARGO\nSin documento activo"); return }
+    let content = nein.home.read(doc) ?? ""
+    let head = nein.work.header(content)
+    let rows: Vec<str> = ["// 004 ENCARGO", nein.home.short(doc, e.h.cwd, e.h.user), head.objective.clone()]
+    for one in nein.work.tasks(content) {
+        let mark = match one.state { .Done => "✓", .Open => "·", .Waiting => "◦", .Dropped => "×" }
+        rows.push("$mark ${nein.work.label(one.text)}")
+    }
+    if !head.next.is_empty() { rows.push("Siguiente: ${head.next}") }
+    rows.push(nein.evidence.summary(e.h))
+    p.notice(.Info, std.text.join(rows, "\n"))
+}
+
+fn or_none(text: str) -> str { if text.is_empty() { "sin publicar" } else { text.clone() } }
+
+fn Engine.published(e: Engine, p: nein.engine.Port, args: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let all = nein.notes.list(e.h, args, false)
+    if all.is_empty() { p.notice(.Info, "Sin trabajo publicado que coincida."); return }
+    let labels: Vec<str> = ["${if n.objective.is_empty() { "sin objetivo publicado" } else { n.objective.clone() }} · ${n.status} · ${n.id[0..8]}" for n in all]
+    let picked = p.select("// 004 SESIONES", labels)
+    let at = labels.find_index({ one => one == picked }) ?? return
+    let n = all[at]
+    p.notice(.Info, "${n.objective}\n${n.progress}\nSiguiente: ${or_none(n.next)}\nBloqueos: ${or_none(n.blockers)}\nSesión: ${n.id}\n${n.decisions}")
+}
+
+pub fn Engine.slash(mut e: Engine, p: nein.engine.Port, b: nein.jobs.Board, name: str, args: str) needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    match name {
+        "permisos" => e.permissions(p, args)
+        "todo" => e.todo(p, args)
+        "nein:procesos" => e.processes(p, b)
+        "nein:estado" => e.status(p)
+        "nein:sesiones" => e.published(p, args)
+        "nein:revisor" => {
+            let out = nein.home.run(e.h.program, ["previewer", "open"], e.h.cwd)
+            p.notice(if nein.home.ok(out) { .Info } else { .Warning }, "${out.stdout}${out.stderr}".trim())
+        }
+        "disenos" => {
+            let out = nein.home.run(e.h.program, ["work", "open"], e.h.cwd)
+            p.notice(if nein.home.ok(out) { .Info } else { .Warning }, "${out.stdout}${out.stderr}".trim())
+        }
+        "nein:nuevo" => {
+            if args.is_empty() { p.notice(.Warning, "Escribe la petición: /nein:nuevo petición"); return }
+            e.pending.new_job = true
+            p.desk.with { d => d.waiting.push(args.clone()) }
+            e.turn(p, b, "")
+        }
+        "nein:modo" => {
+            let .Some(job) = nein.router.job_named(args) else { p.notice(.Warning, "Elige una clase: mecanico, ordinario, riesgo o abierto."); return }
+            if let_manual(e) { p.notice(.Warning, "Esta sesión usa un modelo elegido a mano; /modelos lo cambia."); return }
+            e.pending.force = .Some(nein.router.State { job, why: "pedido con /nein:modo", source: .User })
+            p.notice(.Info, "La próxima petición va a la clase ${job.name()}.")
+        }
+        "limite" => {
+            let asked = std.text.lower(args)
+            let wanted: Option<u64> = if asked == "no" || asked == "off" { .Some(0) } else if asked.len() <= 6 { (try std.text.parse_u64(asked)).ok() } else { .None }
+            if !asked.is_empty() && wanted.is_none() { p.notice(.Warning, "escribe un número de líneas, o «no» para apagarlo: /limite 500"); return }
+            if wanted is .Some(n) { let _ = try nein.commits.save_limit(e.h, n) }
+            let top = nein.commits.limit(e.h)
+            p.notice(.Info, if top > 0 { "aviso cuando la rama pasa de $top líneas · /limite no lo apaga" } else { "aviso de rama grande apagado · /limite 777 lo enciende" })
+        }
+        _ => p.notice(.Warning, "no existe /$name")
+    }
+}

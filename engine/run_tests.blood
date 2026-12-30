@@ -1,0 +1,159 @@
+// El motor entero contra el servidor simulado: sin interfaz, sin red y sin cuenta.
+namespace nein.run
+
+struct Bench { events: Vec<nein.engine.Event> = [] }
+
+/// Abre una sesión, le pasa los encargos y devuelve lo que contó. `drive` puede contestar y parar.
+fn play(h: nein.home.Home, o: Opening, ui: bool, prompts: Vec<str>, drive: (nein.engine.Event, nein.engine.Port) -> ()) -> Vec<nein.engine.Event>
+    needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let wake = poller.waker(std.sys.Token { raw: 1 })?
+    defer std.sys.Waker.release(move wake)
+    let out: std.sync.Channel<nein.engine.Event> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move out)
+    let desk = std.sync.Mutex.new(nein.engine.Desk {})
+    defer { let _ = std.sync.Mutex.into_inner(move desk) }
+    let answers: std.sync.Channel<(u64, nein.engine.Answer)> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move answers)
+    let orders: std.sync.Channel<nein.engine.Order> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move orders)
+    let stops: std.sync.Channel<()> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move stops)
+    let table = std.sync.Mutex.new(nein.jobs.Table {})
+    defer { let _ = std.sync.Mutex.into_inner(move table) }
+    let line: std.sync.Channel<str> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move line)
+    let p = nein.engine.Port { out, wake, desk, answers, orders, stops, ui }
+    let b = nein.jobs.Board { table, line }
+    let seen: Vec<nein.engine.Event> = []
+    scope {
+        let motor = fork { serve(h, p, b, o) }
+        defer std.tasks.Task.join_ok(move motor)
+        for text in prompts {
+            desk.with { d => d.waiting.push(text.clone()) }
+            let _ = orders.send(.Go)
+            loop {
+                let got = out.recv_timeout(20_000_000_000)
+                let .Ok(ev) = got else { break }
+                drive(ev, p)
+                let last = ev is .Settled { .. }
+                seen.push(ev)
+                if last { break }
+            }
+        }
+        let _ = orders.send(.Quit)
+    }
+    while out.try_recv() is .Ok(ev) { seen.push(ev) }
+    seen
+}
+
+fn said(events: Vec<nein.engine.Event>) -> str {
+    let out: Vec<str> = []
+    for one in events { if one is .Message { blocks, stop, error } { let text = "$stop:"; for b in blocks { if !b.thinking { text.push(b.text) } }; if !error.is_empty() { text.push("!$error") }; out.push(text) } }
+    std.text.join(out, " | ")
+}
+
+fn results(events: Vec<nein.engine.Event>) -> Vec<str> {
+    let out: Vec<str> = []
+    for one in events { if one is .ToolEnd { name, output, failed, .. } { out.push("$name${if failed { "✗" } else { "" }}: ${nein.text.first_line(output)}") } }
+    out
+}
+
+/// Un hogar con la sesión ya iniciada contra el servidor de `base`.
+fn signed(root: str, base: str) -> nein.home.Home needs { std.sys.Fs } {
+    let h = nein.home.testing(root)
+    h.env = h.env.set("N_EIN_MOCK_URL", base) ?? std.sys.EnvMap.empty()
+    h.env = h.env.set("PATH", "/usr/bin:/bin") ?? std.sys.EnvMap.empty()
+    let _ = try nein.home.write_private(nein.auth.path(h), "{\"client_id\":\"c\",\"access_token\":\"acceso-0\",\"refresh_token\":\"renueva-0\",\"scopes\":[],\"expires_at\":99999999999999}")
+    h
+}
+
+fn first(ev: nein.engine.Event, p: nein.engine.Port) { if ev is .Question(q) { let _ = p.answers.send((q.id, .Value(q.options[0].clone()))) } }
+
+fn quiet(ev: nein.engine.Event, p: nein.engine.Port) { let _ = p.ui }
+
+test "el motor entero" {
+    provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move l)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(l)?}"
+        let shared = std.sync.Mutex.new(nein.mock.State {})
+        defer { let _ = std.sync.Mutex.into_inner(move shared) }
+        let h = signed(t.path(), base)
+        std.sys.write_text("${h.cwd}/a.txt", "contenido de a\n")?
+        scope {
+            let server = fork { nein.mock.serve(l, base, shared) }
+            defer std.tasks.Task.cancel(move server)
+
+            // Un turno con herramientas: leer, editar, ejecutar y terminar.
+            let one = play(h, Opening {}, false, ["think: miro\ntool: read {\"path\":\"a.txt\"}\ntool: edit {\"path\":\"a.txt\",\"edits\":[{\"oldText\":\"de a\",\"newText\":\"nuevo\"}]}\ntool: bash {\"command\":\"cat a.txt\"}\nsay: listo"], quiet)?
+            assert said(one) == "stop: | stop: | stop: | stop:listo"
+            assert results(one) == ["read: contenido de a", "edit: Successfully replaced 1 block(s) in a.txt.", "bash: contenido nuevo"]
+            assert one.any({ ev => ev is .Thinking { .. } }) && one.any({ ev => ev is .Route { .. } }) && one.any({ ev => ev is .Status { key: "usage", .. } })
+
+            // Se retoma con lo anterior dentro, y un encargo nuevo va detrás.
+            let saved = nein.store.list(h, h.cwd)
+            assert saved.len() == 1
+            let two = play(h, Opening { resume: saved[0].path.clone() }, false, ["say: sigo"], quiet)?
+            assert two.any({ ev => ev is .History { events, .. } && events.len() > 6 }) && said(two) == "stop:sigo"
+            assert shared.with({ s => s.requests[s.requests.len() - 1].contains("contenido nuevo") })
+
+            // Lo peligroso se detiene sin nadie a quien preguntar.
+            let three = play(h, Opening {}, false, ["tool: bash {\"command\":\"git push --force\"}"], quiet)?
+            assert results(three)[0].contains("bash✗: Stopped: a forced push rewrites published history")
+
+            // Con alguien delante lo juzga el modelo que revisa.
+            let four = play(h, Opening {}, true, ["NO_PERMITAS\ntool: bash {\"command\":\"git reset --hard\"}"], quiet)?
+            assert results(four)[0].starts_with("bash✗: Blocked by auto mode: It would lose uncommitted work.")
+
+            // En manual pregunta, y la respuesta vale.
+            let five = play(h, Opening { mode: .Some(.Manual) }, true, ["tool: bash {\"command\":\"touch hecho\"}"], { ev, p => if ev is .Question(q) { let _ = p.answers.send((q.id, .Value(q.options[0].clone()))) } })?
+            assert results(five) == ["bash: (no output)"] && nein.home.exists("${h.cwd}/hecho")
+
+            // Un fallo pasajero se repite; la cuota agotada no.
+            let six = play(h, Opening {}, false, ["fail: 503\nsay: a la segunda", "limit: 3600\nsay: no"], quiet)?
+            assert six.any({ ev => ev is .Retrying { .. } }) && six.any({ ev => ev is .Retried { success: true, .. } })
+            assert said(six).starts_with("stop:a la segunda | error:!subscription_sharing_usage_limit_exceeded")
+
+            // Interrumpir corta la orden en marcha y deja lo hecho guardado.
+            let started = std.sys.Clock.now()
+            let seven = play(h, Opening {}, true, ["tool: bash {\"command\":\"echo ya; sleep 30\"}", "say: vivo"], { ev, p => if ev is .ToolStart { .. } { let _ = p.stops.send(()) } })?
+            assert std.sys.Clock.now() - started < 10_000_000_000
+            assert seven.any({ ev => ev is .Settled { aborted: true } }) && said(seven).ends_with("aborted: | stop:vivo")
+
+            // Compactar cambia lo anterior por un resumen.
+            let path = nein.store.list(h, h.cwd)[0].path.clone()
+            let s = nein.store.load(path) ?? nein.store.fresh(h)
+            for _ in 0..30u64 { s.add(.User { text: std.text.repeat("relleno ", 1000), at: 1 })? }
+            let eight = play(h, Opening { resume: path.clone() }, false, ["say: ok", "/x"], { ev, p => if ev is .Message { .. } { let _ = p.orders.send(.Compact("")) } })?
+            assert eight.any({ ev => ev is .Compacted { error, before, after, .. } && error.is_empty() && after < before })
+        }
+    }
+}
+
+test "preguntas, plan y procesos" {
+    provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move l)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(l)?}"
+        let shared = std.sync.Mutex.new(nein.mock.State {})
+        defer { let _ = std.sync.Mutex.into_inner(move shared) }
+        let h = signed(t.path(), base)
+        scope {
+            let server = fork { nein.mock.serve(l, base, shared) }
+            defer std.tasks.Task.cancel(move server)
+            let ask = play(h, Opening {}, true, ["tool: nein_ask {\"questions\":[{\"question\":\"¿A?\",\"options\":[{\"label\":\"x\"},{\"label\":\"y\"}]}]}"], first)?
+            assert results(ask) == ["nein_ask: 1. ¿A? → x"]
+            let plan = play(h, Opening { mode: .Some(.Plan) }, true, ["tool: write {\"path\":\"b\",\"content\":\"x\"}\ntool: nein_plan {\"summary\":\"- b\"}\ntool: write {\"path\":\"b\",\"content\":\"x\"}"], first)?
+            assert results(plan)[0].starts_with("write✗: Blocked by plan mode") && results(plan)[1].contains("approved") && results(plan)[2].starts_with("write: Success")
+            // El resultado del proceso llega solo y abre otro turno.
+            let job = play(h, Opening {}, true, ["tool: nein_job {\"action\":\"start\",\"command\":\"echo fin\",\"timeout_seconds\":5}\nslow: 100\nsay: uno dos tres cuatro cinco seis", "say: x"], first)?
+            assert job.any({ ev => ev is .Notice { text, .. } && text.ends_with(": passed") })
+        }
+    }
+}

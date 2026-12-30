@@ -11,7 +11,7 @@ Prepare a temporary JSON manifest outside the project's tracked files:
 ]}
 ```
 
-Each step's base defaults to the preceding head; an explicit base must match it. Run `"$N_EIN_ROOT/bin/n-ein-previewer" chain --file <path> --plan` to validate all ranges without inference or creating a session. Explain briefly that N stages mean N incremental reviews plus one integration review, then run the same command without `--plan` within the user's requested review scope. Allow for multiple sequential runs, not a single branch timeout; keep reporting progress. Nothing launches automatically at task closure.
+Each step's base defaults to the preceding head; an explicit base must match it. Run `"$NEIN" previewer chain --file <path> --plan` to validate all ranges without inference or creating a session. Explain briefly that N stages mean N incremental reviews plus one integration review, then run the same command without `--plan` within the user's requested review scope. Allow for multiple sequential runs, not a single branch timeout; keep reporting progress. Nothing launches automatically at task closure.
 
 The command freezes all SHAs, shares one session and preserves thread decisions. Repeating the same manifest and reviewer resumes unfinished stages without charging for completed ones. `--again` explicitly reruns a complete snapshot; changed refs or reviewer code create a new snapshot. Report partial results as partial. A moved ref does not make the saved snapshot a review of its new tip.
 

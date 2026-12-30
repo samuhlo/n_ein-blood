@@ -1,0 +1,199 @@
+// =============================================================================
+// [FLOW] PROCESOS DE UNA SESIÓN
+// Una sola tarea vigila todos: cada uno escribe directo a su log y aquí se mira
+// si acabó, si se pasó de plazo o de tamaño y, en un monitor, qué ha dicho.
+// Esperar un proceso no necesita otra llamada al modelo.
+// =============================================================================
+namespace nein.jobs
+
+pub struct Job {
+    pub id: str, pub label: str, pub command: str, pub cwd: str, pub log: str
+    pub started: i64
+    pub ended: i64 = 0
+    /// running, passed, failed o stopped.
+    pub status: str = "running"
+    pub exit: i64 = -1
+    pub reason: str = ""
+    pub monitor: bool = false
+    pub limit_s: u64
+    pub stop: bool = false
+    pub silent: bool = false
+    pub env: Vec<str> = []
+}
+
+pub struct Table { pub jobs: Vec<Job> = [], pub closing: bool = false }
+
+/// Lo que comparten el motor y quien vigila. Los dueños están en la función que abre la sesión.
+pub struct Board { pub table: view std.sync.Mutex<Table>, pub line: view std.sync.Channel<str> }
+
+const MAX_LOG: u64 = 16_777_216
+const PER_MINUTE: u64 = 120
+
+pub fn Board.list(b: Board) -> Vec<Job> { b.table.with { t => t.jobs.clone() } }
+
+pub fn Board.running(b: Board) -> Vec<str> { b.table.with { t => [one.label.clone() for one in t.jobs if one.status == "running"] } }
+
+pub fn text_of(j: Job) -> str {
+    let o = nein.js.obj()
+    o.str("id", j.id)
+    o.str("label", j.label)
+    o.str("status", j.status)
+    if j.exit >= 0 { o.num("exit", j.exit) }
+    o.opt("reason", j.reason)
+    o.str("command", j.command)
+    o.str("cwd", j.cwd)
+    o.str("log", j.log)
+    o.end()
+}
+
+/// Apunta un proceso y se lo da a quien vigila; el error es para el modelo.
+pub fn Board.start(b: Board, move j: Job) -> Result<str, str> needs { std.sys.Fs } {
+    if j.command.trim().is_empty() || j.command.len() > 32_768 { return .Err("Comando vacío o demasiado largo.") }
+    if j.limit_s < 1 || j.limit_s > 1800 { return .Err("Indica timeout_seconds entre 1 y 1800.") }
+    if b.running().len() >= 8 { return .Err("Ya hay ocho procesos activos; espera o detén uno.") }
+    nein.home.write_private(j.log, "") catch { _ => return .Err("No se pudo crear el log del proceso.") }
+    let shown = text_of(j)
+    let id = j.id.clone()
+    b.table.with { t => t.jobs.push(j.clone()) }
+    let _ = b.line.send(id)
+    .Ok(shown)
+}
+
+/// Pide que pare. `silent`: no se avisa cuando termine, porque ya lo sabe quien lo pidió.
+pub fn Board.stop(b: Board, id: str, silent: bool) -> bool {
+    b.table.with { t =>
+        let found = false
+        for one in mut t.jobs { if one.id == id || (id.len() >= 8 && one.id.starts_with(id)) { one.stop = true; one.silent = silent; found = true } }
+        found
+    }
+}
+
+/// Avisa a quien vigila de que la sesión se cierra: mata lo que quede.
+pub fn Board.close(b: Board) {
+    b.table.with { t => t.closing = true }
+    std.sync.Channel.close(b.line)
+}
+
+struct Live { child: std.sys.IoChild, id: str, deadline: u64, read: u64 = 0, pending: str = "", batch: Vec<str> = [], omitted: u64 = 0, minute: u64 = 0, count: u64 = 0 }
+
+fn launch(j: Job) -> Option<Live> needs { nein.home.World } {
+    let cmd = std.sys.command("bash")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, j.command)
+    std.sys.in_dir(mut cmd, j.cwd)
+    if !j.env.is_empty() { cmd.env = .Some(j.env.clone()) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: j.log.clone(), append: true }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }) ?? return .None
+    .Some(Live { child, id: j.id.clone(), deadline: std.sys.Clock.now() + j.limit_s * 1_000_000_000 })
+}
+
+fn new_lines(mut l: Live, log: str) needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(log, .Read) ?? return
+    defer std.sys.Fs.close_quiet(move fd)
+    let into = std.bytes.Bytes.new()
+    let got = std.sys.Fs.read_at(fd, l.read, 262_144, mut into) ?? 0
+    l.read += got
+    l.pending.push(std.text.from_utf8_lossy(into))
+    let rows = l.pending.split("\n")
+    l.pending = rows.try_pop() ?? ""
+    for row in rows {
+        let line = nein.text.limit_runes(nein.text.clean(row), 2000)
+        if line.trim().is_empty() { continue }
+        l.count += 1
+        if l.batch.len() < 20 { l.batch.push(line) } else { l.omitted += 1 }
+    }
+}
+
+fn tail_of(log: str) -> str needs { std.sys.Fs } {
+    let lines = nein.text.clean(nein.home.read(log) ?? "").trim_end().split("\n")
+    let from = nein.text.less(lines.len(), 20)
+    std.text.join(lines.slice(from, lines.len()), "\n")
+}
+
+fn notice(j: Job, body: str, last: bool) -> nein.engine.Order {
+    let exit = if j.exit >= 0 { "${j.exit}" } else { "desconocido" }
+    let why = if j.reason.is_empty() { "" } else { "; ${j.reason}" }
+    .Job { text: "${if last { "Proceso" } else { "Monitor" }}: ${j.label}\nEstado: ${j.status}; exit: $exit$why\nLog: ${j.log}\n$body", label: j.label.clone(), status: j.status.clone(), last }
+}
+
+fn find(b: Board, id: str) -> Option<Job> { b.table.with { t => { for one in t.jobs { if one.id == id { return .Some(one.clone()) } }; .None } } }
+
+fn settle(b: Board, id: str, status: str, exit: i64, reason: str) needs { std.sys.Clock } {
+    let now = nein.home.now_ms()
+    b.table.with { t => for one in mut t.jobs { if one.id == id { one.status = status.clone(); one.exit = exit; one.ended = now; if one.reason.is_empty() { one.reason = reason.clone() } } } }
+}
+
+/// Vigila hasta que se cierre la sesión; al salir no deja ninguno vivo.
+pub fn watch(b: Board, orders: std.sync.Channel<nein.engine.Order>) needs { nein.home.World } {
+    let live: Vec<Live> = []
+    loop {
+        let next: str = if live.is_empty() { b.line.recv() ?? break } else {
+            match b.line.recv_timeout(100_000_000) {
+                .Ok(id) => id.clone()
+                .Err(.Closed) => break
+                .Err(_) => ""
+            }
+        }
+        if find(b, next) is .Some(j) {
+            if launch(j) is .Some(one) { live.push(move one) } else {
+                settle(b, next, "failed", -1, "no se pudo arrancar bash")
+                if find(b, next) is .Some(now) { let _ = orders.send(notice(now, "", true)) }
+            }
+        }
+        let i: u64 = 0
+        while i < live.len() {
+            let .Some(j) = find(b, live[i].id) else { break }
+            if j.monitor { new_lines(mut live[i], j.log) }
+            let now = std.sys.Clock.now()
+            if now - live[i].minute > 60_000_000_000 { live[i].minute = now; live[i].count = 0 }
+            let size = if (try std.sys.Fs.stat(j.log)) is .Ok(st) { st.len } else { 0 }
+            let cut = if j.stop { "detenido por petición" } else if now > live[i].deadline { "tiempo agotado (${j.limit_s}s)" } else if size > MAX_LOG { "salida supera 16 MiB" } else if j.monitor && live[i].count > PER_MINUTE { "monitor detenido: más de 120 líneas por minuto" } else { "" }
+            let ended: Option<std.sys.Exit> = if cut.is_empty() { live[i].child.try_wait() ?? .None } else { .None }
+            if !live[i].batch.is_empty() && !j.silent {
+                let lines = std.mem.take(mut live[i].batch)
+                if live[i].omitted > 0 { lines.push("… ${live[i].omitted} líneas más en el log"); live[i].omitted = 0 }
+                let _ = orders.send(notice(j, std.text.join(lines, "\n"), false))
+            }
+            if cut.is_empty() && ended.is_none() { i += 1; continue }
+            let Live { child, id, .. } = live.swap_remove(i) ?? break
+            // Abortar también tras una salida normal: puede haber dejado hijos en su grupo.
+            child.abort()
+            let code: i64 = if ended is .Some(.Code(c)) { c.to_i64() } else { -1 }
+            settle(b, id, if !cut.is_empty() { "stopped" } else if code == 0 { "passed" } else { "failed" }, code, cut)
+            if find(b, id) is .Some(done) { if !done.silent { let _ = orders.send(notice(done, tail_of(done.log), true)) } }
+        }
+    }
+    for one in move live {
+        let Live { child, id, .. } = move one
+        child.abort()
+        settle(b, id, "stopped", -1, "la sesión se cerró")
+    }
+}
+
+test "un proceso avisa al acabar, un monitor por lotes y parar mata el árbol" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let table = std.sync.Mutex.new(Table {})
+        defer { let _ = std.sync.Mutex.into_inner(move table) }
+        let line: std.sync.Channel<str> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move line)
+        let b = Board { table, line }
+        let orders: std.sync.Channel<nein.engine.Order> = std.sync.Channel.unbounded()
+        defer std.sync.Channel.release(move orders)
+        let dir = t.path().clone()
+        scope {
+            let w = fork { watch(b, orders) }
+            defer std.tasks.Task.join_ok(move w)
+            defer b.close()
+            assert b.start(Job { id: "aaaaaaaa1", label: "uno", command: "echo hola; exit 2", cwd: dir.clone(), log: "$dir/a.log", started: 0, limit_s: 5 }) is .Ok(_)
+            let first = orders.recv_timeout(3_000_000_000)
+            assert first is .Ok(.Job { text, status, last: true, .. }) && status == "failed" && text.contains("exit: 2") && text.ends_with("hola")
+            let _ = b.start(Job { id: "bbbbbbbb1", label: "dos", command: "echo linea; sleep 39.17", cwd: dir.clone(), log: "$dir/b.log", started: 0, limit_s: 60, monitor: true })
+            assert orders.recv_timeout(3_000_000_000) is .Ok(.Job { text, last: false, .. }) && text.contains("linea")
+            assert b.running() == ["dos"] && b.stop("bbbbbbbb", false)
+            assert orders.recv_timeout(3_000_000_000) is .Ok(.Job { status, .. }) && status == "stopped"
+            assert !nein.home.ok(nein.home.run("pgrep", ["-f", "sleep 39.17"], ""))
+            assert b.start(Job { id: "c", label: "", command: "x", cwd: dir.clone(), log: "$dir/c", started: 0, limit_s: 0 }) is .Err(_)
+        }
+    }
+}

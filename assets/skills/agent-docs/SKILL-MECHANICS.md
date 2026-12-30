@@ -19,4 +19,4 @@ When user-invoked skills outgrow memory, one user-invoked **router** skill can l
 
 ## In n_ein
 
-One catalog, `pi-package/skills`, shared by Pi (`/skill:<name>`) and Claude (`/<name>`). Names are short verbs or nouns with no prefix; the `nein-` prefix belongs to the roles. Frontmatter must be valid YAML (quote a description that contains `: `): `tests/skills.ts` checks every skill, because Pi silently drops a broken one.
+One catalog, `pi-package/skills`, used as `/skill:<name>`. Names are short verbs or nouns with no prefix; the `nein-` prefix belongs to the roles. Frontmatter must be valid YAML (quote a description that contains `: `): `tests/skills.ts` checks every skill, because Pi silently drops a broken one.

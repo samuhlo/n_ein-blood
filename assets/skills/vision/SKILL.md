@@ -10,7 +10,7 @@ The user has an idea and not yet a clear picture of how they want it or how far 
 
 Hold the conversation as a **decision tree** and work it in **rounds**, like an interview: each round asks only the decisions whose prerequisites are settled (the **frontier**), at most three, in the conversation language.
 
-Ask each round as a **selection** (`nein_ask` in Pi, `AskUserQuestion` in Claude), all its questions in one call. Each offers two to four concrete options, your recommended one first and flagged the way the tool flags it, each with one line on what choosing it implies; turn an open question into candidate answers, and the user can always type another. While the idea gives you nothing to offer yet, ask one plain question in text. Without an interactive UI, write the round as text: questions numbered, options lettered and `▸ I recommend: <option and why>` under each.
+Ask each round as a **selection** (`nein_ask`), all its questions in one call. Each offers two to four concrete options, your recommended one first and flagged the way the tool flags it, each with one line on what choosing it implies; turn an open question into candidate answers, and the user can always type another. While the idea gives you nothing to offer yet, ask one plain question in text. Without an interactive UI, write the round as text: questions numbered, options lettered and `▸ I recommend: <option and why>` under each.
 
 Then wait. Every answer reshapes the tree; recompute the frontier and open the next round. Start by restating the idea in two or three lines so the user can correct the premise before anything hangs off it.
 

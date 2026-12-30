@@ -23,12 +23,12 @@ Register `design.json` after the HTML exists:
 }
 ```
 
-`"$N_EIN_ROOT/bin/n-ein-work" open` returns the local view. Pi also has `/nein:disenos`; Claude has `/nein-disenos`. A user can point at an element, add a comment or screenshot, select a direction, and copy the next request to the conversation. A chosen design alone does not authorize code.
+`"$NEIN" work open` returns the local view. The session also has `/disenos`. A user can point at an element, add a comment or screenshot, select a direction, and copy the next request to the conversation. A chosen design alone does not authorize code.
 
 Use `design show --slug <slug>` to read its manifest and comments. Before applying feedback, inspect the comment's file, selector, excerpt and screenshot when present. Resolve only feedback actually applied:
 
 ```sh
-"$N_EIN_ROOT/bin/n-ein-work" design resolve --slug settings --file 01-simple.html --data '{"id":"comment-id"}'
+"$NEIN" work design resolve --slug settings --file 01-simple.html --data '{"id":"comment-id"}'
 ```
 
 After the user authorizes implementation, keep the work document's existing scope and record progress with `design implement --slug ... --file ... --data '{"status":"in_progress","note":"..."}'`. On completion use `status: "implemented"` and the application's real loopback `preview` URL. The view compares the selected HTML and the application; an external application that refuses framing can be opened in a separate tab.

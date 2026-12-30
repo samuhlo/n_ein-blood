@@ -1,0 +1,95 @@
+// =============================================================================
+// [DATA] LO QUE CADA SESIÓN PUBLICA
+// Un resumen corto por sesión: objetivo, siguiente paso, decisiones y bloqueos.
+// Son datos con fecha: no dan permiso ni reservan ficheros.
+// =============================================================================
+namespace nein.notes
+
+pub struct Note { pub id: str, pub project: str, pub at: i64, pub status: str = "idle", pub objective: str = "", pub next: str = "", pub decisions: str = "", pub blockers: str = "", pub progress: str = "", pub areas: Vec<str> = [] }
+
+const OLD_MS: i64 = 604_800_000
+
+fn folder(h: nein.home.Home) -> str { h.path("workspaces") }
+
+pub fn text_of(n: Note, now: i64) -> str {
+    let o = nein.js.obj()
+    o.str("id", n.id)
+    o.str("project", n.project)
+    o.str("status", n.status)
+    o.num("at", n.at)
+    o.str("recorded", std.time.format_rfc3339(std.time.Timestamp { ns: n.at / 1000 * 1_000_000_000 }))
+    o.bool("stale", now - n.at > OLD_MS)
+    o.opt("objective", n.objective)
+    o.opt("next", n.next)
+    o.opt("decisions", n.decisions)
+    o.opt("blockers", n.blockers)
+    o.opt("progress", n.progress)
+    if !n.areas.is_empty() { o.strs("areas", n.areas) }
+    o.end()
+}
+
+fn from(v: std.json.Value) -> Note {
+    Note {
+        id: nein.js.text(v, "id"), project: nein.js.text(v, "project"), at: nein.js.whole(v, "at") ?? 0, status: nein.js.text(v, "status"), objective: nein.js.text(v, "objective"), next: nein.js.text(v, "next")
+        decisions: nein.js.text(v, "decisions"), blockers: nein.js.text(v, "blockers"), progress: nein.js.text(v, "progress"), areas: nein.js.texts(v, "areas")
+    }
+}
+
+pub fn read(h: nein.home.Home, id: str) -> Option<Note> needs { std.sys.Fs } {
+    let v = nein.js.parse(nein.home.read(std.path.join(folder(h), "$id.json")) ?? return .None)
+    if nein.js.text(v, "id").is_empty() { .None } else { .Some(from(v)) }
+}
+
+fn said(patch: std.json.Value, key: str) -> str { nein.text.limit_runes(nein.text.clean(nein.js.text(patch, key)), 1500) }
+
+/// Publica lo que traiga `patch` y conserva lo demás. Lo que no viene no se borra.
+pub fn publish(h: nein.home.Home, id: str, patch: std.json.Value, status: str) -> Note needs { std.sys.Fs, std.sys.Clock } {
+    let root = nein.work.project_root(h.cwd)
+    let n = read(h, id) ?? Note { id: id.clone(), project: root, at: 0 }
+    n.at = nein.home.now_ms()
+    n.status = status.clone()
+    if nein.js.has(patch, "objective") { n.objective = said(patch, "objective") }
+    if nein.js.has(patch, "next") { n.next = said(patch, "next") }
+    if nein.js.has(patch, "decisions") { n.decisions = said(patch, "decisions") }
+    if nein.js.has(patch, "blockers") { n.blockers = said(patch, "blockers") }
+    if nein.js.has(patch, "areas") { n.areas = [nein.text.limit_runes(nein.text.clean(one), 200) for one in nein.js.texts(patch, "areas")] }
+    let doc = nein.work.active(h.cwd, h.var("N_EIN_WORK_DOC"))
+    if !doc.is_empty() {
+        let f = nein.work.focus(nein.work.tasks(nein.home.read(doc) ?? ""))
+        n.progress = "${f.done} de ${f.total}"
+    }
+    let _ = try nein.home.write_private(std.path.join(folder(h), "$id.json"), "${text_of(n, n.at)}\n")
+    n
+}
+
+/// Las publicadas, la más reciente primero; `query` busca en lo que dicen.
+pub fn list(h: nein.home.Home, query: str, all: bool) -> Vec<Note> needs { std.sys.Fs } {
+    let root = nein.work.project_root(h.cwd)
+    let want = nein.text.fold(query)
+    let out: Vec<Note> = []
+    for one in std.sys.Fs.list(folder(h)) ?? [] {
+        if !one.name.ends_with(".json") { continue }
+        let .Some(n) = read(h, nein.text.last_of(one.name.replace(".json", ""), "/")) else { continue }
+        if !all && n.project != root { continue }
+        let said = nein.text.fold("${n.objective} ${n.next} ${n.decisions} ${n.blockers}")
+        if !want.is_empty() && !said.contains(want) { continue }
+        // Una sesión que se abrió y no contó nada no ayuda a nadie.
+        if n.objective.is_empty() && n.next.is_empty() { continue }
+        out.push(n)
+    }
+    out.sort_by { a, b => b.at.cmp(a.at) }
+    out.truncate(50)
+    out
+}
+
+test "publicar conserva lo que no se nombra y se busca sin tildes" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        let _ = publish(h, "a", nein.js.parse("{\"objective\":\"Portar la sesión\",\"next\":\"T3\"}"), "working")
+        let n = publish(h, "a", nein.js.parse("{\"next\":\"T4\"}"), "idle")
+        assert n.objective == "Portar la sesión" && n.next == "T4"
+        assert list(h, "sesion", false).len() == 1 && list(h, "nada", false).is_empty()
+    }
+}

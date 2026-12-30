@@ -1,0 +1,386 @@
+// =============================================================================
+// [FLOW] EL BUCLE DEL AGENTE
+// Una petición, sus herramientas y otra vez, hasta que el modelo termina. Corre
+// en su propia tarea: la interfaz solo ve eventos. Interrumpir cancela lo que
+// haya en marcha (la respuesta, una orden, una pregunta) y deja lo hecho guardado.
+// =============================================================================
+namespace nein.run
+
+pub struct Engine {
+    pub h: nein.home.Home
+    pub s: nein.auth.Servers
+    pub lang: nein.settings.Lang
+    pub place: nein.tools.Place
+    pub session: nein.store.Session
+    pub models: nein.settings.Models
+    pub catalog: Vec<nein.catalog.Model>
+    pub skills: Vec<nein.prompt.Skill>
+    pub prompt: str
+    pub tools: str
+    /// El programa de CodeGraph; vacío si no está.
+    pub graph: str
+    pub gate: nein.gate.Gate = nein.gate.Gate {}
+    /// La clase del encargo y el modelo que le tocó.
+    pub job: Option<nein.router.State> = .None
+    pub route: Option<nein.router.Route> = .None
+    /// El modelo elegido a mano para esta conversación.
+    pub picked: Option<nein.router.Route> = .None
+    pub pending: nein.router.Pending = nein.router.Pending {}
+    pub reading: Option<nein.usage.Reading> = .None
+    /// Cuándo seguir solo, si se agotó la cuota; 0, no.
+    pub resume_at: i64 = 0
+    pub limited: Option<Option<i64>> = .None
+    /// Lo que iba llegando de la respuesta en curso, por si se interrumpe.
+    pub partial: Vec<nein.responses.Block> = []
+    pub broken: bool = false
+}
+
+@derive(Copy, Eq)
+enum End { Done, Failed, Aborted }
+
+const RETRIES: u64 = 3
+
+fn now() -> i64 needs { std.sys.Clock } { nein.home.now_ms() }
+
+/// Guarda un hecho. Si el disco falla se dice una vez y la conversación sigue en memoria.
+pub fn Engine.keep(mut e: Engine, p: nein.engine.Port, move entry: nein.store.Entry) needs { std.sys.Fs, std.sys.Clock } {
+    let done = try e.session.add(move entry)
+    if done is .Err(err) { if !e.broken { e.broken = true; p.notice(.Error, "no se puede guardar la sesión: ${err.kind.message()} · ${err.path}") } }
+}
+
+pub fn Engine.model(e: Engine) -> nein.router.Route {
+    if e.picked is .Some(r) { return r.clone() }
+    if e.route is .Some(r) { return r.clone() }
+    let principal = e.models.route("principal")
+    if principal.model == nein.router.AUTO { e.models.route("ordinario") } else { principal }
+}
+
+fn Engine.context_size(e: Engine) -> u64 { if nein.catalog.find(e.catalog, e.model().model) is .Some(m) { m.context } else { 272_000 } }
+
+pub fn Engine.stats(e: Engine) -> nein.engine.Stats {
+    let output: u64 = 0
+    let compacted = false
+    let any = false
+    for one in e.session.entries {
+        if one is .Assistant { usage, .. } { output += usage.output; if usage.input > 0 { any = true; compacted = false } }
+        if one is .Compaction { .. } { compacted = true }
+    }
+    let r = e.model()
+    let percent: i64 = if !any || compacted { -1 } else { nein.text.least(100, nein.context.tokens(e.session.entries) * 100 / e.context_size()).to_i64() }
+    let auto = e.picked.is_none() && e.models.route("principal").model == nein.router.AUTO && e.route.is_none()
+    nein.engine.Stats { session: e.session.id.clone(), path: if e.session.saved { e.session.path.clone() } else { "" }, model: if auto { nein.router.AUTO } else { r.model.clone() }, thinking: if auto { "" } else { r.thinking }, context_percent: percent, output }
+}
+
+/// La conversación guardada, como los eventos que la habrían contado.
+pub fn told(entries: Vec<nein.store.Entry>) -> Vec<nein.engine.Event> {
+    let out: Vec<nein.engine.Event> = []
+    for one in entries {
+        match one {
+            .User { text, .. } => out.push(.User(nein.text.clean(nein.prompt.typed(text))))
+            .Note { text, .. } => out.push(.Notice { level: .Info, text: nein.text.clean(nein.text.first_line(text)) })
+            .Assistant { blocks, calls, stop, error, .. } => {
+                out.push(.Message { blocks: clean_blocks(blocks), stop: stop.clone(), error: nein.text.clean(error) })
+                for c in calls { out.push(.ToolStart { id: c.id.clone(), name: nein.text.clean(c.name), args: nein.text.clean_value(nein.js.parse(c.args)).encode() }) }
+            }
+            .Tool { id, name, output, details, failed, ran, .. } => out.push(.ToolEnd { id: id.clone(), name: nein.text.clean(name), output: nein.text.clean(output), details: details.clone(), failed, ran })
+            _ => ()
+        }
+    }
+    out
+}
+
+fn clean_blocks(blocks: Vec<nein.responses.Block>) -> Vec<nein.responses.Block> { [nein.responses.Block { index: b.index, thinking: b.thinking, text: nein.text.clean(b.text) } for b in blocks] }
+
+/// Lo que se eligió en la conversación guardada.
+fn Engine.recall(mut e: Engine) {
+    e.job = .None
+    e.route = .None
+    e.picked = .None
+    for one in e.session.entries {
+        match one {
+            .Route { clase, motivo, fuente, model, thinking } => {
+                e.job = .Some(nein.router.State { job: nein.router.job_named(clase) ?? .Ordinary, why: motivo.clone(), source: if fuente == "usuario" { .User } else if fuente == "regla" { .Rule } else { .Default } })
+                e.route = .Some(nein.router.Route { model: model.clone(), thinking: thinking.clone() })
+            }
+            .Model { id, thinking } => e.picked = if id.is_empty() { .None } else { .Some(nein.router.Route { model: id.clone(), thinking: thinking.clone() }) }
+            _ => ()
+        }
+    }
+}
+
+/// Pasa a otra sesión y la cuenta entera.
+pub fn Engine.enter(mut e: Engine, p: nein.engine.Port, move s: nein.store.Session, b: nein.jobs.Board) needs { std.sys.Fs, std.sys.Clock } {
+    for one in b.list() { if one.status == "running" { let _ = b.stop(one.id, true) } }
+    e.session = move s
+    e.recall()
+    e.gate = nein.gate.Gate {}
+    e.pending = nein.router.Pending {}
+    e.resume_at = 0
+    e.limited = .None
+    p.status("resume", "")
+    p.tell(.History { stats: e.stats(), events: told(e.session.entries) })
+    if e.job is .Some(j) { p.tell(.Route { model: e.model().model, thinking: e.model().thinking, job: j.job.name() }) }
+}
+
+// -----------------------------------------------------------------------------
+// QUÉ MODELO
+// -----------------------------------------------------------------------------
+
+fn Engine.choose(mut e: Engine, p: nein.engine.Port, asked: bool, text: str) -> nein.router.Route needs { std.sys.Fs, std.sys.Clock } {
+    if e.picked is .Some(r) { e.pending = nein.router.Pending {}; return r.clone() }
+    let principal = e.models.route("principal")
+    if principal.model != nein.router.AUTO { return principal }
+    let before = e.job.clone()
+    let renewed = e.pending.new_job || (asked && !nein.router.new_job_text(text).is_empty())
+    let next = nein.router.next(before, e.pending, asked, text)
+    e.pending = nein.router.Pending {}
+    let same = if before is .Some(old) { old.job == next.job && next.route.is_none() && !renewed && e.route.is_some() } else { false }
+    e.job = .Some(next.clone())
+    if same { return e.model() }
+    // Cada encargo nuevo lee la tabla: una continuación conserva el modelo que ya tenía.
+    if (try nein.settings.load(e.h)) is .Ok(fresh) { e.models = fresh } else { p.notice(.Warning, "models.json no se entiende: sigo con los modelos de antes") }
+    let r = next.route ?? e.models.route(next.job.name())
+    e.route = .Some(r.clone())
+    e.keep(p, .Route { clase: next.job.name(), motivo: next.why.clone(), fuente: next.source.name(), model: r.model.clone(), thinking: r.thinking.clone() })
+    p.tell(.Route { model: r.model.clone(), thinking: r.thinking.clone(), job: next.job.name() })
+    r
+}
+
+// -----------------------------------------------------------------------------
+// UNA PETICIÓN
+// -----------------------------------------------------------------------------
+
+fn Engine.ask_model(mut e: Engine, p: nein.engine.Port, r: nein.router.Route) -> nein.responses.Reply needs { nein.home.World, http.Client, std.tasks.Tasks } fails { nein.responses.Trouble } {
+    let input = nein.context.input(e.session.entries, r.model)
+    // Va al final y no se guarda: entrar o salir del plan no rompe la caché de lo anterior.
+    if p.mode() == .Plan { input.push(nein.responses.developer_item(nein.guard.PLANNING)) }
+    let known = nein.catalog.find(e.catalog, r.model)
+    let effort = if known is .Some(m) { nein.catalog.clamp(m, r.thinking) } else { r.thinking.clone() }
+    let ask = nein.responses.Ask { model: nein.catalog.bare(r.model), effort, instructions: e.prompt.clone(), input, tools: e.tools.clone(), cache_key: e.session.id.clone() }
+    let renewed = false
+    let attempt: u64 = 0
+    loop {
+        let token = nein.auth.token(e.h, e.s) catch {
+            nein.auth.Fault.Cancelled => fail .Cancelled
+            nein.auth.Fault.Unreachable(m) => fail .Retry { message: m, after_ms: 0 }
+            f => fail .Auth(f.message())
+        }
+        let partial: Vec<nein.responses.Block> = []
+        let got = try nein.responses.respond(e.s.api, token, ask, e.session.id, { d =>
+            let (block, thinking, text) = match d {
+                .Text { block, text } => (block, false, nein.text.clean(text))
+                .Thinking { block, text } => (block, true, nein.text.clean(text))
+            }
+            let known_block = false
+            for one in mut partial { if one.index == block { one.text.push(text); known_block = true } }
+            if !known_block { partial.push(nein.responses.Block { index: block, thinking, text: text.clone() }) }
+            p.tell(if thinking { .Thinking { block, text } } else { .Text { block, text } })
+        })
+        e.partial = partial
+        match got {
+            .Ok(reply) => {
+                if attempt > 0 { p.tell(.Retried { success: true, error: "" }) }
+                e.partial = []
+                return reply.clone()
+            }
+            .Err(.Auth(m)) => {
+                if renewed { fail .Auth(m.clone()) }
+                // El servidor no acepta un token que parecía vigente: se renueva una vez.
+                renewed = true
+                nein.auth.expire(e.h)
+            }
+            .Err(.Retry { message, after_ms }) => {
+                attempt += 1
+                if attempt > RETRIES {
+                    p.tell(.Retried { success: false, error: nein.text.clean(message) })
+                    fail .Refused(message.clone())
+                }
+                let wait = nein.text.most(after_ms, 1000 << attempt)
+                e.partial = []
+                p.tell(.Retrying { attempt, max: RETRIES, delay_ms: wait, error: nein.text.clean(message) })
+                std.tasks.sleep(std.time.millis(wait.to_i64())) catch { _ => fail .Cancelled }
+            }
+            .Err(t) => fail t.clone()
+        }
+    }
+}
+
+/// Resume lo anterior. Falso si no se pudo o no había qué resumir.
+pub fn Engine.compact(mut e: Engine, p: nein.engine.Port, extra: str) -> bool needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let before = nein.context.tokens(e.session.entries)
+    let at = nein.context.cut_point(e.session.entries)
+    p.tell(.Compacting)
+    let from: u64 = 0
+    for one in e.session.entries { if one is .Compaction { keep, .. } { from = keep } }
+    if at <= from {
+        p.tell(.Compacted { aborted: false, error: "todavía no hay nada que resumir", before, after: before })
+        return false
+    }
+    let text = nein.context.transcript(e.session.entries, at)
+    if !extra.is_empty() { text.push("\n\nThe user asked to keep this in mind for the summary: $extra") }
+    let r = e.model()
+    let ask = nein.responses.Ask { model: nein.catalog.bare(r.model), effort: "low", instructions: nein.context.SUMMARIZER, input: [nein.responses.user_item(text)] }
+    let summary = try {
+        let token = nein.auth.token(e.h, e.s) catch { f => fail nein.responses.Trouble.Auth(f.message()) }
+        let reply = nein.responses.respond(e.s.api, token, ask, "${e.session.id}-c", { _ => () })?
+        let out = ""
+        for b in reply.blocks { if !b.thinking { out.push(b.text) } }
+        if out.trim().is_empty() { fail nein.responses.Trouble.Refused("el resumen llegó vacío") }
+        out
+    } catch { t => {
+        p.tell(.Compacted { aborted: t is nein.responses.Trouble.Cancelled, error: nein.text.clean(t.message()), before, after: before })
+        return false
+    } }
+    e.keep(p, .Compaction { summary, keep: at, before, after: 0 })
+    let after = nein.context.tokens(e.session.entries)
+    p.tell(.Compacted { aborted: false, error: "", before, after })
+    p.tell(.Stats(e.stats()))
+    true
+}
+
+/// Lo que esperaba en la cola pasa a la conversación. Devuelve el último texto, o vacío.
+fn Engine.absorb(mut e: Engine, p: nein.engine.Port) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let texts: Vec<str> = p.desk.with { d => std.mem.take(mut d.waiting) }
+    let last = ""
+    for text in texts {
+        let full = nein.prompt.expand(text, e.skills)
+        e.keep(p, .User { text: full, at: now() })
+        p.tell(.User(nein.text.clean(text)))
+        last = text.clone()
+    }
+    if !last.is_empty() { p.tell(.Queue([])) }
+    last
+}
+
+fn Engine.limits(mut e: Engine, p: nein.engine.Port, headers: Vec<(str, str)>) needs { std.sys.Fs, std.sys.Clock } {
+    if nein.usage.from_headers(headers, now()) is .Some(r) {
+        nein.usage.save(e.h, r)
+        p.status("usage", nein.usage.status(r, now()))
+        e.reading = .Some(r.clone())
+    }
+}
+
+fn Engine.work(mut e: Engine, p: nein.engine.Port, b: nein.jobs.Board, move noted: str) -> End needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let text = e.absorb(p)
+    let asked = !text.is_empty()
+    if !asked { text = noted }
+    let shrunk = false
+    loop {
+        if std.tasks.scope_cancelled() { return .Aborted }
+        let r = e.choose(p, asked, text)
+        if nein.context.tokens(e.session.entries) + nein.context.RESERVE > e.context_size() { let _ = e.compact(p, "") }
+        let reply = e.ask_model(p, r) catch {
+            nein.responses.Trouble.Cancelled => return .Aborted
+            nein.responses.Trouble.TooLong(m) => {
+                // La cuenta de tokens es una estimación: si el modelo dice que no cabe, se resume y se repite una vez.
+                if !shrunk { shrunk = true; if e.compact(p, "") { continue } }
+                return e.fall(p, r, m)
+            }
+            nein.responses.Trouble.Limit { message, resets } => { e.limited = .Some(resets); return e.fall(p, r, message) }
+            t => return e.fall(p, r, t.message())
+        }
+        e.limits(p, reply.limits)
+        e.keep(p, .Assistant { model: r.model.clone(), items: reply.items.clone(), blocks: reply.blocks.clone(), calls: reply.calls.clone(), usage: nein.responses.Usage { ..reply.usage }, stop: reply.stop.clone(), error: "", at: now() })
+        p.tell(.Message { blocks: clean_blocks(reply.blocks), stop: reply.stop.clone(), error: "" })
+        p.tell(.Stats(e.stats()))
+        if reply.calls.is_empty() {
+            text = e.absorb(p)
+            asked = !text.is_empty()
+            if !asked { return .Done }
+            continue
+        }
+        let head = nein.commits.head_of(e.h.cwd)
+        e.run_tools(p, b, reply.calls)
+        if std.tasks.scope_cancelled() { return .Aborted }
+        e.retire(p, head)
+        text = e.absorb(p)
+        asked = !text.is_empty()
+    }
+}
+
+fn Engine.fall(mut e: Engine, p: nein.engine.Port, r: nein.router.Route, why: str) -> End needs { std.sys.Fs, std.sys.Clock } {
+    let blocks = std.mem.take(mut e.partial)
+    e.keep(p, .Assistant { model: r.model.clone(), items: [], blocks: blocks.clone(), calls: [], usage: nein.responses.Usage {}, stop: "error", error: why.clone(), at: now() })
+    p.tell(.Message { blocks, stop: "error", error: nein.text.clean(why) })
+    .Failed
+}
+
+fn Engine.retire(mut e: Engine, p: nein.engine.Port, head: str) needs { nein.home.World } {
+    let doc = nein.work.active(e.h.cwd, e.h.var("N_EIN_WORK_DOC"))
+    let commit = ""
+    if !head.is_empty() && !doc.is_empty() {
+        let now_head = nein.commits.head_of(e.h.cwd)
+        // Lo que espera a alguien o se descartó no es trabajo pendiente del agente.
+        if now_head != head && nein.work.tasks(nein.home.read(doc) ?? "").any({ one => one.state == .Open }) { commit = now_head }
+    }
+    for (id, text) in nein.context.retirements(e.session.entries, commit, doc, e.h.cwd) { e.keep(p, .Retire { id: id.clone(), text: text.clone() }) }
+}
+
+/// Espera a que alguien pida parar y entonces cancela lo que vigila.
+fn stop_watch(stops: std.sync.Channel<()>, token: std.tasks.CancelToken) needs { std.tasks.Tasks } { if (try stops.recv()).is_ok() { token.cancel() } }
+
+fn Engine.guarded(mut e: Engine, p: nein.engine.Port, b: nein.jobs.Board, move note: str, token: std.tasks.CancelToken) -> End needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let stops = p.stops
+    scope {
+        let watch = fork { stop_watch(stops, token) }
+        defer std.tasks.Task.cancel(move watch)
+        e.work(p, b, move note)
+    }
+}
+
+/// Un encargo entero, que se puede interrumpir en cualquier punto.
+pub fn Engine.turn(mut e: Engine, p: nein.engine.Port, b: nein.jobs.Board, note: str) needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    if note.is_empty() && p.desk.with({ d => d.waiting.is_empty() }) { return }
+    e.resume_at = 0
+    e.limited = .None
+    p.status("resume", "")
+    if !note.is_empty() { e.keep(p, .Note { text: note.clone(), at: now() }) }
+    // Lo que se pidió parar antes de empezar ya no va con este turno.
+    while p.stops.try_recv().is_ok() {}
+    p.desk.with { d => d.busy = true }
+    let end: End = .Done
+    scope { end = e.guarded(p, b, note.clone(), std.tasks.scope_token()) }
+    if end == .Aborted {
+        let blocks = std.mem.take(mut e.partial)
+        e.keep(p, .Assistant { model: e.model().model, items: [], blocks: blocks.clone(), calls: [], usage: nein.responses.Usage {}, stop: "aborted", error: "", at: now() })
+        p.tell(.Message { blocks, stop: "aborted", error: "" })
+    }
+    p.desk.with { d => d.busy = false }
+    let _ = nein.notes.publish(e.h, e.session.id, .Null, "idle")
+    p.tell(.Stats(e.stats()))
+    p.tell(.Settled { aborted: end == .Aborted })
+}
+
+/// Si la cuota cortó el turno, ofrece seguir solo cuando se restablezca.
+pub fn Engine.offer(mut e: Engine, p: nein.engine.Port) needs { nein.home.World } {
+    let .Some(said) = e.limited.clone() else { return }
+    e.limited = .None
+    if !p.ui { return }
+    let at_reset = nein.usage.reset_time(said, e.reading, now())
+    let .Some(at) = at_reset else {
+        p.notice(.Warning, "Límite de uso de ChatGPT: no se sabe cuándo se restablece, así que no puedo programar la continuación. Míralo en https://chatgpt.com/settings/usage y escribe cuando quieras seguir.")
+        return
+    }
+    // Un minuto después del reinicio: el proveedor puede tardar en volver a aceptar.
+    let resume = at + 60_000
+    let yes = "Continuar ${nein.usage.when(resume, now(), offset())}"
+    let answer = p.select("Límite de uso de ChatGPT alcanzado. ¿Sigo solo cuando se restablezca?", [yes.clone(), "No, lo retomo yo"])
+    if answer == yes && p.desk.with({ d => d.waiting.is_empty() }) { e.resume_at = resume; e.show_resume(p) }
+}
+
+fn offset() -> i64 needs { std.sys.Clock } { std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0 }
+
+fn Engine.show_resume(e: Engine, p: nein.engine.Port) needs { std.sys.Clock } { p.status("resume", if e.resume_at == 0 { "" } else { "continúa ${nein.usage.when(e.resume_at, now(), offset())}" }) }
+
+/// Cada rato sin nada que hacer: la cuenta atrás de la cuota y la continuación programada.
+pub fn Engine.tick(mut e: Engine, p: nein.engine.Port, b: nein.jobs.Board) needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    // Otra sesión puede haber leído la cuota después.
+    if nein.usage.load(e.h, now()) is .Some(r) { if (e.reading ?? r.clone()).at <= r.at { e.reading = .Some(r.clone()) } }
+    if e.reading is .Some(r) { p.status("usage", nein.usage.status(r, now())) }
+    e.show_resume(p)
+    if e.resume_at > 0 && now() >= e.resume_at {
+        e.resume_at = 0
+        p.desk.with { d => d.waiting.push("Continúa donde lo dejaste: el límite de uso se ha restablecido.") }
+        e.turn(p, b, "")
+    }
+}

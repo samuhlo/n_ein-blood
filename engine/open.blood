@@ -1,0 +1,159 @@
+// =============================================================================
+// [FLOW] ABRIR EL MOTOR
+// Reúne lo que necesita una sesión y atiende órdenes hasta que se cierra.
+// =============================================================================
+namespace nein.run
+
+pub struct Opening {
+    /// La sesión que se retoma; vacío, una nueva.
+    pub resume: str = ""
+    pub model: str = ""
+    pub thinking: str = ""
+    pub mode: Option<nein.guard.Mode> = .None
+    pub bypass: bool = false
+    /// `--permission-mode` con un nombre que no existe.
+    pub bad_mode: bool = false
+}
+
+/// Dónde está CodeGraph: el que diga el entorno, el de n_ein o el del PATH.
+pub fn find_graph(h: nein.home.Home) -> str needs { std.sys.Fs } {
+    let named = h.var("N_EIN_CODEGRAPH_BIN")
+    if named == "off" { return "" }
+    if !named.is_empty() { return if nein.home.exists(named) { named } else { "" } }
+    for dir in h.var("PATH").split(":") {
+        let path = std.path.join(dir, "codegraph")
+        if !dir.is_empty() && nein.home.exists(path) { return path }
+    }
+    ""
+}
+
+/// El índice queda fuera de Git: si el proyecto no lo ignora ya, se añade a su exclude local.
+fn index(h: nein.home.Home, graph: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if graph.is_empty() { return "" }
+    let root = nein.home.git(h.cwd, ["rev-parse", "--show-toplevel"])
+    if root.is_empty() || nein.home.exists(std.path.join(root, ".codegraph")) { return "" }
+    let common = nein.home.absolute(nein.home.git(root, ["rev-parse", "--git-common-dir"]), root, h.user)
+    if !nein.home.git_ok(root, ["check-ignore", "-q", ".codegraph/"]) {
+        let path = std.path.join(common, "info/exclude")
+        let _ = try std.sys.Fs.make_dir_all(nein.home.parent(path))
+        let _ = try nein.home.append(path, "\n.codegraph/\n")
+    }
+    let out = nein.home.run_within(graph, ["init", "--quiet"], root, 300_000)
+    if nein.home.ok(out) { return "" }
+    "CODEGRAPH_SKIP: ${nein.text.last_line("${out.stdout}\n${out.stderr}")}"
+}
+
+pub fn child_env(h: nein.home.Home, session: str) -> Vec<str> {
+    let env = h.env.clone()
+    let set = [("TMPDIR", h.tmp.clone()), ("NEIN", h.program.clone()), ("N_EIN_SESSION_ID", session.clone()), ("N_EIN_BLOOD_HOME", h.root.clone()), ("N_EIN_CHANNEL", h.channel.clone())]
+    for (key, value) in set { env = env.set(key, value) ?? h.env.clone() }
+    let out: Vec<str> = []
+    for one in env.entries_bytes() { out.push("${std.text.from_utf8_lossy(one.key)}=${std.text.from_utf8_lossy(one.value)}") }
+    out
+}
+
+fn start(h: nein.home.Home, p: nein.engine.Port, o: Opening) -> Engine needs { nein.home.World, http.Client } {
+    let lang = nein.settings.lang(h)
+    let models = nein.settings.load(h) catch { nein.settings.Invalid { why } => { p.notice(.Warning, "$why: uso los modelos del paquete"); nein.settings.Models {} } }
+    let session = nein.store.fresh(h)
+    if !o.resume.is_empty() {
+        if nein.store.load(o.resume) is .Some(s) { session = s } else { p.notice(.Error, "no se puede leer la sesión ${o.resume}") }
+    }
+    let graph = find_graph(h)
+    let skills = nein.prompt.skills(h)
+    let e = Engine {
+        s: nein.auth.servers(h), prompt: nein.prompt.build(h, lang, skills, !graph.is_empty()), tools: nein.specs.all(!graph.is_empty()), catalog: nein.auth.cached_models(h)
+        place: nein.tools.Place { cwd: h.cwd.clone(), user: h.user.clone(), tmp: h.tmp.clone(), env: child_env(h, session.id) }, h: h.clone(), lang, session, models, skills, graph
+    }
+    e.recall()
+    if !o.model.is_empty() {
+        e.picked = .Some(nein.router.Route { model: if o.model.contains("/") { o.model.clone() } else { nein.catalog.full(o.model) }, thinking: if o.thinking.is_empty() { "medium" } else { o.thinking.clone() } })
+        if e.picked is .Some(r) { e.session.hold(.Model { id: r.model.clone(), thinking: r.thinking.clone() }) }
+    }
+    // FAIL CLOSED -> Un modo mal escrito no puede acabar en uno más abierto del que se pidió.
+    let mode: nein.guard.Mode = if o.bad_mode { .Manual } else { o.mode ?? (if o.bypass { .Bypass } else { .Auto }) }
+    p.desk.with { d => d.bypass = o.bypass || mode == .Bypass }
+    nein.gate.set_mode(p, mut e.gate, mode, e.lang.chat)
+    if o.bad_mode { p.notice(.Warning, "--permission-mode no conoce ese modo: la sesión sigue en manual.") }
+    e
+}
+
+/// El motor entero, hasta `Quit`. `first`: un encargo que ya espera en la cola.
+pub fn serve(h: nein.home.Home, p: nein.engine.Port, b: nein.jobs.Board, o: Opening) needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let e = start(h, p, o)
+    p.tell(.Commands(e.commands()))
+    p.tell(.History { stats: e.stats(), events: told(e.session.entries) })
+    if e.job is .Some(j) { p.tell(.Route { model: e.model().model, thinking: e.model().thinking, job: j.job.name() }) }
+    p.tell(.Models(e.catalog.clone()))
+    if nein.usage.load(e.h, now()) is .Some(r) { p.status("usage", nein.usage.status(r, now())); e.reading = .Some(r.clone()) }
+    let listed: std.sync.Mutex<Vec<nein.catalog.Model>> = std.sync.Mutex.new([])
+    defer { let _ = std.sync.Mutex.into_inner(move listed) }
+    let s = nein.auth.servers(h)
+    scope {
+        let watcher = fork { nein.jobs.watch(b, p.orders) }
+        // Crear el índice de un proyecto grande puede tardar minutos: no se espera.
+        let indexer = fork { let why = index(h, find_graph(h)); if !why.is_empty() { p.notice(.Warning, why) } }
+        let catalog = fork {
+            if (try nein.auth.token(h, s)) is .Ok(token) {
+                let list = nein.auth.models(h, s, token)
+                p.tell(.Models(list.clone()))
+                listed.with { l => l.append_move(list) }
+            }
+        }
+        loop {
+            let got = p.orders.recv_timeout(30_000_000_000)
+            let known = listed.with { l => l.clone() }
+            if !known.is_empty() { e.catalog = known }
+            match got {
+                .Err(.Closed) => break
+                .Err(_) => e.tick(p, b)
+                .Ok(.Quit) => break
+                .Ok(.Go) => { e.turn(p, b, ""); e.offer(p) }
+                .Ok(.Slash { name: "compactar", args }) | .Ok(.Compact(args)) => e.compact_now(p, args)
+                .Ok(.Slash { name, args }) => e.slash(p, b, name, args)
+                .Ok(.NewSession) => e.enter(p, nein.store.fresh(e.h), b)
+                .Ok(.Open(path)) => if nein.store.load(path) is .Some(s2) { e.enter(p, s2, b) } else { p.notice(.Error, "no se puede leer esa sesión") }
+                .Ok(.Model { id, thinking }) => e.pick(p, id, thinking)
+                .Ok(.Reload) => if (try nein.settings.load(e.h)) is .Ok(m) { e.models = m; p.tell(.Stats(e.stats())) }
+                .Ok(.Job { text, label, status, last }) => {
+                    p.status("jobs", jobs_line(b))
+                    if last { p.notice(if status == "failed" { .Warning } else { .Info }, "$label: $status") }
+                    e.turn(p, b, text)
+                }
+            }
+        }
+        std.tasks.Task.cancel(move catalog)
+        std.tasks.Task.cancel(move indexer)
+        b.close()
+        std.tasks.Task.join_ok(move watcher)
+    }
+    let _ = nein.notes.publish(e.h, e.session.id, .Null, "closed")
+    p.tell(.Exited(""))
+}
+
+/// Resumir a petición de la persona, que puede interrumpirlo.
+fn Engine.compact_now(mut e: Engine, p: nein.engine.Port, extra: str) needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    while p.stops.try_recv().is_ok() {}
+    p.desk.with { d => d.busy = true }
+    scope { e.compact_guarded(p, extra, std.tasks.scope_token()) }
+    p.desk.with { d => d.busy = false }
+    p.tell(.Settled { aborted: false })
+}
+
+fn Engine.compact_guarded(mut e: Engine, p: nein.engine.Port, extra: str, token: std.tasks.CancelToken) needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let stops = p.stops
+    scope {
+        let watch = fork { stop_watch(stops, token) }
+        defer std.tasks.Task.cancel(move watch)
+        let _ = e.compact(p, extra)
+    }
+}
+
+/// Un modelo elegido a mano para esta conversación; vacío vuelve al que elige cada encargo.
+fn Engine.pick(mut e: Engine, p: nein.engine.Port, id: str, thinking: str) needs { std.sys.Fs, std.sys.Clock } {
+    let auto = id.is_empty() || id == nein.router.AUTO
+    e.picked = if auto { .None } else { .Some(nein.router.Route { model: id.clone(), thinking: thinking.clone() }) }
+    let entry: nein.store.Entry = .Model { id: if auto { "" } else { id.clone() }, thinking: thinking.clone() }
+    if e.session.saved { e.keep(p, move entry) } else { e.session.hold(move entry) }
+    p.tell(.Stats(e.stats()))
+}

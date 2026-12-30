@@ -1,0 +1,167 @@
+// =============================================================================
+// [CORE] INSTRUCCIONES DEL AGENTE
+// La persona y el flujo de n_ein, las instrucciones del proyecto, las skills y
+// las preferencias. Se montan al abrir la sesión y no cambian: así la caché del
+// prompt sirve desde el segundo turno. Todo lo que lee el agente va en inglés.
+// =============================================================================
+namespace nein.prompt
+
+/// `manual`: solo la lanza la persona.
+pub struct Skill { pub name: str, pub description: str, pub path: str, pub manual: bool = false }
+
+fn front(text: str, key: str) -> str {
+    let inside = false
+    let lines = text.split("\n")
+    for i in 0..lines.len() {
+        if lines[i].trim() == "---" { if inside { return "" }; inside = true; continue }
+        if !inside || !lines[i].starts_with("$key:") { continue }
+        let value = lines[i][key.len() + 1..].clone().trim()
+        if value.starts_with("\"") && value.len() > 1 { return nein.js.parse(value).as_str() ?? value.trim_matches("\"") }
+        if value == ">" || value == "|" || value == ">-" || value == "|-" {
+            let out: Vec<str> = []
+            for k in i + 1..lines.len() { if lines[k].starts_with(" ") { out.push(lines[k].trim()) } else { break } }
+            return std.text.join(out, " ")
+        }
+        return value.trim_matches("'")
+    }
+    ""
+}
+
+/// Lo que va tras la cabecera.
+pub fn body(text: str) -> str {
+    if !text.starts_with("---\n") { return text.clone() }
+    let end = text.find_from("\n---", 4) ?? return text.clone()
+    let from = text.find_from("\n", end + 1) ?? return ""
+    text[from + 1..].clone().trim()
+}
+
+fn skills_in(dir: str) -> Vec<Skill> needs { std.sys.Fs } {
+    let out: Vec<Skill> = []
+    for one in std.sys.Fs.list(dir) ?? [] {
+        let path = std.path.join(dir, "${one.name}/SKILL.md")
+        let text = nein.home.read(path) ?? continue
+        let name = front(text, "name")
+        let description = front(text, "description")
+        if description.is_empty() { continue }
+        out.push(Skill { name: if name.is_empty() { one.name.clone() } else { name }, description, path, manual: front(text, "disable-model-invocation") == "true" })
+    }
+    out.sort_by { a, b => a.name.cmp(b.name) }
+    out
+}
+
+/// Las del programa, las de la persona y las del proyecto; con el mismo nombre manda la más cercana.
+pub fn skills(h: nein.home.Home) -> Vec<Skill> needs { std.sys.Fs } {
+    let out = skills_in(std.path.join(h.assets, "skills"))
+    let root = nein.work.project_root(h.cwd)
+    for dir in [std.path.join(h.root, "skills"), std.path.join(root, ".agents/skills")] {
+        for one in skills_in(dir) {
+            out.retain { known => known.name != one.name }
+            out.push(one.clone())
+        }
+    }
+    out
+}
+
+/// `/skill:nombre texto`: las instrucciones de la skill, con lo que se pide.
+pub fn expand(text: str, all: Vec<Skill>) -> str needs { std.sys.Fs } {
+    let .Some(g) = nein.re.groups(r"(?s)^/skill:(\S+)\s*(.*)$", text) else { return text.clone() }
+    for one in all {
+        if one.name != g[1] { continue }
+        let content = body(nein.home.read(one.path) ?? "")
+        let rest = if g[2].is_empty() { "" } else { "\n\n${g[2]}" }
+        return "<skill name=\"${one.name}\" location=\"${one.path}\">\nReferences are relative to ${nein.home.parent(one.path)}.\n\n$content\n</skill>$rest"
+    }
+    text.clone()
+}
+
+/// Un encargo que llegó como skill, tal como lo escribió la persona.
+pub fn typed(text: str) -> str {
+    if !text.starts_with("<skill name=\"") { return text.clone() }
+    let .Some(g) = nein.re.groups("^<skill name=\"([^\"]+)\"", text) else { return text.clone() }
+    let end = std.text.rfind(text, "</skill>") ?? return text.clone()
+    "/skill:${g[1]} ${text[end + 8..].clone().trim()}".trim()
+}
+
+/// AGENTS.md (o CLAUDE.md) desde la raíz del disco hasta la carpeta de trabajo.
+fn project_files(cwd: str) -> Vec<(str, str)> needs { std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    let dir = cwd.clone()
+    loop {
+        for name in ["AGENTS.md", "CLAUDE.md"] {
+            let path = std.path.join(dir, name)
+            if nein.home.read(path) is .Some(text) { out.push((path, text)); break }
+        }
+        let up = nein.home.parent(dir)
+        if up == dir || up == "." || up.is_empty() { break }
+        dir = up
+    }
+    out.reverse()
+    out
+}
+
+fn xml(s: str) -> str { s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;") }
+
+const TOOLS: str = "# Tools
+
+- Use read to examine files and edit for targeted changes; batch the changes to one file in a single call. Use write only for new files or complete rewrites.
+- grep, find and ls respect .gitignore and need no other program installed.
+- Use bash for everything else: git, builds, tests, scripts. Commands run without a terminal.
+- If you intend to call several tools with no dependencies between them, call them in the same turn: they run in parallel.
+- Show file paths clearly, and reference code as `path:line`."
+
+const OWN: str = "Work directly with the model chosen for the job. Run the needed checks and reuse valid evidence. Keep output short in your context: counts, `--stat`, `tail`, the failing test only.
+
+Once you start editing, and after each task commit while work remains, older recoverable searches and code reads may be replaced by a one-line note: the files, Git and the work document hold the current state. Instructions, Markdown documents, errors and check results stay in context, except earlier reads of the work document: at a task commit only its latest read stays. An output without a note is still in your context: use it as it is. Read a file or run a search again only when you need what a note replaced.
+
+The session runs on a model chosen for the job. `nein_set_task` and `nein_escalate` say when to change it; call them yourself, the user never needs a routing command. A model selected manually, or a job class explicitly selected by the user, stays selected for that job: report newly discovered risk without promising an automatic switch. Explain a change of capability briefly, then continue; the risk review applies either way. Keep unfinished work recorded when another job interrupts it.
+
+For authorized long-running builds, CI waits and servers, use `nein_job` with an explicit timeout (up to 30 minutes). It returns immediately and delivers completion once. Keep working or end the turn; never poll or sleep only to await it. Read its saved log only when the tail is insufficient. Monitors must filter for useful events; they stop on excessive output. All jobs stop when this session closes. Sessions without an interface use ordinary synchronous bash instead. A failed command is evidence to diagnose, not permission to retry blindly.
+
+This program is available to your commands as `\"$$NEIN\"` (for example `\"$$NEIN\" previewer review`)."
+
+pub fn build(h: nein.home.Home, lang: nein.settings.Lang, all: Vec<Skill>, graph: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let persona = nein.home.read(std.path.join(h.assets, "persona.md")) ?? "You are Ein, the coding agent of n_ein."
+    // Sin CodeGraph instalado, mandar usarlo solo gastaría turnos.
+    if !graph { persona = std.text.join([one.clone() for one in persona.split("\n\n") if !one.contains("CodeGraph")], "\n\n") }
+    let out = "${persona.trim()}\n\n$OWN\n\n$TOOLS\n\nPut temporary files, throwaway scripts and test output in ${h.tmp} (also $$TMPDIR) instead of the project or /tmp. It stays after the session for review."
+    out.push("\n\n${(nein.home.read(std.path.join(h.assets, "flow.md")) ?? "").trim()}")
+    out.push("\n\n${nein.settings.lang_directive(lang)}\n\n${nein.settings.preferences(h)}")
+    let files = project_files(h.cwd)
+    if !files.is_empty() {
+        out.push("\n\n<project_context>\nProject-specific instructions and guidelines:\n")
+        for (path, text) in files { out.push("\n<project_instructions path=\"$path\">\n${text.trim()}\n</project_instructions>\n") }
+        out.push("</project_context>")
+    }
+    let shown = [one.clone() for one in all if !one.manual]
+    if !shown.is_empty() {
+        out.push("\n\nThe following skills provide specialized instructions for specific tasks. Use the read tool to load a skill's file when the task matches its description. Resolve relative paths against the skill's directory. Use absolute paths in tool calls.\n\n<available_skills>\n")
+        for one in shown { out.push("  <skill>\n    <name>${xml(one.name)}</name>\n    <description>${xml(one.description)}</description>\n    <location>${xml(one.path)}</location>\n  </skill>\n") }
+        out.push("</available_skills>")
+    }
+    let today = std.time.format_date(std.time.utc(std.sys.Clock.wall()).date)
+    out.push("\n\nCurrent date: $today\nCurrent working directory: ${h.cwd}")
+    out
+}
+
+test "las skills se leen, la del proyecto manda y una petición se expande y se reconoce" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        h.assets = std.path.join(t.path(), "assets")
+        std.sys.Fs.make_dir_all("${h.assets}/skills/uno")?
+        std.sys.Fs.make_dir_all("${h.assets}/skills/dos")?
+        std.sys.Fs.make_dir_all("${h.cwd}/.agents/skills/uno")?
+        std.sys.write_text("${h.assets}/skills/uno/SKILL.md", "---\nname: uno\ndescription: \"De: serie\"\n---\n\nCuerpo")?
+        std.sys.write_text("${h.assets}/skills/dos/SKILL.md", "---\nname: dos\ndescription: Dos\ndisable-model-invocation: true\n---\nCuerpo")?
+        assert skills(h).len() == 2 && skills(h)[1].description == "De: serie" && skills(h)[0].manual
+        std.sys.write_text("${h.cwd}/.agents/skills/uno/SKILL.md", "---\nname: uno\ndescription: Del proyecto\n---\nOtro cuerpo")?
+        std.sys.write_text("${h.cwd}/AGENTS.md", "Reglas de la casa")?
+        let all = skills(h)
+        let text = expand("/skill:uno haz\nesto", all)
+        assert text.contains("Otro cuerpo") && text.ends_with("</skill>\n\nhaz\nesto") && typed(text) == "/skill:uno haz\nesto"
+        assert expand("/skill:nada x", all) == "/skill:nada x"
+        let prompt = build(h, nein.settings.Lang {}, all, false)
+        assert prompt.contains("Reglas de la casa") && prompt.contains("Del proyecto") && !prompt.contains("<name>dos</name>") && !prompt.contains("CodeGraph")
+    }
+}

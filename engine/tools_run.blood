@@ -1,0 +1,213 @@
+// =============================================================================
+// [CORE] EJECUTAR LO QUE PIDE EL MODELO
+// Primero se decide cada llamada, por orden; después se ejecuta. Lo que solo lee
+// o lanza órdenes va a la vez; si hay ediciones, todo va en fila, porque la
+// segunda puede contar con la primera.
+// =============================================================================
+namespace nein.run
+
+struct Ready { id: str, name: str, args: std.json.Value, blocked: str = "", commits: Vec<nein.commits.Commit> = [] }
+
+struct Did { id: str, name: str, outcome: nein.tools.Outcome, ran: bool }
+
+fn is_plain(name: str) -> bool { nein.guard.one_of(["read", "bash", "edit", "write", "grep", "find", "ls"], name) }
+
+fn is_writer(name: str) -> bool { name == "edit" || name == "write" }
+
+/// Las siete herramientas que no necesitan saber nada de la sesión.
+pub fn plain_tool(place: nein.tools.Place, name: str, a: std.json.Value) -> nein.tools.Outcome needs { nein.home.World, std.tasks.Tasks } {
+    let path = nein.js.text(a, "path")
+    match name {
+        "read" => nein.tools.read(place, path, nein.js.whole(a, "offset"), nein.js.whole(a, "limit"))
+        "write" => if nein.js.has(a, "content") { nein.tools.write(place, path, nein.js.text(a, "content")) } else { nein.tools.failed("content is required") }
+        "edit" => {
+            let edits: Vec<nein.edits.Edit> = [nein.edits.Edit { old: nein.js.text(one, "oldText"), new: nein.js.text(one, "newText") } for one in nein.js.list(a, "edits")]
+            // Algunos modelos mandan una sola edición sin lista.
+            if edits.is_empty() && nein.js.has(a, "oldText") { edits.push(nein.edits.Edit { old: nein.js.text(a, "oldText"), new: nein.js.text(a, "newText") }) }
+            nein.tools.edit(place, path, edits)
+        }
+        "ls" => nein.tools.ls(place, path, nein.js.whole(a, "limit"))
+        "find" => nein.tools.find(place, nein.js.text(a, "pattern"), path, nein.js.whole(a, "limit"))
+        "grep" => nein.tools.grep(place, nein.tools.Query { pattern: nein.js.text(a, "pattern"), path, glob: nein.js.text(a, "glob"), ignore_case: nein.js.flag(a, "ignoreCase"), literal: nein.js.flag(a, "literal"), context: nein.js.count(a, "context"), limit: nein.js.whole(a, "limit") })
+        "bash" => nein.tools.bash(place, nein.js.text(a, "command"), nein.js.number(a, "timeout"))
+        _ => nein.tools.failed("Tool $name not found")
+    }
+}
+
+fn end_event(d: Did) -> nein.engine.Event {
+    .ToolEnd { id: d.id.clone(), name: d.name.clone(), output: nein.text.clean(d.outcome.output), details: if d.outcome.details.is_empty() { "" } else { nein.text.clean_value(nein.js.parse(d.outcome.details)).encode() }, failed: d.outcome.failed, ran: d.ran }
+}
+
+fn run_plain(p: nein.engine.Port, place: nein.tools.Place, r: Ready, top: u64) -> Did needs { nein.home.World, std.tasks.Tasks } {
+    let out = plain_tool(place, r.name, r.args)
+    if !r.commits.is_empty() {
+        let (note, told) = nein.commits.after(r.commits, top)
+        if !note.is_empty() { out.output.push("\n\n$note") }
+        if !told.is_empty() { p.notice(.Info, told) }
+    }
+    let d = Did { id: r.id.clone(), name: r.name.clone(), outcome: out, ran: true }
+    p.tell(end_event(d))
+    d
+}
+
+/// Con qué se compara una llamada para darle permiso.
+pub fn Engine.judge(e: Engine) -> nein.gate.Judge {
+    let models: Vec<str> = []
+    for slot in nein.router.CLASSES { let m = e.models.route(slot).model; if !models.contains(m) { models.push(m) } }
+    let scratch: Vec<str> = [e.h.tmp.clone(), e.h.system_tmp.clone(), "/tmp"]
+    nein.gate.Judge { home: e.h.clone(), servers: e.s.clone(), models, session: e.session.id.clone(), lang: e.lang.chat.clone(), context: nein.guard.Context { cwd: e.h.cwd.clone(), scratch, home: e.h.user.clone(), env: e.h.env.clone() } }
+}
+
+fn Engine.prepare(mut e: Engine, p: nein.engine.Port, c: nein.responses.Call) -> Ready needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let args = nein.js.parse(c.args)
+    let r = Ready { id: c.id.clone(), name: c.name.clone(), args: args.clone() }
+    p.tell(.ToolStart { id: c.id.clone(), name: nein.text.clean(c.name), args: nein.text.clean_value(args).encode() })
+    if !args.is_object() { r.blocked = "The arguments are not a valid JSON object."; return r }
+    let command = nein.js.text(args, "command")
+    let shell = c.name == "bash" || (c.name == "nein_job" && nein.js.text(args, "action") == "start")
+    // Consultar o parar un proceso propio no ejecuta nada.
+    if c.name == "nein_job" && !shell { return r }
+    let call = nein.guard.Call { tool: c.name.clone(), command: if shell { .Some(command.clone()) } else { .None }, path: nein.js.text(args, "path") }
+    r.blocked = nein.gate.check(p, mut e.gate, e.judge(), e.session.entries, call, args)
+    if r.blocked.is_empty() && c.name == "bash" {
+        match nein.commits.before(command, e.h.cwd, e.h.user) {
+            .Ok(list) => r.commits = list.clone()
+            .Err(why) => r.blocked = why.clone()
+        }
+    }
+    r
+}
+
+fn Engine.run_tools(mut e: Engine, p: nein.engine.Port, b: nein.jobs.Board, calls: Vec<nein.responses.Call>) needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let ready: Vec<Ready> = []
+    for c in calls {
+        if std.tasks.scope_cancelled() { break }
+        ready.push(e.prepare(p, c))
+    }
+    let top = nein.commits.limit(e.h)
+    let together = ready.len() > 1 && ready.all({ r => is_plain(r.name) && !is_writer(r.name) })
+    if together {
+        let place = e.place.clone()
+        let done = std.tasks.par_map(ready, { r => if r.blocked.is_empty() { run_plain(p, place, r, top) } else { refused(p, r) } })
+        for d in done { e.note(p, d) }
+        return
+    }
+    for r in ready {
+        if std.tasks.scope_cancelled() { return }
+        let d = if !r.blocked.is_empty() { refused(p, r) } else if is_plain(r.name) { run_plain(p, e.place, r, top) } else {
+            let out = e.own_tool(p, b, r)
+            let one = Did { id: r.id.clone(), name: r.name.clone(), outcome: out, ran: true }
+            p.tell(end_event(one))
+            one
+        }
+        e.note(p, d)
+    }
+}
+
+fn refused(p: nein.engine.Port, r: Ready) -> Did {
+    let d = Did { id: r.id.clone(), name: r.name.clone(), outcome: nein.tools.failed(r.blocked), ran: false }
+    p.tell(end_event(d))
+    d
+}
+
+fn Engine.note(mut e: Engine, p: nein.engine.Port, d: Did) needs { std.sys.Fs, std.sys.Clock } {
+    let mime = ""
+    let image = ""
+    if d.outcome.image is .Some(one) { mime = one.0.clone(); image = one.1.clone() }
+    e.keep(p, .Tool { id: d.id.clone(), name: d.name.clone(), output: d.outcome.output.clone(), details: d.outcome.details.clone(), failed: d.outcome.failed, ran: d.ran, mime, image, at: now() })
+}
+
+// -----------------------------------------------------------------------------
+// LAS DE N_EIN
+// -----------------------------------------------------------------------------
+
+fn Engine.own_tool(mut e: Engine, p: nein.engine.Port, b: nein.jobs.Board, r: Ready) -> nein.tools.Outcome needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let a = r.args
+    match r.name {
+        "nein_ask" => nein.ask.run(p, a)
+        "nein_plan" => e.plan(p, nein.js.text(a, "summary"))
+        "nein_job" => e.job_tool(p, b, a)
+        "nein_work" => {
+            match nein.js.text(a, "action") {
+                "status" => nein.tools.said("${nein.work.brief(e.h.cwd, e.h.var("N_EIN_WORK_DOC"))}\n\n${nein.evidence.summary(e.h)}")
+                "sessions" => nein.tools.said(nein.js.array([nein.notes.text_of(one, now()) for one in nein.notes.list(e.h, nein.js.text(a, "query"), nein.js.flag(a, "all"))]))
+                "publish" => nein.tools.said(nein.notes.text_of(nein.notes.publish(e.h, e.session.id, a, "working"), now()))
+                other => nein.tools.failed("Unknown action: $other")
+            }
+        }
+        "nein_set_task" => {
+            let .Some(job) = nein.router.job_named(nein.js.text(a, "clase")) else { return nein.tools.failed("Unknown class.") }
+            let .Some(how) = nein.router.move_named(nein.js.text(a, "transition")) else { return nein.tools.failed("Unknown transition.") }
+            if let_manual(e) { return nein.tools.said("Automatic task routing is not active; the session has a manually selected model. Keep that explicit choice.") }
+            e.pending.choice = .Some((job, how, nein.text.limit_runes(nein.js.text(a, "reason"), 200)))
+            nein.tools.said("The next request of this job uses the class ${job.name()} if the transition allows it.")
+        }
+        "nein_escalate" => {
+            if let_manual(e) { return nein.tools.said("Automatic task routing is not active; the session has a manually selected model. Keep that explicit choice.") }
+            e.pending.escalate = nein.text.limit_runes(nein.js.text(a, "reason"), 200)
+            nein.tools.said("The rest of this job continues on the high-risk model.")
+        }
+        "codegraph_explore" => e.explore(p, a)
+        other => nein.tools.failed("Tool $other not found")
+    }
+}
+
+fn let_manual(e: Engine) -> bool { e.picked.is_some() || e.models.route("principal").model != nein.router.AUTO }
+
+fn Engine.plan(mut e: Engine, p: nein.engine.Port, summary: str) -> nein.tools.Outcome needs { nein.home.World } {
+    if p.mode() != .Plan { return nein.tools.said("The session is not in plan mode: there is nothing to approve here.") }
+    if !p.ui { return nein.tools.said("This session cannot ask the user. End with the plan so the user can read it.") }
+    // GUARD -> Lo aprobado se da por autorizado entero: tiene que verse entero.
+    if summary.split("\n").len() > nein.gate.PREVIEW_LINES { return nein.tools.failed("The summary is too long to show: use at most ${nein.gate.PREVIEW_LINES} lines and keep the detail in your reply.") }
+    let w = nein.gate.words(e.lang.chat)
+    let answer = p.select("${w.plan}\n${nein.gate.visible(summary)}", [w.plan_auto.clone(), w.plan_manual.clone(), w.plan_more.clone()])
+    if answer == w.plan_auto || answer == w.plan_manual {
+        nein.gate.set_mode(p, mut e.gate, if answer == w.plan_auto { .Auto } else { .Manual }, e.lang.chat)
+        return nein.tools.said("The user approved this plan. Plan mode is over and building it is authorized:\n$summary")
+    }
+    let wish = if answer == w.plan_more { p.input(w.plan_change, "") } else { "" }
+    nein.tools.said("The user did not approve the plan. Stay in plan mode.${if wish.is_empty() { " Ask what to change, or wait for them." } else { " They want this changed: $wish" }}")
+}
+
+fn Engine.job_tool(e: Engine, p: nein.engine.Port, b: nein.jobs.Board, a: std.json.Value) -> nein.tools.Outcome needs { nein.home.World } {
+    match nein.js.text(a, "action") {
+        "start" => {
+            if !p.ui { return nein.tools.failed("Sin interfaz usa bash síncrono: cerrar la sesión detiene sus procesos.") }
+            let id = nein.home.uuid()
+            let command = nein.js.text(a, "command")
+            let named = nein.js.text(a, "label")
+            let label = nein.text.limit_runes(nein.text.one_line(nein.text.clean(if named.is_empty() { command.clone() } else { named })), 120)
+            let job = nein.jobs.Job { log: e.h.path("jobs/${e.session.id}/$id.log"), id, label, command, cwd: e.h.cwd.clone(), started: now(), limit_s: nein.js.count(a, "timeout_seconds"), monitor: nein.js.flag(a, "monitor"), env: e.place.env.clone() }
+            match b.start(move job) {
+                .Ok(text) => { p.status("jobs", jobs_line(b)); nein.tools.said(text) }
+                .Err(why) => nein.tools.failed(why)
+            }
+        }
+        "stop" => if b.stop(nein.js.text(a, "id"), true) { nein.tools.said(nein.js.array([nein.jobs.text_of(one) for one in b.list()])) } else { nein.tools.failed("Proceso ajeno o desconocido.") }
+        _ => nein.tools.said(nein.js.array([nein.jobs.text_of(one) for one in b.list()]))
+    }
+}
+
+pub fn jobs_line(b: nein.jobs.Board) -> str {
+    let running = b.running()
+    if running.is_empty() { "" } else if running.len() == 1 { "proceso ${running[0]}" } else { "${running.len()} procesos" }
+}
+
+const GRAPH_CHARS: u64 = 60_000
+
+fn Engine.explore(e: Engine, p: nein.engine.Port, a: std.json.Value) -> nein.tools.Outcome needs { nein.home.World } {
+    if e.graph.is_empty() { return nein.tools.failed("CodeGraph is not installed. Use grep and read instead, and say so.") }
+    // En modo plan no se escribe nada, tampoco el índice; un sync fallido no invalida la consulta.
+    let warning = ""
+    if p.mode() != .Plan {
+        let sync = nein.home.run(e.graph, ["sync", "--quiet"], e.h.cwd)
+        if !nein.home.ok(sync) { warning = "[WARN] :: INDEX_STALE :: ${nein.text.limit_runes("${sync.stderr}${sync.stdout}".trim(), 500)}\nLa sincronización falló: confirma las relaciones relevantes en los archivos actuales.\n\n" }
+    }
+    let files = nein.js.count(a, "maxFiles")
+    let out = nein.home.run(e.graph, ["explore", nein.js.text(a, "query"), "--max-files", if files == 0 { "3" } else { "$files" }], e.h.cwd)
+    if !nein.home.ok(out) { return nein.tools.failed("[ERR] :: CODEGRAPH_FAIL :: reason: ${nein.text.limit_runes("${out.stderr}${out.stdout}".trim(), 2000)}\nUsa grep/read como alternativa e indícalo.") }
+    if nein.text.runes(out.stdout) <= GRAPH_CHARS { return nein.tools.said("$warning${out.stdout}") }
+    let path = std.path.join(e.h.tmp, "nein-codegraph-${nein.home.uuid()[0..8]}.txt")
+    let _ = try nein.home.write_private(path, out.stdout)
+    nein.tools.said("$warning${nein.text.limit_runes(out.stdout, GRAPH_CHARS)}\n\n[recortado a $GRAPH_CHARS caracteres. Salida completa: ${nein.js.quoted(path)}; usa read con offset/limit para el tramo que falta.]")
+}

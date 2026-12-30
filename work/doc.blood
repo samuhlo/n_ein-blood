@@ -1,0 +1,358 @@
+// =============================================================================
+// [DATA] DOCUMENTO DE TRABAJO
+// Un documento por encargo en docs/work/: cabecera, pedidos, decisiones, tareas
+// y el registro al final. Las casillas markdown son la fuente de verdad del TODO.
+// El activo se elige por la rama; las vistas enseñan además el último terminado,
+// hasta que empieza otro.
+// =============================================================================
+namespace nein.work
+
+@derive(Copy, Eq)
+pub enum TaskState { Open, Done, Waiting, Dropped }
+
+pub struct Task { pub index: u64, pub line: u64, pub state: TaskState, pub text: str }
+
+@derive(Copy, Eq)
+pub enum Status { None, Active, Waiting, Closed }
+
+pub struct Header { pub status: Status = .None, pub branch: str = "", pub authorization: str = "", pub objective: str = "", pub next: str = "", pub tests: str = "" }
+
+pub struct Focus { pub current: Option<Task> = .None, pub behind: Vec<Task> = [], pub waiting: Vec<Task> = [], pub done: u64 = 0, pub total: u64 = 0 }
+
+/// Por encima de esto el documento ya pesa en cada lectura: el TODO avisa.
+pub const BUDGET_BYTES: u64 = 25_600
+const DIR: str = "docs/work"
+const CLOSED: str = "docs/work/closed"
+// Al cambiar de rama, Git escribe a la vez los ficheros que difieren: entre ellos no hay uno más reciente.
+const SAME_MOMENT_MS: i64 = 2_000
+
+const TASKS_TITLE: str = r"(?i)^##\s+(Tareas|Tasks|Checklist)\s*$"
+const WAITING: str = r"(?i)\s[—–-]\s*(?:en espera|espera|waiting)\s*:\s*(.*)$"
+const DROPPED: str = r"(?i)\s[—–-]\s*(?:descartada|dropped)\s*:"
+const MARK: str = r"(?i)\s[—–-]\s*(?:en espera|espera|waiting|descartada|dropped)\s*:.*$"
+
+fn is_title(line: str) -> bool { nein.re.hits(r"^#{1,2}\s+", line) }
+
+/// Las casillas de la sección de tareas, con la línea en que están.
+pub fn tasks(content: str) -> Vec<Task> {
+    let out: Vec<Task> = []
+    let inside = false
+    // [AUTH] El documento lo escribe quien haga el proyecto y acaba pintado en la terminal: se lee limpio.
+    let all = nein.text.clean(content).split("\n")
+    for at in 0..all.len() {
+        let line = all[at]
+        if line.starts_with("#") {
+            if nein.re.hits(TASKS_TITLE, line) { inside = true; continue }
+            if is_title(line) { inside = false }
+        }
+        if !inside { continue }
+        let .Some(g) = nein.re.groups(r"^\s*[-*]\s+\[([ xX])\]\s+(.+)$", line) else { continue }
+        let body = g[2].clone()
+        // Descartada manda sobre la casilla: lo descartado nunca cuenta como hecho.
+        let state: TaskState = if nein.re.hits(DROPPED, body) { .Dropped } else if g[1] != " " { .Done } else if nein.re.hits(WAITING, body) { .Waiting } else { .Open }
+        out.push(Task { index: out.len() + 1, line: at, state, text: body })
+    }
+    out
+}
+
+fn status_of(value: str) -> Status {
+    let text = std.text.lower(value)
+    if nein.re.hits("cerrad|closed|hecho|done", text) { return .Closed }
+    if nein.re.hits("espera|waiting|hold", text) { return .Waiting }
+    if text.is_empty() { .None } else { .Active }
+}
+
+/// Las líneas entre el título y la primera sección: `Estado: activo · Rama: feat/x`, `Objetivo: …`.
+pub fn header(content: str) -> Header {
+    let h = Header {}
+    for raw in nein.text.clean(content).split("\n") {
+        if raw.starts_with("## ") { break }
+        let line = raw.trim()
+        // Solo las claves cortas comparten línea con « · »; un objetivo o una autorización es texto libre.
+        let fields = if nein.re.hits(r"(?i)^(Estado|Status|Rama|Branch|Tests?)\s*:", line) { line.split(" · ") } else { line.split("\n") }
+        for field in fields {
+            let .Some(g) = nein.re.groups(r"(?i)^(Estado|Status|Rama|Branch|Tests?|Autorizaci[oó]n|Authorization|Objetivo|Objective|Goal|Siguiente|Next)\s*:\s*(.*)$", field.trim()) else { continue }
+            let value = g[2].trim()
+            match nein.text.fold(g[1]) {
+                "estado" | "status" => h.status = status_of(value)
+                "rama" | "branch" => h.branch = value.replace("`", "").trim()
+                "test" | "tests" => h.tests = value
+                "autorizacion" | "authorization" => h.authorization = value
+                "siguiente" | "next" => h.next = value
+                _ => h.objective = value
+            }
+        }
+    }
+    h
+}
+
+/// El cuerpo de una sección `## Título`, hasta la siguiente de nivel 1 o 2.
+pub fn section(content: str, titles: [str]) -> str {
+    let out: Vec<str> = []
+    let inside = false
+    for line in nein.text.clean(content).split("\n") {
+        if is_title(line) {
+            if inside { break }
+            for title in titles { if std.text.lower(line.trim()) == "## ${std.text.lower(title)}" { inside = true } }
+            continue
+        }
+        if inside { out.push(line.clone()) }
+    }
+    std.text.join(out, "\n").trim()
+}
+
+pub fn title(content: str) -> str {
+    for line in nein.text.clean(content).split("\n") { if line.starts_with("# ") { return line[2..].clone().replace("**", "").replace("`", "").trim() } }
+    "WORK.md"
+}
+
+/// Todo menos el registro: lo que se lee para retomar.
+pub fn live(content: str) -> str {
+    let out: Vec<str> = []
+    let skip = false
+    for line in nein.text.clean(content).split("\n") {
+        if is_title(line) {
+            let name = std.text.lower(line.trim())
+            if name == "## registro" || name == "## log" { break }
+            skip = name == "## evidencia" || name == "## evidence"
+        }
+        if !skip { out.push(line.clone()) }
+    }
+    std.text.join(out, "\n").trim()
+}
+
+/// La tarea actual es la primera abierta tras la última hecha: así una que espera a otra persona no
+/// deja clavado el TODO mientras el trabajo va mucho más abajo.
+pub fn focus(all: Vec<Task>) -> Focus {
+    let f = Focus {}
+    let after: u64 = 0
+    for one in all {
+        if one.state != .Dropped { f.total += 1 }
+        if one.state == .Done { f.done += 1; after = one.index }
+        if one.state == .Waiting { f.waiting.push(one.clone()) }
+    }
+    for one in all { if one.state == .Open && one.index > after && f.current.is_none() { f.current = .Some(one.clone()) } }
+    if f.current.is_none() { for one in all { if one.state == .Open && f.current.is_none() { f.current = .Some(one.clone()) } } }
+    let at = if f.current is .Some(c) { c.index } else { 0 }
+    for one in all { if one.state == .Open && one.index < at { f.behind.push(one.clone()) } }
+    f
+}
+
+/// `T39 · Título — detalle. Blocked by: …` → `("T39", "Título")`.
+pub fn parts(text: str) -> (str, str) {
+    let clean = nein.text.one_line(text.replace("**", "").replace("`", ""))
+    let key = ""
+    let rest = clean.clone()
+    if nein.re.groups(r"(?i)^(T\d+[a-z]?)\s*·\s*(.*)$", clean) is .Some(g) { key = g[1].clone(); rest = g[2].clone() }
+    let bare = nein.re.drop(MARK, rest)
+    let first = if (try bare.split_once(" — ")) is .Ok(p) { p.before.clone() } else { bare }
+    let named = nein.re.drop(r"(?i)\s*Blocked by:.*$", first).trim()
+    if named.ends_with(".") { named = nein.text.drop_last(named) }
+    (key, if named.is_empty() { rest } else { named })
+}
+
+pub fn label(text: str) -> str {
+    let (key, name) = parts(text)
+    if key.is_empty() { name } else { "$key · $name" }
+}
+
+pub fn waiting_for(text: str) -> str { if nein.re.groups(WAITING, text) is .Some(g) { g[1].trim() } else { "" } }
+
+// -----------------------------------------------------------------------------
+// QUÉ DOCUMENTO
+// -----------------------------------------------------------------------------
+
+pub fn project_root(cwd: str) -> str needs { std.sys.Fs } {
+    let dir = cwd.clone()
+    loop {
+        if nein.home.exists(std.path.join(dir, ".git")) { return dir }
+        let up = nein.home.parent(dir)
+        if up == dir || up == "." || up.is_empty() { return cwd.clone() }
+        dir = up
+    }
+}
+
+/// La rama de .git/HEAD, sin lanzar Git: esto corre tras cada herramienta.
+pub fn branch(root: str) -> str needs { std.sys.Fs } {
+    let dot = std.path.join(root, ".git")
+    let dir = dot.clone()
+    if !nein.home.is_dir(dot) {
+        // En un worktree, .git es un archivo que apunta a su propio HEAD.
+        let .Some(g) = nein.re.groups(r"(?m)^gitdir:\s*(.+)$", nein.home.read(dot) ?? "") else { return "" }
+        dir = nein.home.absolute(g[1].trim(), root, "")
+    }
+    if nein.re.groups(r"(?m)^ref:\s*refs/heads/(.+)$", nein.home.read(std.path.join(dir, "HEAD")) ?? "") is .Some(g) { g[1].trim() } else { "" }
+}
+
+struct Candidate { path: str, status: Status, branch: str, touched: i64 }
+
+fn candidates(root: str, folder: str) -> Vec<Candidate> needs { std.sys.Fs } {
+    let out: Vec<Candidate> = []
+    let dir = std.path.join(root, folder)
+    for one in std.sys.Fs.list(dir) ?? [] {
+        if !(one.kind is .File) || !one.name.ends_with(".md") { continue }
+        let path = std.path.join(dir, one.name)
+        let h = header(nein.home.read(path) ?? "")
+        let touched = if (try std.sys.Fs.stat(path)) is .Ok(st) { st.modified.ns / 1_000_000 } else { 0 }
+        out.push(Candidate { status: if finished(path, h.status) { .Closed } else { h.status }, path, branch: h.branch, touched })
+    }
+    out
+}
+
+pub fn finished(path: str, status: Status) -> bool { status == .Closed || path.contains("$CLOSED/") }
+
+/// El abierto de la rama; si no hay, el WORK.md de la raíz; si no, el único abierto que no espera.
+fn choose(list: Vec<Candidate>, on: str, legacy: str) -> str {
+    let mine = [one.path.clone() for one in list if one.status != .Closed && !on.is_empty() && one.branch == on]
+    if !mine.is_empty() { mine.sort(); return mine[mine.len() - 1].clone() }
+    if !legacy.is_empty() { return legacy.clone() }
+    let active = [one.path.clone() for one in list if one.status != .Closed && one.status != .Waiting]
+    if active.len() == 1 { active[0].clone() } else { "" }
+}
+
+fn rank(s: Status) -> u64 { if s == .Waiting { 2 } else if s == .Closed { 1 } else { 0 } }
+
+fn latest(list: Vec<Candidate>) -> str {
+    let newest: i64 = 0
+    for one in list { if one.touched > newest { newest = one.touched } }
+    let tied = list.filter { one => newest - one.touched <= SAME_MOMENT_MS }
+    tied.sort_by { a, b => if rank(a.status) != rank(b.status) { rank(a.status).cmp(rank(b.status)) } else { nein.home.base(b.path).cmp(nein.home.base(a.path)) } }
+    if tied.is_empty() { "" } else { tied[0].path.clone() }
+}
+
+fn legacy_doc(root: str) -> str needs { std.sys.Fs } {
+    let path = std.path.join(root, "WORK.md")
+    if nein.home.exists(path) { path } else { "" }
+}
+
+/// El documento con el que se trabaja; vacío si no hay.
+pub fn active(cwd: str, configured: str) -> str needs { std.sys.Fs } {
+    if !configured.is_empty() { let path = nein.home.absolute(configured, cwd, ""); return if nein.home.exists(path) { path } else { "" } }
+    let root = project_root(cwd)
+    choose(candidates(root, DIR), branch(root), legacy_doc(root))
+}
+
+/// El que enseñan las vistas: el encargo solo desaparece cuando empieza otro. `last` es el que ya se veía.
+pub fn shown(cwd: str, last: str, configured: str) -> str needs { std.sys.Fs } {
+    if !configured.is_empty() { return active(cwd, configured) }
+    let root = project_root(cwd)
+    let on = branch(root)
+    let open = candidates(root, DIR)
+    let own = open.filter { one => one.branch == on }
+    let found = choose(own, on, "")
+    if !found.is_empty() { return found }
+    open.append_move(candidates(root, CLOSED))
+    if !last.is_empty() {
+        for one in open { if nein.home.base(one.path) == nein.home.base(last) { return one.path.clone() } }
+        return last.clone()
+    }
+    let mine = open.filter { one => !on.is_empty() && one.branch == on }
+    // En la principal, uno que se cerró en ella taparía para siempre a los que se fusionan después.
+    if !mine.is_empty() && on != "main" && on != "master" { return latest(mine) }
+    let legacy = legacy_doc(root)
+    if legacy.is_empty() { latest(open) } else { legacy }
+}
+
+pub struct Trouble { pub why: str }
+
+fn save(path: str, text: str) needs { std.sys.Fs } fails { Trouble } { std.sys.write_text(path, text) catch { _ => fail Trouble { why: "no se pudo escribir $path" } } }
+
+pub fn mark(path: str, index: u64) needs { std.sys.Fs } fails { Trouble } {
+    let content = nein.home.read(path) ?? fail Trouble { why: "no se pudo leer $path" }
+    for one in tasks(content) {
+        if one.index != index { continue }
+        if one.state == .Done { return }
+        let lines = content.split("\n")
+        lines[one.line] = nein.re.replace(r"^(\s*[-*]\s+\[) (\]\s+)", lines[one.line]) { g => "${g[1]}x${g[2]}" }
+        save(path, std.text.join(lines, "\n"))?
+        return
+    }
+    fail Trouble { why: "No existe la tarea $index." }
+}
+
+pub fn add(path: str, text: str) needs { std.sys.Fs } fails { Trouble } {
+    let task = nein.text.one_line(text)
+    if task.is_empty() { fail Trouble { why: "La tarea no puede estar vacía." } }
+    let content = nein.home.read(path) ?? fail Trouble { why: "no se pudo leer $path" }
+    let lines = content.split("\n")
+    let start = lines.find_index { line => nein.re.hits(TASKS_TITLE, line.trim_end()) }
+    let .Some(at) = start else {
+        let name = if nein.re.hits(r"(?im)^##\s+(Goal|Decisions|Criteria|Evidence)\s*$", content) { "Tasks" } else { "Tareas" }
+        save(path, "${content.trim_end()}\n\n## $name\n\n- [ ] $task\n")?
+        return
+    }
+    let end = at + 1
+    while end < lines.len() && !is_title(lines[end]) { end += 1 }
+    while end > at + 1 && lines[end - 1].trim().is_empty() { end -= 1 }
+    let _ = try lines.insert(end, "- [ ] $task")
+    save(path, std.text.join(lines, "\n"))?
+}
+
+/// Lo vivo del documento, con las tareas hechas por su nombre: lo que da `nein_work status`.
+pub fn brief(cwd: str, configured: str) -> str needs { std.sys.Fs } {
+    let path = active(cwd, configured)
+    if path.is_empty() { return "No hay documento de trabajo activo en esta rama." }
+    let content = nein.home.read(path) ?? return "No se pudo leer $path."
+    let done: Map<str, str> = Map.new()
+    for one in tasks(content) { if one.state == .Done { done.insert(one.text.clone(), label(one.text)) } }
+    let out: Vec<str> = []
+    for line in live(content).split("\n") {
+        let short = if nein.re.groups(r"^\s*[-*]\s+\[[xX]\]\s+(.+)$", line) is .Some(g) { done.lookup(g[1]) ?? "" } else { "" }
+        out.push(if short.is_empty() { line.clone() } else { "- [x] $short" })
+    }
+    let hidden = nein.text.less(content.len(), live(content).len())
+    let note = if hidden > 200 { " · registro de ${nein.text.most(1, hidden / 1024)} KB fuera: léelo solo si lo necesitas" } else { "" }
+    "// 004 ENCARGO · ${nein.home.short(path, cwd, "")} · ${nein.text.most(1, content.len() / 1024)} KB$note\n\n${std.text.join(out, "\n")}"
+}
+
+const SAMPLE: str = "# Un encargo
+
+Estado: activo · Rama: `feat/x` · Tests: `bun test`
+Objetivo: hacer · algo
+Siguiente: T3
+
+## Pedidos
+
+- P1
+
+## Tareas
+
+- [x] T1 · Base — hecha con cuidado
+- [ ] T2 · Revisar — algo. — espera: Samu
+- [ ] T3 · Seguir — detalle. Blocked by: T1.
+- [ ] T4 · Fuera — descartada: no hace falta
+
+## Registro
+
+- largo
+"
+
+test "se lee la cabecera, las tareas y por dónde va" {
+    let h = header(SAMPLE)
+    assert h.status == .Active && h.branch == "feat/x" && h.objective == "hacer · algo" && h.tests == "`bun test`"
+    let all = tasks(SAMPLE)
+    assert all.len() == 4 && all[1].state == .Waiting && all[3].state == .Dropped && waiting_for(all[1].text) == "Samu"
+    let f = focus(all)
+    assert f.done == 1 && f.total == 3 && (f.current ?? all[0].clone()).index == 3 && label(all[2].text) == "T3 · Seguir" && parts(all[1].text).1 == "Revisar"
+    assert title(SAMPLE) == "Un encargo" && !live(SAMPLE).contains("largo") && section(SAMPLE, ["Asks", "Pedidos"]) == "- P1"
+}
+
+test "el documento es el de la rama y sus casillas se marcan" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = nein.home.real(t.path())
+        let _ = nein.home.git(root, ["init", "-q", "-b", "feat/x"])
+        std.sys.Fs.make_dir_all(std.path.join(root, CLOSED))?
+        let path = std.path.join(root, "docs/work/a.md")
+        std.sys.write_text(path, SAMPLE)?
+        std.sys.write_text(std.path.join(root, "docs/work/b.md"), SAMPLE.replace("feat/x", "otra"))?
+        assert active(root, "") == path && shown(root, "", "") == path
+        mark(path, 3)?
+        add(path, "Nueva\ncosa")?
+        let all = tasks(nein.home.read(path) ?? "")
+        assert all[2].state == .Done && all[4].text == "Nueva cosa" && brief(root, "").contains("- [x] T1 · Base\n")
+        std.sys.Fs.rename(path, std.path.join(root, "docs/work/closed/a.md"))?
+        assert shown(root, path, "").ends_with("closed/a.md") && active(root, "").ends_with("b.md")
+    }
+}
