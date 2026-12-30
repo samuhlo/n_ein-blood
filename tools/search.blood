@@ -1,0 +1,138 @@
+// =============================================================================
+// [CORE] BUSCAR EN EL PROYECTO
+// Sin rg ni fd: el recorrido respeta .gitignore y las expresiones regulares son
+// las del paquete de Blood.
+// =============================================================================
+namespace nein.tools
+
+const GREP_LIMIT: u64 = 100
+const FIND_LIMIT: u64 = 1000
+// Un binario o un volcado enorme no es código que se busque.
+const SEARCHED_BYTES: u64 = 20_000_000
+
+pub struct Query { pub pattern: str, pub path: str = "", pub glob: str = "", pub ignore_case: bool = false, pub literal: bool = false, pub context: u64 = 0, pub limit: Option<i64> = .None }
+
+fn glob_hits(pattern: str, rel: str) -> bool {
+    let shape = nein.text.after(pattern, "./")
+    let whole = if shape.contains("/") { nein.text.after(shape, "/") } else { "**/$shape" }
+    walk.Glob.parse("/$whole").matches(rel, .File)
+}
+
+fn quoted_pattern(s: str) -> str {
+    let out = ""
+    for ch in s.chars() {
+        let c: u32 = ch
+        if c < 0x80 && !std.text.is_ascii_alnum(c.to_u8()) && c > 32 { out.push("\\") }
+        out.push_char(ch)
+    }
+    out
+}
+
+fn is_binary(b: [u8]) -> bool {
+    let n = nein.text.least(b.len(), 8000)
+    std.bytes.find_byte(b, 0, n, 0) < n
+}
+
+priv struct Found { lines: Vec<str> = [], hits: u64 = 0, more: bool = false, cut: bool = false, bytes: u64 = 0 }
+
+fn scan(m: regex.Matcher, text: str, shown: str, context: u64, most: u64, mut out: Found) {
+    let lines = text.lines_views()
+    let last: u64 = 0
+    for i in 0..lines.len() {
+        if !regex.is_match(m, lines[i]) { continue }
+        if out.hits >= most { out.more = true; return }
+        out.hits += 1
+        let from = nein.text.most(last, nein.text.less(i, context))
+        let to = nein.text.least(lines.len(), i + context + 1)
+        for k in from..to {
+            let (line, cut) = short_line(lines[k].to_owned())
+            if cut { out.cut = true }
+            let row = if k == i || regex.is_match(m, lines[k]) { "$shown:${k + 1}: $line" } else { "$shown-${k + 1}- $line" }
+            out.bytes += row.len() + 1
+            if out.bytes <= MAX_BYTES + 4096 { out.lines.push(row) }
+        }
+        last = to
+    }
+}
+
+pub fn grep(p: Place, q: Query) -> Outcome needs { std.sys.Fs, std.tasks.Tasks } {
+    if q.pattern.is_empty() { return failed("pattern is required") }
+    let root = p.full(if q.path.is_empty() { "." } else { q.path })
+    if !nein.home.exists(root) { return failed("Path not found: $root") }
+    let source = if q.literal { quoted_pattern(q.pattern) } else { q.pattern.clone() }
+    let flags = if q.ignore_case { "(?i)" } else { "" }
+    let m = regex.Matcher.compile("$flags$source", regex.CompileOptions { budget: .Runtime }) catch { regex.Refused { why, .. } => return failed("Invalid pattern: $why") }
+    let most = at_least_one(q.limit, GREP_LIMIT)
+    let out = Found {}
+    if !nein.home.is_dir(root) {
+        if (try std.sys.Fs.read(root)) is .Ok(bytes) { scan(m, std.text.from_utf8_lossy(bytes), nein.home.base(root), q.context, most, mut out) }
+    } else {
+        let w = walk.Walk.new(walk.Options { hidden: true, ..walk.Options.from_strs([root.clone()]) })
+        while w.next() is .Some(e) {
+            if out.more || std.tasks.scope_cancelled() { break }
+            if !(e.kind is .File) { continue }
+            let rel = e.rel.to_str_lossy()
+            if !q.glob.is_empty() {
+                let not = q.glob.starts_with("!")
+                let shape = if not { q.glob[1..].clone() } else { q.glob.clone() }
+                if glob_hits(shape, rel) == not { continue }
+            }
+            let bytes = std.sys.Fs.read_os(e.path) ?? continue
+            if bytes.len() > SEARCHED_BYTES || is_binary(bytes) || !regex.is_match_bytes(m, bytes) { continue }
+            scan(m, std.text.from_utf8_lossy(bytes), rel, q.context, most, mut out)
+        }
+    }
+    if std.tasks.scope_cancelled() { return failed("Operation aborted") }
+    if out.hits == 0 { return said("No matches found") }
+    let c = head(std.text.join(out.lines, "\n"), std.u64.MAX)
+    let notices: Vec<str> = []
+    if out.more { notices.push("$most matches limit reached. Use limit=${most * 2} for more, or refine pattern") }
+    if c.truncated { notices.push("${size(MAX_BYTES)} limit reached") }
+    if out.cut { notices.push("Some lines truncated to $LINE_CHARS chars. Use read tool to see full lines") }
+    said(with_notices(c.text, notices))
+}
+
+pub fn find(p: Place, pattern: str, path: str, limit: Option<i64>) -> Outcome needs { std.sys.Fs, std.tasks.Tasks } {
+    if pattern.is_empty() { return failed("pattern is required") }
+    let root = p.full(if path.is_empty() { "." } else { path })
+    if !nein.home.is_dir(root) { return failed("Path not found: $root") }
+    let most = at_least_one(limit, FIND_LIMIT)
+    let found: Vec<str> = []
+    let more = false
+    let w = walk.Walk.new(walk.Options { hidden: true, ..walk.Options.from_strs([root.clone()]) })
+    while w.next() is .Some(e) {
+        if std.tasks.scope_cancelled() { return failed("Operation aborted") }
+        if e.depth == 0 { continue }
+        let rel = e.rel.to_str_lossy()
+        if !glob_hits(pattern, rel) { continue }
+        if found.len() == most { more = true; break }
+        found.push(if e.kind is .Dir { "$rel/" } else { rel })
+    }
+    if found.is_empty() { return said("No files found matching pattern") }
+    let c = head(std.text.join(found, "\n"), std.u64.MAX)
+    let notices: Vec<str> = []
+    if more { notices.push("$most results limit reached. Use limit=${most * 2} for more, or refine pattern") }
+    if c.truncated { notices.push("${size(MAX_BYTES)} limit reached") }
+    said(with_notices(c.text, notices))
+}
+
+test "se busca respetando .gitignore" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = Place { cwd: t.path().clone(), user: "/u", tmp: "/tmp" }
+        let _ = nein.home.git(p.cwd, ["init", "-q"])
+        let _ = write(p, ".gitignore", "fuera/\n")
+        let _ = write(p, "src/a.ts", "uno\nconst hola = 1\ntres\n")
+        let _ = write(p, "src/b.md", "hola (mundo)\n")
+        let _ = write(p, "fuera/c.ts", "hola\n")
+        assert grep(p, Query { pattern: "hol[ao]" }).output == "src/a.ts:2: const hola = 1\nsrc/b.md:1: hola (mundo)"
+        assert grep(p, Query { pattern: "HOLA", ignore_case: true, glob: "*.ts" }).output == "src/a.ts:2: const hola = 1"
+        assert grep(p, Query { pattern: "(mundo)", literal: true, path: "src/b.md" }).output == "b.md:1: hola (mundo)"
+        assert grep(p, Query { pattern: "hola", context: 1, glob: "src/*.ts" }).output == "src/a.ts-1- uno\nsrc/a.ts:2: const hola = 1\nsrc/a.ts-3- tres"
+        assert grep(p, Query { pattern: "hola", limit: .Some(1) }).output.ends_with("[1 matches limit reached. Use limit=2 for more, or refine pattern]")
+        assert grep(p, Query { pattern: "nada" }).output == "No matches found" && grep(p, Query { pattern: "(" }).failed
+        assert find(p, "*.ts", "", .None).output == "src/a.ts" && find(p, "src/**", "", .None).output.contains("src/b.md")
+        assert find(p, "*.zzz", "", .None).output == "No files found matching pattern"
+    }
+}

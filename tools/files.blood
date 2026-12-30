@@ -1,0 +1,149 @@
+// =============================================================================
+// [CORE] LEER, ESCRIBIR, EDITAR Y LISTAR
+// =============================================================================
+namespace nein.tools
+
+/// Dónde se trabaja y con qué entorno.
+pub struct Place { pub cwd: str, pub user: str, pub tmp: str, pub env: Vec<str> = [] }
+
+pub fn Place.full(p: Place, path: str) -> str {
+    // El modelo a veces repite la `@` con la que la persona nombró el fichero.
+    let named = if path.starts_with("@") { path[1..].clone() } else { path.clone() }
+    nein.home.absolute(named, p.cwd, p.user)
+}
+
+fn why(e: std.sys.IoError) -> str { e.kind.message() }
+
+const IMAGE_BYTES: u64 = 4_718_592
+
+fn image_kind(b: [u8]) -> str {
+    if b.len() < 12 { return "" }
+    if b[0] == 0x89 && b[1] == 'P' && b[2] == 'N' && b[3] == 'G' { return "image/png" }
+    if b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff { return "image/jpeg" }
+    if b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8' { return "image/gif" }
+    if b[0] == 'R' && b[1] == 'I' && b[2] == 'F' && b[3] == 'F' && b[8] == 'W' && b[9] == 'E' && b[10] == 'B' && b[11] == 'P' { return "image/webp" }
+    if b[0] == 'B' && b[1] == 'M' && b[6] == 0 && b[7] == 0 { return "image/bmp" }
+    ""
+}
+
+/// Las líneas de `from` (desde 0) que caben, contando las del fichero entero sin partirlo todo.
+fn window(s: str, from: u64, limit: Option<u64>) -> (str, u64) {
+    let b: [u8] = s
+    let total: u64 = 1
+    let start: Option<u64> = if from == 0 { .Some(0) } else { .None }
+    let end: Option<u64> = .None
+    let at: u64 = 0
+    while at < b.len() {
+        let nl = std.bytes.find_byte(b, at, b.len(), '\n')
+        if nl == b.len() { break }
+        if limit is .Some(n) { if total == from + n && end.is_none() { end = .Some(nl) } }
+        if total == from { start = .Some(nl + 1) }
+        total += 1
+        at = nl + 1
+    }
+    if start is .Some(lo) { (s[lo..(end ?? b.len())].clone(), total) } else { ("", total) }
+}
+
+pub fn read(p: Place, path: str, offset: Option<i64>, limit: Option<i64>) -> Outcome needs { std.sys.Fs } {
+    if path.is_empty() { return failed("path is required") }
+    let full = p.full(path)
+    if nein.home.is_dir(full) { return failed("$full is a directory. Use ls to list it.") }
+    let bytes = std.sys.Fs.read(full) catch { e => return failed("Could not read $path: ${why(e)}.") }
+    let mime = image_kind(bytes)
+    if !mime.is_empty() {
+        let note = "Read image file $path [$mime]"
+        if bytes.len() > IMAGE_BYTES { return failed("$note\nThe image is ${size(bytes.len())}; the limit is ${size(IMAGE_BYTES)}. Make a smaller copy first (for example: sips -Z 1600 input --out copy).") }
+        return Outcome { output: note, image: .Some((mime, std.enc.base64_str(bytes, .Standard))) }
+    }
+    let s = std.text.from_utf8_lossy(bytes)
+    let first: u64 = if (offset ?? 1) > 1 { (offset ?? 1).to_u64() - 1 } else { 0 }
+    let most: Option<u64> = if limit is .Some(n) { .Some(if n > 0 { n.to_u64() } else { 0 }) } else { .None }
+    let (chosen, total) = window(s, first, most)
+    if first >= total { return failed("Offset ${first + 1} is beyond end of file ($total lines total)") }
+    let c = head(chosen, MAX_LINES)
+    if c.first_too_long {
+        return said("[Line ${first + 1} exceeds ${size(MAX_BYTES)} limit. Use bash: sed -n '${first + 1}p' $path | head -c $MAX_BYTES]")
+    }
+    let last = first + c.shown
+    if c.truncated {
+        let size_note = if c.by_lines { "" } else { " (${size(MAX_BYTES)} limit)" }
+        return said("${c.text}\n\n[Showing lines ${first + 1}-$last of $total$size_note. Use offset=${last + 1} to continue.]")
+    }
+    if most is .Some(n) {
+        if first + n < total { return said("${c.text}\n\n[${total - first - n} more lines in file. Use offset=${first + n + 1} to continue.]") }
+    }
+    said(c.text)
+}
+
+pub fn write(p: Place, path: str, content: str) -> Outcome needs { std.sys.Fs } {
+    if path.is_empty() { return failed("path is required") }
+    let full = p.full(path)
+    try {
+        std.sys.Fs.make_dir_all(nein.home.parent(full))?
+        std.sys.write_text(full, content)?
+        said("Successfully wrote to $path")
+    } catch { e => failed("Could not write $path: ${why(e)}.") }
+}
+
+pub fn edit(p: Place, path: str, edits: Vec<nein.edits.Edit>) -> Outcome needs { std.sys.Fs } {
+    if path.is_empty() { return failed("path is required") }
+    let full = p.full(path)
+    let raw = std.sys.Fs.read_text(full) catch {
+        std.sys.IoError { kind, .. } => return failed("Could not edit file: $path. ${kind.message()}.")
+        std.Malformed { .. } => return failed("Could not edit file: $path. It is not UTF-8 text.")
+    }
+    let done = nein.edits.apply(raw, edits, path) catch { nein.edits.Refusal { why } => return failed(why) }
+    // Se escribe sobre el mismo fichero: conserva sus permisos y, si es un enlace, el enlace.
+    std.sys.write_text(full, done.content) catch { e => return failed("Could not write $path: ${why(e)}.") }
+    let o = nein.js.obj()
+    o.str("diff", done.diff)
+    o.str("patch", done.patch)
+    o.num("firstChangedLine", done.first.to_i64())
+    Outcome { output: "Successfully replaced ${edits.len()} block(s) in $path.", details: o.end() }
+}
+
+const LS_LIMIT: u64 = 500
+
+pub fn ls(p: Place, path: str, limit: Option<i64>) -> Outcome needs { std.sys.Fs } {
+    let full = p.full(if path.is_empty() { "." } else { path })
+    if !nein.home.exists(full) { return failed("Path not found: $full") }
+    if !nein.home.is_dir(full) { return failed("Not a directory: $full") }
+    let most = at_least_one(limit, LS_LIMIT)
+    let entries = std.sys.Fs.list(full) catch { e => return failed("Cannot read directory: ${why(e)}") }
+    let names: Vec<(str, str)> = [(std.text.lower(e.name), if e.kind is .Dir || (e.kind is .Symlink && nein.home.is_dir(std.path.join(full, e.name))) { "${e.name}/" } else { e.name.clone() }) for e in entries]
+    names.sort_by { a, b => a.0.cmp(b.0) }
+    if names.is_empty() { return said("(empty directory)") }
+    let shown: Vec<str> = []
+    for i in 0..nein.text.least(most, names.len()) { shown.push(names[i].1.clone()) }
+    let c = head(std.text.join(shown, "\n"), std.u64.MAX)
+    let notices: Vec<str> = []
+    if names.len() > most { notices.push("$most entries limit reached. Use limit=${most * 2} for more") }
+    if c.truncated { notices.push("${size(MAX_BYTES)} limit reached") }
+    said(with_notices(c.text, notices))
+}
+
+fn at_least_one(n: Option<i64>, fallback: u64) -> u64 {
+    if n is .Some(v) { if v < 1 { 1 } else { v.to_u64() } } else { fallback }
+}
+
+test "leer por tramos dice cómo seguir" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = Place { cwd: t.path().clone(), user: "/u", tmp: "/tmp" }
+        assert write(p, "sub/a.txt", "uno\ndos\ntres\ncuatro").output == "Successfully wrote to sub/a.txt"
+        assert read(p, "sub/a.txt", .None, .None).output == "uno\ndos\ntres\ncuatro"
+        assert read(p, "sub/a.txt", .Some(2), .Some(2)).output == "dos\ntres\n\n[1 more lines in file. Use offset=4 to continue.]"
+        assert read(p, "sub/a.txt", .Some(9), .None).output == "Offset 9 is beyond end of file (4 lines total)"
+        assert read(p, "nada", .None, .None).failed && read(p, "sub", .None, .None).failed
+        let big = std.text.repeat("x\n", 2100)
+        let _ = write(p, "big", big)
+        assert read(p, "big", .None, .None).output.ends_with("[Showing lines 1-2000 of 2101. Use offset=2001 to continue.]")
+        assert ls(p, "", .None).output == "big\nsub/"
+        assert ls(p, "", .Some(1)).output == "big\n\n[1 entries limit reached. Use limit=2 for more]"
+        let e = edit(p, "sub/a.txt", [nein.edits.Edit { old: "dos", new: "2" }])
+        assert !e.failed && nein.js.text(nein.js.parse(e.details), "diff").contains("+2 2")
+        assert edit(p, "sub/a.txt", [nein.edits.Edit { old: "dos", new: "2" }]).failed
+        assert read(p, "sub/a.txt", .None, .None).output == "uno\n2\ntres\ncuatro"
+    }
+}

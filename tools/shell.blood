@@ -1,0 +1,130 @@
+// =============================================================================
+// [CORE] EJECUTAR ÓRDENES
+// Cada orden va en su propio grupo de procesos: cancelar o agotar el plazo se
+// lleva también a los que dejó en segundo plano. Al modelo le llega el final de
+// la salida; entera queda en un fichero temporal.
+// =============================================================================
+namespace nein.tools
+
+const SLICE_NS: u64 = 100_000_000
+// Lo que se guarda en memoria de una salida que no para.
+const KEPT: u64 = 1_000_000
+
+fn status_code(e: std.sys.Exit) -> i64 {
+    match e {
+        .Code(c) => c.to_i64()
+        .Signal(n) => 128 + n.to_i64()
+        .Unknown => 1
+    }
+}
+
+enum Ended { Exit(i64), Aborted, Late, Lost(str) }
+
+fn pump(mut child: std.sys.IoChild, deadline: Option<u64>, mut all: std.bytes.Bytes, mut spill: str, tmp: str) -> Ended needs { nein.home.World, std.tasks.Tasks } {
+    let left: Option<std.sys.Exit> = .None
+    loop {
+        if std.tasks.scope_cancelled() { return .Aborted }
+        if deadline is .Some(at) { if std.sys.Clock.now() >= at { return .Late } }
+        let before = all.len()
+        let got = child.read_stdout_within(mut all, SLICE_NS) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => {
+                // La orden acabó pero algo suyo sigue con la salida abierta: no se le espera.
+                if left is .Some(e) { return .Exit(status_code(e)) }
+                left = child.try_wait() ?? .None
+                continue
+            }
+            e => {
+                if std.tasks.scope_cancelled() { return .Aborted }
+                return .Lost(e.kind.message())
+            }
+        }
+        if got == 0 {
+            loop {
+                if std.tasks.scope_cancelled() { return .Aborted }
+                if (child.wait_within(SLICE_NS) ?? .None) is .Some(e) { return .Exit(status_code(e)) }
+                if deadline is .Some(at) { if std.sys.Clock.now() >= at { return .Late } }
+            }
+        }
+        if !spill.is_empty() { let _ = try nein.home.append(spill, all.view_range(before, all.len())) }
+        if all.len() > KEPT * 2 {
+            if spill.is_empty() {
+                spill = std.path.join(tmp, "nein-bash-${nein.home.uuid()[0..8]}.log")
+                let _ = try nein.home.append(spill, all)
+            }
+            all.consume(all.len() - KEPT)
+        }
+    }
+}
+
+pub fn bash(p: Place, command: str, timeout_s: Option<f64>) -> Outcome needs { nein.home.World, std.tasks.Tasks } {
+    if command.trim().is_empty() { return failed("command is required") }
+    if timeout_s is .Some(s) { if s <= 0.0 || s > 2_147_483.0 { return failed("Invalid timeout: must be a positive number of seconds") } }
+    if !nein.home.is_dir(p.cwd) { return failed("Working directory does not exist: ${p.cwd}\nCannot execute bash commands.") }
+    let cmd = std.sys.command("bash")
+    std.sys.arg(mut cmd, "-c")
+    std.sys.arg(mut cmd, command)
+    std.sys.in_dir(mut cmd, p.cwd)
+    if !p.env.is_empty() { cmd.env = .Some(p.env.clone()) }
+    let started = std.sys.Clock.now()
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }) catch { e => return failed("Could not start bash: ${why(e)}") }
+    let deadline: Option<u64> = if timeout_s is .Some(s) { .Some(started + (s * 1_000_000_000.0).to_u64()) } else { .None }
+    let all = std.bytes.Bytes.new()
+    let spill = ""
+    let ended = pump(mut child, deadline, mut all, mut spill, p.tmp)
+    match ended {
+        .Exit(_) => if move child.detach() is .Err(e) { let std.sys.IoDetachError { child: stuck, .. } = move e; stuck.abort() }
+        _ => child.abort()
+    }
+    let c = tail(std.text.from_utf8_lossy(all))
+    let text = c.text
+    if c.truncated || !spill.is_empty() {
+        if spill.is_empty() {
+            spill = std.path.join(p.tmp, "nein-bash-${nein.home.uuid()[0..8]}.log")
+            let _ = try nein.home.append(spill, all)
+        }
+        let from = c.total - c.shown + 1
+        text = if c.partial { "$text\n\n[Showing last ${size(text.len())} of line $from (line is ${size(c.last_bytes)}). Full output: $spill]" }
+            else { "$text\n\n[Showing lines $from-${c.total} of ${c.total}${if c.by_lines { "" } else { " (${size(MAX_BYTES)} limit)" }}. Full output: $spill]" }
+    }
+    let end = if text.is_empty() { "" } else { "$text\n\n" }
+    match ended {
+        .Exit(0) => Outcome { output: if text.is_empty() { "(no output)" } else { text }, details: "{\"exitCode\":0}" }
+        .Exit(code) => Outcome { output: "${if text.is_empty() { "(no output)\n\n" } else { end }}Command exited with code $code", failed: true, details: "{\"exitCode\":$code}" }
+        .Aborted => failed("${end}Command aborted")
+        .Late => failed("${end}Command timed out after ${std.text.show(timeout_s ?? 0.0)} seconds")
+        .Lost(reason) => failed("${end}Command output lost: $reason")
+    }
+}
+
+test "una orden dice su salida, su código y su plazo, y no deja procesos" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = Place { cwd: t.path().clone(), user: "/u", tmp: t.path().clone() }
+        assert bash(p, "echo uno; echo dos >&2", .None).output == "uno\ndos\n"
+        assert bash(p, "true", .None).output == "(no output)"
+        let bad = bash(p, "echo x; exit 3", .None)
+        assert bad.failed && bad.output == "x\n\n\nCommand exited with code 3"
+        let late = bash(p, "echo ya; sleep 30 & sleep 30", .Some(0.3))
+        assert late.failed && late.output.contains("Command timed out after 0.3")
+        // Lo que se deja en segundo plano no retiene la orden.
+        let start = std.sys.Clock.now()
+        assert bash(p, "sleep 5 & echo listo", .None).output == "listo\n"
+        assert std.sys.Clock.now() - start < 3_000_000_000
+        let long = bash(p, "seq 1 3000", .None)
+        assert long.output.contains("[Showing lines 1001-3000 of 3000. Full output: ") && long.output.starts_with("1001\n")
+    }
+}
+
+test "cancelar mata el grupo entero" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let p = Place { cwd: t.path().clone(), user: "/u", tmp: t.path().clone() }
+        let late = try { with_timeout(std.time.millis(400)) { let _ = bash(p, "sleep 47.31 & echo $$! > pid; wait", .None) }; false } catch { std.tasks.Timeout { .. } => true }
+        assert late
+        let pid = std.text.parse_u64((nein.home.read(t.join("pid")?) ?? "").trim())?
+        std.sys.Clock.sleep(std.time.millis(100))
+        assert (try std.sys.Process.kill(pid, 0)).is_err()
+    }
+}

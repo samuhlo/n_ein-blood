@@ -1,0 +1,100 @@
+// =============================================================================
+// [DATA] LO QUE UNA HERRAMIENTA DEVUELVE
+// El modelo recibe 2.000 líneas o 50 KB como mucho: el principio en un fichero,
+// el final en una orden. Lo que falta se dice, con cómo pedirlo.
+// =============================================================================
+namespace nein.tools
+
+pub const MAX_LINES: u64 = 2000
+pub const MAX_BYTES: u64 = 51_200
+const LINE_CHARS: u64 = 500
+
+pub struct Outcome {
+    pub output: str
+    pub failed: bool = false
+    /// Objeto JSON para la interfaz: el diff de una edición, el código de salida…
+    pub details: str = ""
+    /// Tipo y contenido en base64, si lo leído es una imagen.
+    pub image: Option<(str, str)> = .None
+}
+
+pub fn said(output: str) -> Outcome { Outcome { output: output.clone() } }
+
+pub fn failed(output: str) -> Outcome { Outcome { output: output.clone(), failed: true } }
+
+pub fn size(bytes: u64) -> str {
+    if bytes < 1024 { return "${bytes}B" }
+    if bytes < 1_048_576 { return "${std.text.fmt_f64_fixed(bytes.to_f64() / 1024.0, 1)}KB" }
+    "${std.text.fmt_f64_fixed(bytes.to_f64() / 1048576.0, 1)}MB"
+}
+
+pub struct Cut { pub text: str, pub truncated: bool = false, pub by_lines: bool = false, pub total: u64, pub shown: u64, pub first_too_long: bool = false, pub partial: bool = false, pub last_bytes: u64 = 0 }
+
+fn lines_of(s: str) -> Vec<str> {
+    if s.is_empty() { return [] }
+    let all = s.split("\n")
+    if s.ends_with("\n") { let _ = all.try_pop() }
+    all
+}
+
+/// Las primeras líneas enteras que caben.
+pub fn head(s: str, max_lines: u64) -> Cut {
+    let lines = lines_of(s)
+    let total = lines.len()
+    if total <= max_lines && s.len() <= MAX_BYTES { return Cut { text: s.clone(), total, shown: total } }
+    if lines[0].len() > MAX_BYTES { return Cut { text: "", truncated: true, total, shown: 0, first_too_long: true } }
+    let out = ""
+    let shown: u64 = 0
+    let by_lines = true
+    for line in lines {
+        if shown == max_lines { break }
+        if out.len() + line.len() + 1 > MAX_BYTES { by_lines = false; break }
+        if shown > 0 { out.push("\n") }
+        out.push(line)
+        shown += 1
+    }
+    Cut { text: out, truncated: true, by_lines, total, shown }
+}
+
+/// Las últimas líneas que caben; de una sola línea enorme, su final.
+pub fn tail(s: str) -> Cut {
+    let lines = lines_of(s)
+    let total = lines.len()
+    if total <= MAX_LINES && s.len() <= MAX_BYTES { return Cut { text: s.clone(), total, shown: total } }
+    let from = total
+    let bytes: u64 = 0
+    while from > 0 && total - from < MAX_LINES && bytes + lines[from - 1].len() + 1 <= MAX_BYTES {
+        from -= 1
+        bytes += lines[from].len() + 1
+    }
+    if from == total {
+        let last = lines[total - 1]
+        let at = last.len() - MAX_BYTES
+        while !last.is_char_boundary(at) { at += 1 }
+        return Cut { text: last[at..].clone(), truncated: true, total, shown: 1, partial: true, last_bytes: last.len() }
+    }
+    let kept: Vec<str> = []
+    for i in from..total { kept.push(lines[i].clone()) }
+    Cut { text: std.text.join(kept, "\n"), truncated: true, by_lines: total - from >= MAX_LINES, total, shown: total - from }
+}
+
+/// Una línea de resultado de búsqueda, acotada.
+pub fn short_line(line: str) -> (str, bool) {
+    if nein.text.runes(line) <= LINE_CHARS { (line.clone(), false) } else { ("${nein.text.limit_runes(line, LINE_CHARS)}... [truncated]", true) }
+}
+
+pub fn with_notices(output: str, notices: Vec<str>) -> str {
+    if notices.is_empty() { output.clone() } else { "$output\n\n[${std.text.join(notices, ". ")}]" }
+}
+
+test "cabeza y cola" {
+    let many = std.text.repeat("x\n", 2500)
+    let h = head(many, MAX_LINES)
+    assert h.truncated && h.by_lines && h.shown == 2000 && h.total == 2500
+    let t = tail("${many}fin")
+    assert t.truncated && t.text.ends_with("\nfin") && t.total == 2501
+    let huge = tail(std.text.repeat("ñ", 40_000))
+    assert huge.partial && huge.text.len() <= MAX_BYTES && huge.last_bytes == 80_000
+    assert head(std.text.repeat("a", 60_000), MAX_LINES).first_too_long
+    assert size(2048) == "2.0KB" && head("a\nb\n", 10).total == 2
+}
