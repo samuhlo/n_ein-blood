@@ -1,0 +1,103 @@
+// =============================================================================
+// [AUTH] COMANDOS QUE SOLO LEEN
+// Lo que se puede leer de principio a fin y no escribe ni ejecuta nada. Ante
+// la duda, no solo lee.
+// =============================================================================
+namespace nein.guard
+
+const READERS: [str; 45] = [
+    "ls", "cat", "echo", "printf", "pwd", "head", "tail", "grep", "egrep", "fgrep", "rg", "find", "wc", "which", "diff", "cmp", "stat", "du", "df", "cd",
+    "file", "sort", "uniq", "cut", "tr", "nl", "basename", "dirname", "realpath", "readlink", "date", "true", "false", "test", "[", "jq", "column",
+    "comm", "tree", "uname", "whoami", "id", "ps", "type", "sleep",
+]
+const SUMS: [str; 3] = ["shasum", "sha256sum", "md5"]
+
+/// Opciones con las que un lector escribe o ejecuta; vacío si no tiene.
+fn writes(name: str) -> str {
+    match name {
+        "find" => r"^-(delete|exec|execdir|ok|okdir|fprint|fprintf|fprint0|fls)$"
+        "sort" => r"^(-[a-zA-Z]*o|--output|--compress-program|-T|--temporary-directory)"
+        "rg" => r"^--(pre|hostname-bin)\b"
+        "tree" => r"^-[a-zA-Z]*o"
+        "date" => r"^(-[a-zA-Z]*s|--set)"
+        "file" => r"^(-C|--compile)"
+        _ => ""
+    }
+}
+
+const GIT_READS: [str; 21] = ["status", "log", "diff", "show", "rev-parse", "rev-list", "ls-files", "ls-tree", "blame", "describe", "merge-base", "shortlog", "cat-file", "grep", "for-each-ref", "name-rev", "cherry", "check-ignore", "diff-tree", "version", "check-attr"]
+
+fn git_lists(name: str) -> str {
+    match name {
+        "branch" => r"^(-a|-r|-v|-vv|--all|--remotes|--list|--show-current|--(no-)?(merged|contains)(=.*)?|--format=.*|--sort=.*|--verbose)$"
+        "tag" => r"^(-l|--list|-n\d*|--(no-)?(merged|contains)(=.*)?|--format=.*|--sort=.*|--points-at(=.*)?)$"
+        "remote" => r"^(-v|--verbose|show|get-url)$"
+        "stash" => r"^(list|show)$"
+        "worktree" => r"^list$"
+        "config" => r"^(--get|--get-all|--get-regexp|--list|-l)$"
+        "reflog" => r"^(show)$"
+        _ => ""
+    }
+}
+
+fn git_reads(args: Vec<str>) -> bool {
+    let at: u64 = 0
+    // `-c` puede fijar un programa que Git ejecute; solo se admite cambiar de carpeta y quitar el paginador.
+    while at < args.len() && args[at].starts_with("-") {
+        if args[at] == "-C" { at += 2 }
+        else if args[at] == "--no-pager" || args[at] == "--no-optional-locks" { at += 1 }
+        else { return false }
+    }
+    if at >= args.len() { return false }
+    let name = args[at].clone()
+    let rest = args.slice(at + 1, args.len())
+    if rest.any({ arg => nein.re.hits(r"^(--output|--ext-diff|--textconv|-O|--open-files-in-pager|--upload-pack|--exec)", arg) }) { return false }
+    if one_of(GIT_READS, name) { return true }
+    let lists = git_lists(name)
+    if lists.is_empty() { return false }
+    if rest.is_empty() { return name != "config" && name != "stash" && name != "worktree" }
+    if !nein.re.hits(lists, rest[0]) { return false }
+    if name != "branch" && name != "tag" { return true }
+    // `git branch nueva` crea, también con `-v`: un nombre suelto solo vale como filtro de una lista.
+    let filter = rest.any { arg => nein.re.hits(r"^(-l|--list|-n\d*|--(no-)?(merged|contains)|--points-at)$", arg) }
+    rest.all { arg => if arg.starts_with("-") { nein.re.hits(lists, arg) } else { filter } }
+}
+
+/// Las partes del comando, si se pueden leer de principio a fin sin ejecutar nada.
+pub fn plain(command: str) -> Option<Vec<Vec<str>>> {
+    // Fuera de comillas simples, una sustitución ejecuta otro comando.
+    let bare = nein.re.replace(r"'[^']*'", command) { _ => "''" }
+    if nein.re.hits(r"`|\$\(|[<>]\(|<<|\$\{[^}]*@", bare) { return .None }
+    // Redirecciones que no escriben ningún fichero: descartar la salida o juntar las dos.
+    let quiet = nein.re.replace(r"(\d?>&\d|&>\s*/dev/null|\d?>>?\s*/dev/null)([\s;|&)]|$)", command) { g => " ${g[2]}" }
+    let unquoted = nein.re.replace(r#"'[^']*'|"(?:[^"\\]|\\.)*""#, quiet) { _ => "''" }
+    if unquoted.contains(">") { return .None }
+    .Some([one.words.clone() for one in segments(quiet)])
+}
+
+pub fn reads(words: Vec<str>) -> bool {
+    // Una variable del entorno puede cambiar qué programa se ejecuta (`GIT_PAGER=…`, `PATH=…`).
+    if words.is_empty() { return false }
+    let name = words[0].clone()
+    let args = words.slice(1, words.len())
+    if name == "git" { return git_reads(args) }
+    if !one_of(READERS, name) && !one_of(SUMS, name) { return false }
+    if name == "uniq" { return args.count({ arg => !arg.starts_with("-") }) < 2 }
+    if name == "date" && args.any({ arg => !arg.starts_with("-") && !arg.starts_with("+") }) { return false }
+    // Una variable puede traer la opción que escribe.
+    let bad = writes(name)
+    bad.is_empty() || !args.any({ arg => arg.contains("$") || nein.re.hits(bad, arg) })
+}
+
+pub fn read_only(command: str) -> bool {
+    let parts = plain(command) ?? return false
+    // Y un comodín suelto puede abrirse en un fichero que se llame como ella.
+    let unquoted = nein.re.replace(r#"'[^']*'|"(?:[^"\\]|\\.)*""#, command) { _ => "''" }
+    if nein.re.hits(r"(^|\s)[*?\[]", unquoted) && parts.any({ words => !writes(words[0]).is_empty() }) { return false }
+    !parts.is_empty() && parts.all({ words => reads(words) })
+}
+
+test "lo que solo lee" {
+    for one in ["ls -la", "git status --short", "rg foo | head -3", "git log 2>/dev/null", "git branch -a", "git -C x diff", "cat a 2>&1 | wc -l", "git tag -l 'v*'", "sort a | uniq -c"] { assert read_only(one) }
+    for one in ["rm x", "ls > a", "git branch nueva", "find . -delete", "echo $$(rm x)", "sort -o a b", "git -c core.pager=x log", "PATH=. ls", "uniq a b", "date 0101", "find *", "cat a >> b", "git stash", "bun test"] { assert !read_only(one) }
+}

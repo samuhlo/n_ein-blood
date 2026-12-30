@@ -1,0 +1,157 @@
+// =============================================================================
+// [AUTH] MODOS DE PERMISOS
+// Los de Claude Code: qué se ejecuta sin preguntar en cada uno. Aquí se decide y
+// no se pregunta nada: gate.blood habla con el usuario y con el modelo que revisa.
+// =============================================================================
+namespace nein.guard
+
+@derive(Copy, Eq)
+pub enum Mode { Auto, Manual, Edits, Plan, Bypass, DontAsk }
+
+/// El orden de shift+tab, como en Claude Code. Saltarse los permisos solo entra si la sesión se abrió así.
+pub fn available(bypass: bool) -> Vec<Mode> { if bypass { [.Manual, .Edits, .Plan, .Bypass, .Auto] } else { [.Manual, .Edits, .Plan, .Auto] } }
+
+pub fn next_mode(mode: Mode, bypass: bool) -> Mode {
+    let list = available(bypass)
+    let at = list.find_index({ one => one == mode }) ?? return list[0]
+    list[(at + 1) % list.len()]
+}
+
+/// Los nombres de `--permission-mode` en Claude Code, y los de n_ein.
+pub fn mode_named(name: str) -> Option<Mode> {
+    match nein.text.fold(name) {
+        "auto" | "automatico" => .Some(.Auto)
+        "manual" | "default" => .Some(.Manual)
+        "acceptedits" | "edits" | "ediciones" => .Some(.Edits)
+        "plan" => .Some(.Plan)
+        "bypasspermissions" | "bypass" => .Some(.Bypass)
+        "dontask" => .Some(.DontAsk)
+        _ => .None
+    }
+}
+
+@derive(Copy, Eq)
+pub enum About { Command, Edit, Tool }
+
+pub enum Verdict {
+    Pass
+    /// Decide el usuario.
+    Ask { about: About, danger: Option<Danger> }
+    /// Decide el modelo que revisa.
+    Review { why: str, danger: Option<Danger> }
+    Deny(str)
+}
+
+const PROTECTED_DIRS: [str; 13] = [".git", ".vscode", ".idea", ".husky", ".cargo", ".devcontainer", ".yarn", ".mvn", ".claude", ".pi", ".ssh", ".aws", ".gnupg"]
+const PROTECTED_FILES: [str; 38] = [
+    ".gitconfig", ".gitmodules", ".bashrc", ".bash_profile", ".bash_login", ".bash_aliases", ".bash_logout", ".zshrc", ".zprofile", ".zshenv", ".zlogin", ".zlogout",
+    ".profile", ".envrc", ".npmrc", ".yarnrc", ".yarnrc.yml", ".pnp.cjs", ".pnp.loader.mjs", ".pnpmfile.cjs", "bunfig.toml", ".bunfig.toml", ".bazelrc", ".bazelversion",
+    ".bazeliskrc", ".pre-commit-config.yaml", "lefthook.yml", "lefthook.yaml", ".lefthook.yml", ".lefthook.yaml", "gradle-wrapper.properties",
+    "maven-wrapper.properties", ".devcontainer.json", ".ripgreprc", "pyrightconfig.json", ".mcp.json", ".claude.json", ".n_ein-blood",
+]
+
+/// Donde acaba de verdad una escritura: resuelve los enlaces de la parte que ya existe.
+fn landing(path: str, context: Context) -> str needs { std.sys.Fs } {
+    let full = nein.home.absolute(path, context.cwd, context.home)
+    let known = full.clone()
+    while !nein.home.exists(known) && nein.home.parent(known) != known { known = nein.home.parent(known) }
+    let real = nein.home.real(known)
+    if known == full { return real }
+    let rest = if known == "/" { full[1..].clone() } else { full[known.len() + 1..].clone() }
+    std.path.join(real, rest)
+}
+
+fn holds(root: str, full: str) -> bool needs { std.sys.Fs } { nein.home.inside(full, nein.home.real(root)) }
+
+/// Lo que cambia cómo trabajan Git, la terminal o los agentes: no es un fichero más del proyecto.
+fn is_protected(path: str, context: Context) -> bool needs { std.sys.Fs } {
+    let full = landing(path, context)
+    let rel = full.clone()
+    for root in [context.cwd.clone(), context.home.clone()] {
+        let real = nein.home.real(root)
+        if nein.home.inside(full, real) { rel = full[real.len() + 1..].clone(); break }
+    }
+    // El disco de macOS no distingue mayúsculas: `.ENVRC` es `.envrc`.
+    let parts = std.text.lower(rel).split("/")
+    if one_of(PROTECTED_FILES, parts[parts.len() - 1]) { return true }
+    for i in 0..parts.len() {
+        if one_of(PROTECTED_DIRS, parts[i]) || parts[i] == ".n_ein-blood" { return true }
+        if parts[i] == ".config" && i + 1 < parts.len() && (parts[i + 1] == "git" || parts[i + 1] == "fish") { return true }
+    }
+    false
+}
+
+fn mine(path: str, context: Context) -> bool needs { std.sys.Fs } {
+    let full = landing(path, context)
+    holds(context.cwd, full) || context.scratch.any({ root => holds(root, full) })
+}
+
+/// `mkdir`, `mv`, `rm`… sobre rutas a la vista y dentro del proyecto, solos o entre comandos que leen.
+fn local_files(command: str, context: Context) -> bool needs { std.sys.Fs } {
+    let parts = plain(command) ?? return false
+    if parts.is_empty() { return false }
+    // Tras un `cd` las rutas relativas ya no son las del proyecto.
+    let moves = parts.any { words => one_of(["cd", "pushd", "popd"], words[0]) }
+    for words in parts {
+        if reads(words) { continue }
+        let .Some(run) = program(words) else { return false }
+        if moves || run.name != words[0] || !one_of(["mkdir", "touch", "rm", "rmdir", "mv", "cp", "sed"], run.name) { return false }
+        // Una opción con una ruta dentro (`--target-directory=/etc`) no se mira: se pregunta.
+        if run.args.any({ arg => arg.starts_with("-") && arg.contains("/") }) { return false }
+        let paths = run.args.filter { arg => !arg.starts_with("-") }
+        if run.name == "sed" {
+            // El `-i ''` de macOS deja un argumento vacío delante del guion.
+            paths.retain { one => !one.is_empty() }
+            // Solo el guion como primer argumento, sin las órdenes de sed que escriben o ejecutan.
+            if run.args.any({ arg => nein.re.hits(r"^(-e|-f|--expression|--file)", arg) }) || paths.is_empty() { return false }
+            if nein.re.hits(r"(^|[;{}\d$/])\s*[wWerR]\s|[^\w\s][gpIM\d]*[ew]([\s;}]|$)", paths[0]) { return false }
+            paths = paths.slice(1, paths.len())
+        }
+        if paths.is_empty() { return false }
+        for path in paths { if any_letter(path, "$*?[{~") || !mine(path, context) || is_protected(path, context) { return false } }
+    }
+    true
+}
+
+/// Herramientas que no tocan el proyecto, o que ya preguntan por su cuenta.
+const HARMLESS: [str; 11] = ["read", "grep", "find", "ls", "codegraph_explore", "nein_ask", "nein_work", "nein_set_task", "nein_escalate", "nein_plan", "nein_todo"]
+
+pub const PLANNING: str = "Plan mode: investigate and propose, without changing anything yet. File edits are blocked. Shell commands that only read run freely; any other is reviewed first and stopped if it would change the project, Git or an external service. When the plan is ready, write it in your reply and then call nein_plan so the user can approve it. Approval ends plan mode and authorizes building exactly that plan."
+const NOT_ALLOWED: str = "Blocked: this session runs with don't ask, so anything that needs approval is denied. Continue without it and report what was left out."
+
+/// Una llamada: la herramienta, su orden de shell si lanza alguna, y la ruta que escribe.
+pub struct Call { pub tool: str, pub command: Option<str> = .None, pub path: str = "" }
+
+fn judge(mode: Mode, call: Call, context: Context) -> Verdict needs { std.sys.Fs, std.sys.Process } {
+    if one_of(HARMLESS, call.tool) { return .Pass }
+    if call.command is .Some(command) {
+        let danger = dangerous(command, context)
+        let critical = if danger is .Some(d) { d.critical } else { false }
+        if critical { return .Ask { about: .Command, danger } }
+        if mode == .Bypass { return .Pass }
+        if mode == .Auto {
+            return if danger is .Some(d) { .Review { why: d.reason.clone(), danger: .Some(d.clone()) } } else { .Pass }
+        }
+        if danger.is_none() && read_only(command) { return .Pass }
+        if mode == .Plan { return .Review { why: "the session is in plan mode, where nothing may change yet", danger } }
+        if mode == .Edits && danger.is_none() && local_files(command, context) { return .Pass }
+        return .Ask { about: .Command, danger }
+    }
+    if call.tool == "edit" || call.tool == "write" {
+        if mode == .Bypass { return .Pass }
+        let guarded = is_protected(call.path, context)
+        if mode == .Auto { return if guarded { .Review { why: "this file controls how Git, the shell or an agent behaves", danger: .None } } else { .Pass } }
+        // Un borrador en la carpeta temporal no cambia el proyecto.
+        if mode == .Plan { return if !holds(context.cwd, landing(call.path, context)) && mine(call.path, context) { .Pass } else { .Deny("Blocked by plan mode. $PLANNING") } }
+        return if mode == .Edits && !guarded && mine(call.path, context) { .Pass } else { .Ask { about: .Edit, danger: .None } }
+    }
+    if mode == .Auto || mode == .Bypass { return .Pass }
+    .Ask { about: .Tool, danger: .None }
+}
+
+/// Qué se hace con una llamada en este modo.
+pub fn decide(mode: Mode, call: Call, context: Context) -> Verdict needs { std.sys.Fs, std.sys.Process } {
+    if mode != .DontAsk { return judge(mode, call, context) }
+    let verdict = judge(.Manual, call, context)
+    if verdict is .Ask { .. } { .Deny(NOT_ALLOWED) } else { verdict }
+}

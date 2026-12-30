@@ -1,0 +1,161 @@
+// =============================================================================
+// [CORE] PARTIR UN COMANDO DE SHELL
+// Separa una orden en comandos simples y dice qué programa ejecuta cada uno.
+// No interpreta shell: ni variables, ni sustituciones, ni funciones.
+// =============================================================================
+namespace nein.guard
+
+/// Un comando simple y el operador que lo une con el anterior.
+pub struct Segment { pub words: Vec<str>, pub after: str }
+
+pub struct Program { pub name: str, pub args: Vec<str> }
+
+const OPERATORS: [str; 10] = [";", "&&", "||", "|&", "|", "&", "\n", "(", ")", "`"]
+const WRAPPERS: [str; 9] = ["sudo", "env", "command", "exec", "nohup", "time", "nice", "xargs", "timeout"]
+// Van delante de un comando sin serlo: `do rm …`, `then git …`.
+const KEYWORDS: [str; 9] = ["do", "then", "else", "elif", "if", "while", "until", "!", "{"]
+
+pub fn one_of(list: [str], word: str) -> bool {
+    for one in list { if one == word { return true } }
+    false
+}
+
+pub fn is_keyword(word: str) -> bool { one_of(KEYWORDS, word) }
+
+fn operator_at(s: str, at: u64) -> str {
+    for op in OPERATORS { if std.text.matches_at(s, at, op) { return op.clone() } }
+    ""
+}
+
+priv struct Splitter { result: Vec<Segment> = [], after: str = "", words: Vec<str> = [], word: str = "", started: bool = false }
+
+fn Splitter.end_word(mut s: Splitter) {
+    if s.started { s.words.push(std.mem.take(mut s.word)) }
+    s.word = ""
+    s.started = false
+}
+
+fn Splitter.end_segment(mut s: Splitter) {
+    s.end_word()
+    if s.words.is_empty() { return }
+    s.result.push(Segment { words: std.mem.take(mut s.words), after: std.mem.take(mut s.after) })
+}
+
+/// Palabras de cada comando simple, con las comillas resueltas y los operadores como frontera.
+pub fn segments(command: str) -> Vec<Segment> {
+    let s = Splitter {}
+    let quote: u8 = 0
+    let b: [u8] = command
+    let at: u64 = 0
+    while at < b.len() {
+        let c = b[at]
+        let next = std.text.next_grapheme(command, at)
+        // Un carácter ASCII va solo aunque le siga una marca: aquí importan los bytes de la sintaxis.
+        if c < 0x80 { next = at + 1 }
+        if quote != 0 {
+            if c == quote { quote = 0 }
+            else if c == '\\' && quote == '"' && at + 1 < b.len() {
+                let end = if b[at + 1] < 0x80 { at + 2 } else { std.text.next_grapheme(command, at + 1) }
+                s.word.push(command[at + 1..end])
+                next = end
+            } else { s.word.push(command[at..next]) }
+            at = next
+            continue
+        }
+        if c == '\'' || c == '"' {
+            quote = c
+            s.started = true
+            at = next
+            continue
+        }
+        if c == '\\' && at + 1 < b.len() {
+            let end = if b[at + 1] < 0x80 { at + 2 } else { std.text.next_grapheme(command, at + 1) }
+            s.word.push(command[at + 1..end])
+            s.started = true
+            at = end
+            continue
+        }
+        let op = operator_at(command, at)
+        if !op.is_empty() {
+            s.end_segment()
+            s.after.push(op)
+            at += op.len()
+            continue
+        }
+        if c == ' ' || c == '\t' { s.end_word(); at = next; continue }
+        s.word.push(command[at..next])
+        s.started = true
+        at = next
+    }
+    s.end_segment()
+    s.result
+}
+
+fn is_name(s: str) -> bool {
+    if s.is_empty() || std.text.is_ascii_digit(s.byte(0)) { return false }
+    for i in 0..s.len() { if !(std.text.is_ascii_alnum(s.byte(i)) || s.byte(i) == '_') { return false } }
+    true
+}
+
+/// `NOMBRE=valor` o `NOMBRE+=valor`: nombre, si añade, y valor.
+pub fn assignment(word: str) -> Option<(str, bool, str)> {
+    let at = word.find("=") ?? return .None
+    let name = word[0..at].clone()
+    let value = word[at + 1..].clone()
+    if name.ends_with("+") {
+        let bare = nein.text.drop_last(name)
+        return if is_name(bare) { .Some((bare, true, value)) } else { .None }
+    }
+    if is_name(name) { .Some((name, false, value)) } else { .None }
+}
+
+fn is_amount(word: str) -> bool { nein.re.hits("^\\d+(\\.\\d+)?[smhd]?$", word) }
+
+/// El comando real tras asignaciones y envoltorios como `sudo` o `env`.
+pub fn program(words: Vec<str>) -> Option<Program> {
+    let at: u64 = 0
+    let wrapped = false
+    while at < words.len() {
+        let word = words[at]
+        if (assignment(word) is .Some((_, false, _))) || is_keyword(word) { at += 1 }
+        else if one_of(WRAPPERS, nein.home.base(word)) { at += 1; wrapped = true }
+        // Las opciones del envoltorio, con su valor: `nice -n 5`, `timeout -k 2 10s`, `sudo -u root`.
+        else if wrapped && (word.starts_with("-") || words[at - 1] == "-u" || words[at - 1] == "-g" || is_amount(word)) { at += 1 }
+        else { break }
+    }
+    if at >= words.len() { return .None }
+    .Some(Program { name: nein.home.base(words[at]), args: words.slice(at + 1, words.len()) })
+}
+
+/// Las opciones de una letra, juntas: `-rf -v` → `rfv`.
+pub fn short_flags(args: Vec<str>) -> str {
+    let out = ""
+    for arg in args {
+        if arg.len() < 2 || arg.byte(0) != '-' { continue }
+        let letters = true
+        for i in 1..arg.len() { if !std.text.is_ascii_alpha(arg.byte(i)) { letters = false } }
+        if letters { out.push(arg[1..]) }
+    }
+    out
+}
+
+pub fn has(args: Vec<str>, names: [str]) -> bool {
+    for arg in args {
+        for name in names { if arg == name || arg.starts_with("$name=") { return true } }
+    }
+    false
+}
+
+fn any_letter(flags: str, letters: str) -> bool {
+    for i in 0..letters.len() { if flags.contains(letters[i..i + 1]) { return true } }
+    false
+}
+
+test "se parte por operadores y las comillas agrupan" {
+    let all = segments("FOO=1 sudo git push 'a b' && echo \"x;y\" | wc")
+    assert all.len() == 3 && all[0].words == ["FOO=1", "sudo", "git", "push", "a b"] && all[1].after == "&&" && all[2].after == "|"
+    let run = program(all[0].words) ?? Program { name: "", args: [] }
+    assert run.name == "git" && run.args == ["push", "a b"]
+    assert (program(segments("timeout -k 2 10s rm x")[0].words) ?? Program { name: "", args: [] }).name == "rm"
+    assert short_flags(["-rf", "--x", "-v"]) == "rfv" && has(["--output=a"], ["--output"])
+}

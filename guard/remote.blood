@@ -1,0 +1,171 @@
+// =============================================================================
+// [AUTH] EFECTOS FUERA DE ESTA MÁQUINA
+// Reconoce lo que despliega, publica, fusiona, cambia o borra en un servicio
+// remoto. Consultarlo no cuenta: es casi todo lo que se hace con estas
+// herramientas y no debe esperar a nadie.
+// =============================================================================
+namespace nein.guard
+
+pub struct Effect { pub label: str, pub reason: str }
+
+fn says(label: str, what: str) -> Option<Effect> { .Some(Effect { label: label.clone(), reason: "this $what, outside this machine" }) }
+fn deploys() -> Option<Effect> { says("despliega o cambia un servicio remoto", "deploys or changes a remote service") }
+fn publishes() -> Option<Effect> { says("publica un paquete o una imagen", "publishes, withdraws or retags a package or image") }
+fn on_github() -> Option<Effect> { says("cambia algo publicado en GitHub", "merges, publishes, runs or deletes something on GitHub") }
+fn on_database() -> Option<Effect> { says("cambia el esquema de una base de datos", "changes the schema of a database that may be remote") }
+
+const CLOUDS: [str; 30] = [
+    "vercel", "netlify", "wrangler", "neonctl", "neon", "fly", "flyctl", "railway", "supabase", "heroku", "firebase", "render", "turso", "convex", "sst", "serverless", "sls",
+    "aws", "gcloud", "gsutil", "az", "doctl", "hcloud", "kubectl", "helm", "terraform", "tofu", "pulumi", "kamal", "stripe",
+]
+// Vale como palabra suelta (`fly deploy`), al empezar (`delete-bucket`) y tras dos puntos (`config:set`).
+const CHANGES: str = r"(^|:)(deploy|redeploy|publish|promote|rollback|rollout|push|up|apply|down|delete|remove|rm|destroy|purge|drop|prune|terminate|uninstall|install|upgrade|import|create|add|put|set|unset|update|patch|edit|replace|scale|restart|cp|mv|sync|mb|rb|invoke|refund|reset|restore)(-|$)"
+
+/// Lo que cada programa hace en esta máquina aunque sea de una nube.
+fn local_verbs(name: str) -> str {
+    match name {
+        "supabase" => r"^(start|stop|init|status|gen|link|login|test|functions (new|serve)|migration new|db reset)\b"
+        "wrangler" => r"^(dev|init|login|types)\b"
+        "vercel" => r"^(dev|build|pull|link|login|init)\b"
+        "netlify" => r"^(dev|build|link|login|init)\b"
+        "firebase" => r"^(emulators|serve|login|init)"
+        "helm" => r"^(repo|dependency|template|lint|package|create)\b"
+        "terraform" | "tofu" => r"^(init|plan|validate|fmt)\b"
+        "gcloud" => r"^(auth|config|components)\b"
+        "aws" => r"^(configure|sso)\b"
+        "kubectl" => r"^(config|rollout (status|history))\b"
+        "serverless" | "sls" => r"^(create|package|plugin)\b"
+        "sst" | "convex" => r"^dev\b"
+        _ => ""
+    }
+}
+
+fn bare_words(args: Vec<str>) -> Vec<str> { args.filter { arg => !arg.starts_with("-") } }
+
+fn cloud(name: str, args: Vec<str>) -> Option<Effect> {
+    let verbs = bare_words(args)
+    // `vercel` a secas, o con una carpeta, despliega.
+    if name == "vercel" && (verbs.is_empty() || verbs[0].starts_with(".") || verbs[0].starts_with("/")) {
+        return if has(args, ["--version", "-v"]) { .None } else { deploys() }
+    }
+    let here = local_verbs(name)
+    if has(args, ["--local"]) || (!here.is_empty() && nein.re.hits(here, std.text.join(verbs, " ")) && !has(args, ["--linked", "--db-url"])) { return .None }
+    for i in 0..nein.text.least(4, verbs.len()) { if nein.re.hits(CHANGES, verbs[i]) { return deploys() } }
+    .None
+}
+
+const GH_CHANGES: str = r"^(pr merge|release (create|delete|delete-asset|edit|upload)|repo (create|delete|edit|archive|unarchive|rename|sync|deploy-key)|workflow (run|enable|disable)|run delete|(secret|variable) (set|delete)|issue (delete|transfer)|gist (create|delete|edit)|cache delete)\b"
+
+/// El valor de una opción escrita `-X POST`, `-XPOST` o `--method=POST`.
+fn option_of(args: Vec<str>, names: [str], glued: str) -> str {
+    for i in 0..args.len() {
+        let arg = args[i]
+        for name in names {
+            if arg == name { return args.get_cloned(i + 1) ?? "" }
+            if arg.starts_with("$name=") { return arg[name.len() + 1..].clone() }
+        }
+        if arg.starts_with(glued) && arg.len() > glued.len() && !arg.starts_with("--") { return arg[glued.len()..].clone() }
+    }
+    ""
+}
+
+fn github(args: Vec<str>) -> Option<Effect> {
+    // `-R dueño/repo` puede ir delante del subcomando.
+    let words: Vec<str> = []
+    for i in 0..args.len() {
+        if args[i].starts_with("-") || (i > 0 && (args[i - 1] == "-R" || args[i - 1] == "--repo")) { continue }
+        words.push(args[i].clone())
+    }
+    if words.is_empty() { return .None }
+    if words[0] != "api" { return if nein.re.hits(GH_CHANGES, std.text.join(words, " ")) { on_github() } else { .None } }
+    if words.len() > 1 && words[1] == "graphql" { return if args.any({ arg => nein.re.hits(r"\bmutation\b", arg) }) { on_github() } else { .None } }
+    let method = std.text.ascii_upper_str(option_of(args, ["-X", "--method"], "-X"))
+    // Con campos y sin método, gh hace un POST.
+    let sends = args.any { arg => nein.re.hits(r"^(-f|-F|--field|--raw-field|--input)", arg) }
+    if method == "GET" || (method.is_empty() && !sends) { .None } else { on_github() }
+}
+
+const MANAGERS: [str; 4] = ["npm", "pnpm", "yarn", "bun"]
+// `bun run deploy` no dice lo que hace, pero sí para qué está.
+const DELIVERY_SCRIPT: str = r"(^|[:_-])(deploy|publish|release)([:_-]|$)"
+
+fn manager(args: Vec<str>) -> Option<Effect> {
+    let words = bare_words(args)
+    if !words.is_empty() && words[0] == "npm" { words = words.slice(1, words.len()) }
+    let verb = words.get_cloned(0) ?? ""
+    let next = words.get_cloned(1) ?? ""
+    let moves = next == "add" || next == "rm"
+    if verb == "publish" || verb == "unpublish" || verb == "deprecate" || ((verb == "dist-tag" || verb == "owner") && moves) { return publishes() }
+    let script = if verb == "run" || verb == "run-script" { next } else if verb == "deploy" { verb } else { "" }
+    if nein.re.hits(DELIVERY_SCRIPT, script) { deploys() } else { .None }
+}
+
+/// `npx`, `bunx`, `pnpm dlx`, `npm exec`…: lo que se ejecuta es lo que va detrás.
+fn unwrapped(name: str, args: Vec<str>) -> Program {
+    let first = args.get_cloned(0) ?? ""
+    let direct = name == "npx" || name == "bunx" || name == "pnpx"
+    if !direct && !(one_of(MANAGERS, name) && (first == "exec" || first == "dlx" || first == "x")) { return Program { name: name.clone(), args: args.clone() } }
+    let at: u64 = if direct { 0 } else { 1 }
+    while at < args.len() && args[at].starts_with("-") { at += if args[at] == "-p" || args[at] == "--package" { 2 } else { 1 } }
+    if at >= args.len() { return Program { name: name.clone(), args: args.clone() } }
+    let inner = args[at].clone()
+    let cut_at = std.text.rfind(inner, "@") ?? 0
+    if cut_at > 0 && !inner[cut_at..].contains("/") { inner = inner[0..cut_at].clone() }
+    unwrapped(nein.home.base(inner), args.slice(at + 1, args.len()))
+}
+
+const REMOTE_READS: str = r"^((docker|podman)( compose)? (ps|logs|images|inspect|stats|top|port|info|version|ls|config)|docker (container|image|network|volume|service) (ls|inspect)|docker system df|systemctl (status|is-active|list-units|show|cat)|journalctl|uptime|free|lsblk)\b"
+
+/// Si lo que se manda por SSH solo consulta.
+fn looks_only(command: str) -> bool {
+    let parts = plain(command) ?? return false
+    !parts.is_empty() && parts.all({ words => reads(words) || (nein.re.hits(REMOTE_READS, std.text.join(bare_words(words), " ")) && !words.any({ word => nein.re.hits(r"[$]|^--(vacuum|rotate|flush)", word) })) })
+}
+
+fn ssh(args: Vec<str>) -> Option<Effect> {
+    let at: u64 = 0
+    // Las opciones con valor, separadas o pegadas: `-i clave`, `-p2222`.
+    while at < args.len() && args[at].starts_with("-") { at += if nein.re.hits(r"^-[A-Za-z]*[BbcDEeFIiJLlmOoPpQRSWw]$", args[at]) { 2 } else { 1 } }
+    if at >= args.len() { return .None }
+    let host = args[at].clone()
+    let command = args.slice(at + 1, args.len())
+    // Un túnel, una consulta de configuración o la prueba de acceso a un servidor de Git no ejecutan nada.
+    if any_letter(short_flags(args.slice(0, at)), "NVGQO") || (host.starts_with("git@") && command.is_empty()) { return .None }
+    if !command.is_empty() && looks_only(std.text.join(command, " ")) { return .None }
+    says("ejecuta en otra máquina algo que no solo lee", "runs something on another machine that does more than read")
+}
+
+const HERE: str = r"(?i)^(?:[a-z]+://)?(?:[^@/]*@)?(localhost|127\.\d+\.\d+\.\d+|0\.0\.0\.0|\[::1\]|[\w-]+\.(localhost|local|test))([:/]|$)"
+
+fn request(args: Vec<str>) -> Option<Effect> {
+    let method = std.text.ascii_lower_str(option_of(args, ["-X", "--request", "--method"], "-X"))
+    if method != "delete" && method != "put" && method != "patch" && !has(args, ["-T", "--upload-file"]) { return .None }
+    let urls = args.filter { arg => nein.re.hits(r"(?i)^[a-z]+://", arg) || nein.re.hits(HERE, arg) }
+    if !urls.is_empty() && urls.all({ url => nein.re.hits(HERE, url) }) { return .None }
+    says("petición que cambia o borra datos en un servidor", "sends a request that changes or deletes data on a server")
+}
+
+/// Lo que un comando simple cambia fuera de esta máquina, o nada.
+pub fn remote_effect(program: str, given: Vec<str>) -> Option<Effect> {
+    let run = unwrapped(program, given)
+    let args = run.args
+    if has(args, ["--help", "--dry-run"]) && !args.contains("--dry-run=none") { return .None }
+    let first = args.get_cloned(0) ?? ""
+    let name = run.name
+    if name == "gh" { return github(args) }
+    if one_of(CLOUDS, name) { return cloud(name, args) }
+    if one_of(MANAGERS, name) { return manager(args) }
+    match name {
+        "cargo" | "gem" | "twine" | "poetry" | "uv" => if first == "publish" || first == "yank" || first == "push" || first == "upload" { publishes() } else { .None }
+        "docker" | "podman" => if args.contains("push") || args.contains("--push") { publishes() } else { .None }
+        "drizzle-kit" => if first == "push" || first == "migrate" { on_database() } else { .None }
+        "prisma" => if nein.re.hits(r"^(db push|migrate (deploy|reset))\b", std.text.join(args, " ")) { on_database() } else { .None }
+        "ssh" => ssh(args)
+        "scp" | "rsync" => {
+            let last = if args.is_empty() { "" } else { args[args.len() - 1].clone() }
+            if nein.re.hits(r"^[^/]+:", last) && !short_flags(args).contains("n") { says("copia ficheros a otra máquina", "copies files to another machine") } else { .None }
+        }
+        "curl" | "wget" | "http" | "https" => request(args)
+        _ => .None
+    }
+}

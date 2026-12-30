@@ -1,0 +1,345 @@
+// =============================================================================
+// [AUTH] COMANDOS QUE PIDEN CUIDADO
+// Reconoce las formas directas de lo que no se deshace: historia publicada,
+// ramas, cambios sin guardar, borrados recursivos y datos; y lo que cambia algo
+// fuera de esta máquina (remote.blood). No interpreta shell: sigue las variables
+// y los `cd` que la propia orden deja a la vista, y lo que no puede leer se trata
+// como dudoso.
+// =============================================================================
+namespace nein.guard
+
+@derive(Copy, Eq)
+pub enum Harm { Git, Files, Data, Remote }
+
+pub struct Danger {
+    pub kind: Harm
+    /// Para el diálogo del usuario, en el idioma de la interfaz.
+    pub label: str
+    /// Para el agente: qué hace el comando y por qué se detuvo.
+    pub reason: str
+    /// Borra la raíz, el hogar o el proyecto entero: se pregunta en todos los modos.
+    pub critical: bool = false
+}
+
+/// El primer directorio de `scratch` es el TMPDIR de los comandos.
+pub struct Context { pub cwd: str, pub scratch: Vec<str>, pub home: str, pub env: std.sys.EnvMap = std.sys.EnvMap.empty() }
+
+// Carpetas que el proyecto regenera: borrarlas no pierde trabajo.
+const GENERATED: [str; 12] = ["node_modules", "dist", "build", "coverage", ".nuxt", ".next", ".output", ".turbo", ".cache", "__pycache__", ".pytest_cache", "target"]
+const DB_CLIENTS: [str; 6] = ["psql", "mysql", "mariadb", "sqlite3", "duckdb", "sqlcmd"]
+const SQL_DESTRUCTION: str = r#"(?im)\b(drop\s+(table|database|schema|view|index)|truncate\b|delete\s+from\s+[\w."]+\s*(;|$|["']))"#
+// Una carpeta que acaba de crear mktemp está en el temporal.
+const MKTEMP: str = r"\$\(\s*mktemp(?:\s+-d)?(?:\s+-t\s+[\w.-]+)?\s*\)"
+
+fn stop(label: str, reason: str) -> Option<Danger> { .Some(Danger { kind: .Git, label: label.clone(), reason: reason.clone() }) }
+
+/// El cuerpo de un heredoc es texto para el comando, no otro comando.
+fn without_heredocs(command: str) -> str {
+    let out: Vec<str> = []
+    let until = ""
+    for line in command.split("\n") {
+        if !until.is_empty() {
+            if line.trim() == until { until = "" }
+            continue
+        }
+        out.push(line.clone())
+        if nein.re.groups(r#"<<-?\s*(['"]?)([A-Za-z_]\w*)['"]?"#, line) is .Some(g) { until = g[2].clone() }
+    }
+    // Sin cierre no era un heredoc que se pueda apartar: se lee entero.
+    if until.is_empty() { std.text.join(out, "\n") } else { command.clone() }
+}
+
+// Lo que se empuja aquí suele llegar a producción o publicar una versión.
+fn is_delivery(name: str) -> bool { name == "main" || name == "master" || name == "production" || nein.re.hits(r"^v?\d+\.\d+", name) }
+
+/// La rama o la etiqueta remota a la que llega un `git push` corriente, si es de las que entregan.
+fn delivers(rest: Vec<str>, dir: Option<str>) -> bool needs { std.sys.Process } {
+    if has(rest, ["--tags", "--follow-tags", "--all"]) { return true }
+    let named: Vec<str> = []
+    for i in 0..rest.len() {
+        if rest[i].starts_with("-") || (i > 0 && one_of(["-o", "--push-option", "--repo", "--receive-pack", "--exec"], rest[i - 1])) { continue }
+        named.push(rest[i].clone())
+    }
+    let refs: Vec<str> = ["HEAD"]
+    if named.len() > 1 { refs = named.slice(1, named.len()) }
+    if refs[0] == "tag" { return true }
+    for ref in refs {
+        let target = nein.text.last_of(ref, ":")
+        if target.starts_with("refs/tags/") { return true }
+        let branch = if target == "HEAD" || target == "@" { if dir is .Some(d) { nein.home.git(d, ["symbolic-ref", "--short", "HEAD"]) } else { "" } } else { nein.text.after(target, "refs/heads/") }
+        if is_delivery(branch) { return true }
+    }
+    false
+}
+
+fn git(args: Vec<str>, dirs: Option<Vec<str>>) -> Option<Danger> needs { std.sys.Process } {
+    let dir: Option<str> = if dirs is .Some(all) { all.get_cloned(nein.text.less(all.len(), 1)) } else { .None }
+    let at: u64 = 0
+    // Opciones globales antes del subcomando: `-C dir`, `-c clave=valor`, `--git-dir=...`.
+    while at < args.len() && args[at].starts_with("-") {
+        if args[at] == "-C" { if dir is .Some(d) { dir = .Some(nein.home.absolute(args.get_cloned(at + 1) ?? "", d, "")) } }
+        at += if one_of(["-C", "-c", "--git-dir", "--work-tree", "--namespace"], args[at]) { 2 } else { 1 }
+    }
+    if at >= args.len() { return .None }
+    let rest = args.slice(at + 1, args.len())
+    let flags = short_flags(rest)
+    let first = rest.get_cloned(0) ?? ""
+    match args[at] {
+        "push" => {
+            if has(rest, ["--force", "--force-with-lease", "--mirror"]) || flags.contains("f") { return stop("git push forzado reescribe la historia publicada", "a forced push rewrites published history") }
+            if has(rest, ["--delete", "--prune"]) || flags.contains("d") || rest.any({ arg => arg.starts_with(":") && arg.len() > 1 }) { return stop("git push borra ramas o tags remotos", "this push deletes remote branches or tags") }
+            if rest.any({ arg => arg.starts_with("+") }) { return stop("git push con + fuerza la referencia remota", "a + refspec force-updates the remote ref") }
+            if has(rest, ["--dry-run"]) || flags.contains("n") || !delivers(rest, dir) { return .None }
+            .Some(Danger { kind: .Remote, label: "git push a la rama principal o de una versión", reason: "this pushes to the main branch or a version tag, outside this machine" })
+        }
+        "reset" => if has(rest, ["--hard"]) { stop("git reset --hard descarta cambios sin guardar", "reset --hard discards uncommitted work") } else { .None }
+        "clean" => if (has(rest, ["--force"]) || flags.contains("f")) && !has(rest, ["--dry-run"]) && !flags.contains("n") { stop("git clean borra archivos sin seguimiento", "git clean deletes untracked files") } else { .None }
+        "branch" => if has(rest, ["--delete", "--force"]) || any_letter(flags, "dDf") { stop("git branch borra o fuerza una rama", "this deletes or force-moves a branch") } else { .None }
+        "checkout" => {
+            let cut = rest.find_index({ arg => arg == "--" }) ?? rest.len()
+            if has(rest, ["--force"]) || flags.contains("f") || rest.contains(".") || cut + 1 < rest.len() { stop("git checkout descarta cambios del árbol de trabajo", "this checkout discards working-tree changes") } else { .None }
+        }
+        "switch" => if has(rest, ["--force", "--discard-changes"]) || any_letter(flags, "fC") { stop("git switch descarta cambios o reinicia una rama", "this switch discards working-tree changes or resets a branch") } else { .None }
+        "restore" => if (has(rest, ["--staged"]) || flags.contains("S")) && !has(rest, ["--worktree"]) && !flags.contains("W") { .None } else { stop("git restore descarta cambios del árbol de trabajo", "restore discards working-tree changes") }
+        "stash" => if first == "drop" || first == "clear" { stop("git stash borra cambios guardados", "this deletes stashed changes") } else { .None }
+        "filter-branch" | "filter-repo" => stop("reescribe toda la historia del repositorio", "this rewrites the repository history")
+        _ => .None
+    }
+}
+
+// -----------------------------------------------------------------------------
+// [FLOW] VARIABLES Y CARPETAS DE LA PROPIA ORDEN
+// Se reúnen todos los valores que una variable puede tener y todas las carpetas
+// en que un comando puede acabar: un borrado es seguro si lo es en todas.
+// -----------------------------------------------------------------------------
+
+const DECLARES: [str; 5] = ["export", "local", "declare", "typeset", "readonly"]
+// Cambian variables sin nombrarlas donde se pueda leer.
+const OPAQUE: [str; 4] = ["eval", "source", ".", "let"]
+const SHELLS: [str; 5] = ["sh", "bash", "zsh", "dash", "fish"]
+// Más combinaciones que estas no son una orden que se pueda juzgar leyéndola.
+const MOST: u64 = 32
+
+/// Los valores posibles de cada variable; una lista vacía es que no se conocen.
+fn assigned(all: Vec<Segment>) -> Map<str, Vec<str>> {
+    let values: Map<str, Vec<str>> = Map.new()
+    let loose: Vec<str> = []
+    let opaque = false
+    for one in all {
+        let full = one.words
+        let start: u64 = 0
+        // El cuerpo de una función o de un `if` también asigna.
+        while start < full.len() && is_keyword(full[start]) { start += 1 }
+        let words = full.slice(start, full.len())
+        if words.is_empty() { continue }
+        let from: u64 = if one_of(DECLARES, words[0]) { 1 } else { 0 }
+        let at = from
+        while at < words.len() {
+            let .Some((name, append, value)) = assignment(words[at]) else { break }
+            // `P=x comando $P` no usa el valor nuevo; un valor con espacios se parte en varias rutas.
+            let alone = from == 1 || words.slice(at, words.len()).all({ word => assignment(word).is_some() })
+            if append || value.contains(" ") || value.contains("\t") || value.contains("\n") || !alone { values.insert(name, []) }
+            else {
+                match values.lookup(name) {
+                    .None => values.insert(name, [value])
+                    .Some(known) => if !known.is_empty() { known.push(value); values.insert(name, known) }
+                }
+            }
+            at += 1
+        }
+        for i in at..words.len() { loose.push(words[i].clone()) }
+        if program(words) is .Some(run) { if one_of(OPAQUE, run.name) { opaque = true } }
+    }
+    // IFS decide por dónde se parte un valor en varias rutas.
+    if values.contains("IFS") { opaque = true }
+    for name in values.keys() { if opaque || loose.contains(name) { values.insert(name.clone(), []) } }
+    values
+}
+
+/// Lo que `text` puede valer tras sustituir variables; nada, si alguna no se conoce.
+fn expand(text: str, values: Map<str, Vec<str>>, context: Context, depth: u64) -> Option<Vec<str>> {
+    let at = nein.re.span(r"\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))", text)
+    let .Some((lo, hi)) = at else {
+        return if text.contains("$") || text.contains("`") { .None } else { .Some([text.clone()]) }
+    }
+    let shown = text[lo + 1..hi].clone()
+    let name = shown.replace("{", "").replace("}", "")
+    let known: Vec<str> = if values.lookup(name) is .Some(all) { all } else {
+        match name {
+            "TMPDIR" => if context.scratch.is_empty() { [] } else { [context.scratch[0].clone()] }
+            "HOME" => [context.home.clone()]
+            "TMP" | "TEMP" => if context.env.get(name) is .Some(v) { [v] } else { [] }
+            _ => []
+        }
+    }
+    if known.is_empty() || depth > MOST { return .None }
+    let result: Vec<str> = []
+    for value in known {
+        let more = expand("${text[0..lo]}$value${text[hi..]}", values, context, depth + 1) ?? return .None
+        if result.len() + more.len() > MOST { return .None }
+        result.append_move(more)
+    }
+    .Some(result)
+}
+
+/// Las rutas a las que puede apuntar `raw` desde cualquiera de esas carpetas; nada, si no se sabe.
+fn places(raw: str, from: Option<Vec<str>>, values: Map<str, Vec<str>>, context: Context) -> Option<Vec<str>> {
+    let paths: Vec<str> = []
+    let texts = expand(raw, values, context, 0) ?? return .None
+    for text in texts {
+        if text.starts_with("/") || text == "~" || text.starts_with("~/") { paths.push(nein.home.absolute(text, "/", context.home)) }
+        else if from is .Some(dirs) { for dir in dirs { paths.push(nein.home.absolute(text, dir, context.home)) } }
+        else { return .None }
+        if paths.len() > MOST { return .None }
+    }
+    .Some(paths)
+}
+
+fn both(a: Option<Vec<str>>, b: Option<Vec<str>>) -> Option<Vec<str>> {
+    let x = a ?? return .None
+    let y = b ?? return .None
+    let out = x.clone()
+    for one in y { if !out.contains(one) { out.push(one.clone()) } }
+    .Some(out)
+}
+
+fn is_link(path: str) -> bool needs { std.sys.Fs } { if (try std.sys.Fs.lstat(path)) is .Ok(st) { st.kind is .Symlink } else { false } }
+
+/// Lo que hay en una carpeta regenerable, si Git no lo registra y no lleva a otro sitio.
+fn untracked_output(cwd: str, target: str, require_git: bool) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let path = cwd.clone()
+    for part in target.split("/") {
+        path = std.path.join(path, part)
+        if is_link(path) || nein.home.exists(std.path.join(path, ".git")) { return false }
+    }
+    let root = cwd.clone()
+    while !nein.home.exists(std.path.join(root, ".git")) {
+        let up = nein.home.parent(root)
+        // Fuera de Git no se sabe qué hay dentro: solo pasa la carpeta entera.
+        if up == root || up == "." || up.is_empty() { return !require_git }
+        root = up
+    }
+    let out = nein.home.run("git", ["--no-optional-locks", "--literal-pathspecs", "-C", cwd.clone(), "-c", "core.fsmonitor=false", "ls-files", "--", target.clone()], "")
+    nein.home.ok(out) && out.stdout.is_empty()
+}
+
+/// Seguro: algo regenerable del proyecto que Git no registra, o algo del temporal fuera del proyecto.
+fn safe_path(path: str, context: Context) -> bool needs { std.sys.Fs, std.sys.Process } {
+    if any_letter(path, "`*?{[") { return false }
+    let project = nein.home.absolute(context.cwd, "/", "")
+    // GUARD -> Un proyecto que vive en el temporal sigue siendo el proyecto: solo pasa lo regenerable.
+    if path == project { return false }
+    if nein.home.inside(path, project) {
+        let rel = path[project.len() + 1..].clone()
+        let parts = rel.split("/")
+        let at = parts.find_index({ part => one_of(GENERATED, part) }) ?? return false
+        return !parts.contains(".git") && untracked_output(project, rel, at + 1 < parts.len())
+    }
+    context.scratch.any({ root => nein.home.inside(path, nein.home.absolute(root, "/", "")) })
+}
+
+/// La raíz, el hogar, el proyecto, algo que los contiene, o todo lo que hay dentro.
+fn critical_path(path: str, context: Context) -> bool {
+    let end = path.len()
+    while end > 0 && path.byte(end - 1) == '*' { end -= 1 }
+    let whole = if end < path.len() && end > 0 && path.byte(end - 1) == '/' { nein.home.absolute(path[0..end].clone(), "/", "") } else { path.clone() }
+    if whole == "/" { return true }
+    for root in [context.home.clone(), context.cwd.clone()] {
+        let known = nein.home.absolute(root, "/", "")
+        if whole == known || nein.home.inside(known, whole) { return true }
+    }
+    false
+}
+
+fn rm(args: Vec<str>, dirs: Option<Vec<str>>, values: Map<str, Vec<str>>, context: Context) -> Option<Danger> needs { std.sys.Fs, std.sys.Process } {
+    let end = args.find_index({ arg => arg == "--" }) ?? args.len()
+    let flags = short_flags(args.slice(0, end))
+    if !has(args, ["--recursive"]) && !any_letter(flags, "rR") { return .None }
+    let safe = true
+    let critical = false
+    let targets: u64 = 0
+    for i in 0..args.len() {
+        if i == end || (i < end && args[i].starts_with("-")) { continue }
+        targets += 1
+        match places(args[i], dirs, values, context) {
+            .Some(paths) => for path in paths {
+                if critical_path(path, context) { critical = true }
+                if safe && !safe_path(path, context) { safe = false }
+            }
+            .None => {
+                safe = false
+                // Una variable desconocida seguida de `/*` vacía el disco si no tiene valor.
+                if nein.re.hits(r"^\$[^/]*/+\**$", args[i]) { critical = true }
+            }
+        }
+    }
+    if targets > 0 && safe { return .None }
+    .Some(Danger { kind: .Files, label: "rm recursivo fuera del temporal", reason: "a recursive rm targets paths outside the temporary directory or generated folders", critical })
+}
+
+/// `find … -delete` y `find … -exec rm`: borra lo que encuentre bajo sus rutas.
+fn find(args: Vec<str>, dirs: Option<Vec<str>>, values: Map<str, Vec<str>>, context: Context) -> Option<Danger> needs { std.sys.Fs, std.sys.Process } {
+    let removes = args.contains("-delete")
+    if args.find_index({ arg => one_of(["-exec", "-execdir", "-ok", "-okdir"], arg) }) is .Some(at) {
+        if program(args.slice(at + 1, args.len())) is .Some(run) { if run.name == "rm" { removes = true } }
+    }
+    if !removes { return .None }
+    let count = args.find_index({ arg => arg.starts_with("-") }) ?? args.len()
+    let safe = count > 0
+    for i in 0..count {
+        let .Some(paths) = places(args[i], dirs, values, context) else { safe = false; break }
+        for path in paths { if !safe_path(path, context) && !context.scratch.any({ root => nein.home.absolute(root, "/", "") == path }) { safe = false } }
+    }
+    if safe { return .None }
+    .Some(Danger { kind: .Files, label: "find borra lo que encuentra fuera del temporal", reason: "this find deletes files outside the temporary directory or generated folders" })
+}
+
+/// Lo que pide cuidado en el comando, o nada.
+pub fn dangerous(command: str, context: Context) -> Option<Danger> needs { std.sys.Fs, std.sys.Process } {
+    let all = segments(nein.re.replace(MKTEMP, without_heredocs(command)) { _ => "$$TMPDIR/mktemp" })
+    let values = assigned(all)
+    let first: Option<Danger> = .None
+    let dirs: Option<Vec<str>> = .Some([nein.home.absolute(context.cwd, "/", "")])
+    // Con `cd x && …` se está en x; tras otro operador el `cd` pudo fallar y seguir donde estaba.
+    let before: Option<Vec<str>> = .None
+    let moved = false
+    for one in all {
+        if moved && one.after != "&&" { dirs = both(before, dirs); moved = false }
+        let danger = danger_of(one.words, command, dirs, values, context)
+        if danger is .Some(d) {
+            // Lo crítico manda aunque antes haya otra cosa.
+            if d.critical { return .Some(d) }
+            if first.is_none() { first = .Some(d) }
+        }
+        let .Some(run) = program(one.words) else { continue }
+        if run.name != "cd" && run.name != "pushd" && run.name != "popd" { continue }
+        let target = run.args.filter { arg => !nein.re.hits(r"^-[LPe]+$", arg) }
+        before = if moved { both(before, dirs) } else { dirs.clone() }
+        dirs = if run.name == "popd" || target.len() > 1 || (target.get_cloned(0) ?? "") == "-" { .None } else { places(target.get_cloned(0) ?? context.home, dirs, values, context) }
+        moved = true
+    }
+    first
+}
+
+fn danger_of(words: Vec<str>, command: str, dirs: Option<Vec<str>>, values: Map<str, Vec<str>>, context: Context) -> Option<Danger> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(run) = program(words) else { return .None }
+    let args = run.args
+    let name = run.name
+    if name == "git" { return git(args, dirs) }
+    if name == "rm" { return rm(args, dirs, values, context) }
+    if name == "find" { return find(args, dirs, values, context) }
+    if name == "eval" || one_of(SHELLS, name) {
+        // El comando va entero en un argumento.
+        let inner = if name == "eval" { std.text.join(args, " ") } else if args.find_index({ arg => nein.re.hits(r"^-[a-z]*c$", arg) }) is .Some(at) { args.get_cloned(at + 1) ?? "" } else { "" }
+        return if inner.is_empty() { .None } else { dangerous(inner, context) }
+    }
+    if name == "dropdb" || (name == "redis-cli" && args.any({ arg => nein.re.hits(r"(?i)^flush(all|db)$", arg) })) {
+        return .Some(Danger { kind: .Data, label: "$name borra una base de datos", reason: "this command deletes a database" })
+    }
+    // El SQL puede ir en argumentos o en un heredoc: aquí sí se lee el texto completo.
+    if one_of(DB_CLIENTS, name) && nein.re.hits(SQL_DESTRUCTION, command) {
+        return .Some(Danger { kind: .Data, label: "SQL que borra tablas o filas", reason: "this SQL drops or truncates data, or deletes rows without WHERE" })
+    }
+    if remote_effect(name, args) is .Some(effect) { return .Some(Danger { kind: .Remote, label: effect.label, reason: effect.reason }) }
+    .None
+}

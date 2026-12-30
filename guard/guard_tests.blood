@@ -1,0 +1,400 @@
+// Los casos de tests/guard.ts de n_ein: son la especificación de la guarda.
+namespace nein.guard
+
+fn here() -> Context { Context { cwd: "/repo/app", scratch: ["/var/folders/zz/T", "/tmp"], home: "/Users/yo" } }
+
+fn kind_of(command: str, context: Context) -> Option<Harm> needs { std.sys.Fs, std.sys.Process } {
+    if dangerous(command, context) is .Some(d) { .Some(d.kind) } else { .None }
+}
+
+fn wrong(commands: Vec<str>, want: Option<Harm>) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    [one.clone() for one in commands if kind_of(one, here()) != want]
+}
+
+test "piden cuidado: git" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let none: Vec<str> = []
+        assert wrong([
+            "git push --force origin main",
+            "git push -f",
+            "git push -uf origin feat",
+            "git push --force-with-lease origin feat",
+            "git push origin +feat",
+            "git push origin --delete feat",
+            "git push origin :feat",
+            "git -C ../otro push --force",
+            "git reset --hard HEAD~1",
+            "git clean -fd",
+            "git clean --force -x",
+            "git branch -D vieja",
+            "git branch -d vieja",
+            "git branch --delete vieja",
+            "git checkout -- src/app.ts",
+            "git checkout .",
+            "git restore src/app.ts",
+            "git stash drop",
+            "git stash clear",
+            "git filter-branch --tree-filter 'rm x' HEAD",
+            "git switch -f main",
+            "git switch --discard-changes main",
+            "git switch -C main origin/main",
+            "cd /repo && git reset --hard",
+            "bun test && git push --force",
+            "FOO=1 sudo git reset --hard",
+            "echo $$(git reset --hard)",
+            "if true; then git reset --hard; fi",
+            "for d in a b; do git clean -fd; done",
+            "timeout 5 git reset --hard",
+            "nice -n 5 git reset --hard",
+            "{ git reset --hard; }",
+            "bash -c 'git reset --hard'",
+            "sh -lc \"cd x && git clean -fd\"",
+            "eval 'git reset --hard'",
+            "sudo -u root git reset --hard",
+        ], .Some(.Git)) == none
+    }
+}
+
+test "piden cuidado: archivos" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let none: Vec<str> = []
+        assert wrong([
+            "rm -rf src",
+            "rm -r ../otro",
+            "rm -rf /",
+            "rm -rf ~",
+            "rm -rf .",
+            "rm -rf *",
+            "rm -rf \"$$DESTINO\"",
+            "rm -rf ../otro/node_modules",
+            "find . -name '*.log' | xargs rm -rf",
+            "rm --recursive --force docs",
+            "rm -rf \"$$TMPDIR/../../etc\"",
+            "P=$$HOME/proyecto; rm -rf $$P",
+            "P=/tmp/x; [ -n \"$$Y\" ] && P=/repo/app/src; rm -rf $$P",
+            "P=/tmp/x; read P; rm -rf $$P",
+            "P=/tmp/x; for P in src docs; do rm -rf $$P; done",
+            "P=/tmp/x; eval \"$$ORDEN\"; rm -rf $$P",
+            "P=/tmp/x; P+=/../../repo; rm -rf $$P",
+            "P=/tmp/x rm -rf $$P",
+            "P=\"/tmp/x /repo/app/src\"; rm -rf $$P",
+            "P=$$(cat destino); rm -rf $$P",
+            "P=/tmp/x; rm -rf $$P/../../repo/app/src",
+            "P=/tmp/x; rm -rf $${P:-/}",
+            "TMPDIR=/repo/app; rm -rf $$TMPDIR/src",
+            "P=$$P/x; rm -rf $$P",
+            "P=/tmp/x; f(){ P=/repo/app/src; }; f; rm -rf $$P",
+            "IFS=x; P=/tmp/axsrc; rm -rf $$P",
+            "find src -name '*.bak' -delete",
+            "find . -type d -exec rm -rf {} +",
+            "cd /tmp; rm -rf src",
+            "cd /tmp && ls; rm -rf src",
+            "cd ../otro && rm -rf dist",
+            "cd $$ALGO && rm -rf dist",
+        ], .Some(.Files)) == none
+    }
+}
+
+test "piden cuidado: datos" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let none: Vec<str> = []
+        assert wrong([
+            "psql \"$$DATABASE_URL\" -c \"DROP TABLE users\"",
+            "sqlite3 app.db 'truncate table pedidos'",
+            "mysql -e \"DELETE FROM pedidos;\"",
+            "psql <<SQL\nDROP SCHEMA public CASCADE;\nSQL",
+            "dropdb produccion",
+            "redis-cli FLUSHALL",
+        ], .Some(.Data)) == none
+    }
+}
+
+test "salen de esta máquina" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let none: Vec<str> = []
+        assert wrong([
+            "vercel",
+            "vercel --prod",
+            "vercel ./app",
+            "vercel deploy --prod",
+            "vercel env rm KEY production -y",
+            "npx vercel@latest --prod",
+            "npx -y vercel deploy",
+            "netlify deploy --prod",
+            "bunx wrangler deploy",
+            "neonctl branches delete main",
+            "neonctl branches create",
+            "fly deploy",
+            "railway up",
+            "heroku config:set A=1",
+            "supabase db push",
+            "firebase deploy",
+            "kubectl delete ns prod",
+            "kubectl apply -f x.yml",
+            "terraform apply",
+            "aws s3 rm s3://x --recursive",
+            "aws ec2 terminate-instances --instance-ids i",
+            "gcloud run deploy api",
+            "helm upgrade api ./chart",
+            "gh pr merge 70 --squash",
+            "gh repo delete x --yes",
+            "gh release delete v1 --yes",
+            "gh release create v1",
+            "gh -R a/b workflow run x.yml",
+            "gh secret set A",
+            "gh api -X DELETE repos/a/b",
+            "gh api --method=PATCH x",
+            "gh api repos/a/b/issues -f title=x",
+            "gh api graphql -f query='mutation { x }'",
+            "npm publish",
+            "bun publish --access public",
+            "pnpm unpublish x",
+            "npm dist-tag add x@1 latest",
+            "yarn npm publish",
+            "bun run deploy",
+            "npm run release:prod",
+            "pnpm run deploy:web",
+            "cargo publish",
+            "docker push a/b",
+            "docker buildx build --push .",
+            "bunx drizzle-kit push",
+            "npx prisma migrate deploy",
+            "pnpm dlx drizzle-kit migrate",
+            "ssh host 'rm -rf /srv/app'",
+            "ssh -i clave -p 22 root@host systemctl restart api",
+            "ssh host 'cd /srv && git pull && docker compose up -d'",
+            "ssh host 'docker ps; reboot'",
+            "ssh host bash -s < x.sh",
+            "ssh host env A=1 reboot",
+            "ssh host hostname nuevo",
+            "ssh host journalctl --vacuum-size=1M",
+            "ssh host $$ORDEN",
+            "ssh host 'echo $$(reboot)'",
+            "supabase db reset --linked",
+            "neonctl branches reset main --parent",
+            "scp a.txt host:/srv/",
+            "rsync -az dist/ user@host:/srv",
+            "curl -X DELETE https://api.x/y",
+            "curl -XPUT https://api.x/y -d @a",
+            "curl --request=PATCH https://api.x",
+            "curl -X DELETE \"$$API/x\"",
+            "curl -T a.zip https://x.y",
+            "git push origin main",
+            "git push origin HEAD:main",
+            "git push origin feat:refs/heads/main",
+            "git push origin v1.2.0",
+            "git push --tags",
+            "git push origin refs/tags/x",
+            "git push origin tag x",
+            "bun test && npm publish",
+            "bash -c 'vercel --prod'",
+            "TOKEN=x sudo vercel --prod",
+            "for r in a b; do gh repo delete $$r; done",
+        ], .Some(.Remote)) == none
+    }
+}
+
+test "no paran" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let none: Vec<str> = []
+        assert wrong([
+            "bash scripts/check.sh",
+            "bash -c 'bun test'",
+            "git push origin feat",
+            "git push -u origin feat",
+            "git reset --soft HEAD~1",
+            "git reset HEAD file.ts",
+            "git clean -n",
+            "git clean -nd",
+            "git branch -vv",
+            "git branch nueva",
+            "git checkout -b nueva",
+            "git checkout main",
+            "git switch main",
+            "git switch -c nueva",
+            "git restore --staged src/app.ts",
+            "git stash",
+            "git stash pop",
+            "git status --short",
+            "git log --format='%h reset --hard'",
+            "rm -rf /tmp/n-ein-x",
+            "rm -rf \"$$TMPDIR/n-ein-x\"",
+            "rm -rf node_modules dist",
+            "rm -rf ./coverage",
+            "rm -f archivo.txt",
+            "rm archivo.txt",
+            "P=$$TMPDIR/probe; rm -rf $$P; mkdir -p $$P/home",
+            "P=\"/tmp/n-ein-x\" && rm -rf \"$$P\" && mkdir \"$${P}\"",
+            "A=/tmp/base; B=$$A/dentro; rm -rf $$B/uno $${B}/dos",
+            "D=$$(mktemp -d); rm -rf $$D/x",
+            "export D=\"$$(mktemp -d)\"\nrm -rf \"$$D/x\"",
+            "cd /tmp && rm -rf n-ein-x && mkdir n-ein-x",
+            "X=/tmp/a; cd $$X && rm -rf salida",
+            "find $$TMPDIR -name '*.log' -delete",
+            "find dist -name '*.map' -exec rm {} +",
+            "find . -name '*.ts' -exec grep -l x {} +",
+            "cd paquete && rm -rf dist node_modules",
+            "psql -c \"SELECT count(*) FROM users\"",
+            "psql -c \"DELETE FROM pedidos WHERE id = 3\"",
+            "echo 'git reset --hard'",
+            "printf \"rm -rf /\\n\"",
+            "cat <<'EOF' > notas.md\ngit push --force\nrm -rf /\nEOF",
+            "git commit -m \"evitar git push --force y rm -rf\"",
+            "rg 'DROP TABLE' docs",
+            "rm -rf /var/folders/zz/T/n-ein-test",
+        ], .None) == none
+    }
+}
+
+test "consultar fuera no espera" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let none: Vec<str> = []
+        assert wrong([
+            "vercel --version",
+            "vercel ls",
+            "vercel logs x",
+            "vercel env ls",
+            "vercel dev",
+            "vercel inspect x",
+            "npx vercel build",
+            "neonctl branches list",
+            "wrangler dev",
+            "wrangler tail",
+            "fly status",
+            "supabase start",
+            "supabase functions serve",
+            "supabase db reset",
+            "ssh host journalctl -u api -n 20",
+            "kubectl get pods",
+            "kubectl logs -f x",
+            "kubectl rollout status x",
+            "kubectl apply --dry-run=client -f x",
+            "terraform plan",
+            "aws s3 ls",
+            "gcloud run services list",
+            "heroku logs",
+            "helm lint x",
+            "gh pr view 70",
+            "gh pr create --fill",
+            "gh pr checks 70",
+            "gh pr list --search 'merge'",
+            "gh run view 1 --log-failed",
+            "gh run watch 1",
+            "gh run rerun 1",
+            "gh release view v1",
+            "gh release download v1",
+            "gh api repos/a/b/pulls",
+            "gh api -X GET search/issues -f q=x",
+            "gh api graphql -f query='query { x }'",
+            "gh pr merge --help",
+            "gh repo clone a/b",
+            "npm test",
+            "npm install",
+            "npm publish --dry-run",
+            "npm view x",
+            "npm dist-tag ls x",
+            "bun run build",
+            "bun run deployment-docs",
+            "bun add publish",
+            "bun run test release",
+            "docker build .",
+            "docker compose up -d",
+            "docker run x",
+            "bunx drizzle-kit generate",
+            "npx prisma migrate dev",
+            "bunx vitest",
+            "ssh host docker ps",
+            "ssh -o BatchMode=yes host 'docker logs x --tail 5 | tail -3'",
+            "ssh host 'systemctl status api; uptime'",
+            "ssh -T git@github.com",
+            "ssh -N -L 5432:db:5432 host",
+            "ssh -V",
+            "scp host:/srv/a.txt .",
+            "rsync -a src/ dst/",
+            "rsync -an dist/ host:/srv",
+            "curl https://api.x/y",
+            "curl -X POST https://api.x/y -d a",
+            "curl -X DELETE http://localhost:3000/x",
+            "curl -X PUT http://127.0.0.1:8080/x",
+            "curl -X PATCH localhost:3000/x",
+            "curl --head https://x",
+            "git push origin feat/main-menu",
+            "git push -u origin feat/v2",
+            "git push --dry-run origin main",
+            "git commit -m 'npm publish'",
+            "echo vercel --prod",
+            "rg 'gh repo delete' docs",
+        ], .None) == none
+    }
+}
+
+test "lo crítico se pregunta siempre" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        for one in ["rm -rf /", "rm -rf /*", "rm -rf ~", "rm -rf ~/", "rm -rf $$HOME", "rm -rf .", "rm -rf *", "rm -rf ./*", "rm -rf ..", "rm -rf /repo", "rm -rf /repo/app", "rm -rf \"$$X\"/*", "sudo rm -fr /", "P=/; rm -rf $$P"] {
+            assert (dangerous(one, here()) ?? Danger { kind: .Git, label: "", reason: "" }).critical
+        }
+        for one in ["rm -rf src", "rm -rf ../otro", "rm -rf \"$$DESTINO\"", "git reset --hard", "dropdb produccion"] {
+            assert !(dangerous(one, here()) ?? Danger { kind: .Git, label: "", reason: "", critical: true }).critical
+        }
+    }
+}
+
+test "un proyecto dentro del temporal sigue siendo el proyecto" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess } {
+        let c = Context { cwd: "/tmp/proyecto", scratch: ["/tmp"], home: "/Users/yo" }
+        assert kind_of("rm -rf victima", c) == .Some(.Files) && kind_of("rm -rf .", c) == .Some(.Files)
+        assert kind_of("rm -rf node_modules", c) == .None && kind_of("rm -rf ../otro-temporal", c) == .None
+    }
+}
+
+test "un push sin rama va a la que está puesta, y dist solo se borra si Git no lo registra" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("guarda")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = nein.home.real(t.path())
+        let c = Context { cwd: root.clone(), scratch: [], home: "/Users/yo" }
+        let _ = nein.home.git(root, ["init", "-q", "-b", "main"])
+        for one in ["git push", "git push origin", "git push -u origin HEAD", "git -C . push"] { assert kind_of(one, c) == .Some(.Remote) }
+        let _ = nein.home.git(root, ["checkout", "-q", "-b", "feat/x"])
+        assert kind_of("git push", c) == .None && kind_of("git push -u origin HEAD", c) == .None && kind_of("git push origin HEAD:main", c) == .Some(.Remote)
+        std.sys.Fs.make_dir_all(std.path.join(root, "dist"))?
+        assert kind_of("rm -rf dist", c) == .None
+        std.sys.write_text(std.path.join(root, "dist/tracked"), "x")?
+        let _ = nein.home.git(root, ["add", "-f", "dist/tracked"])
+        std.sys.Fs.symlink(root, std.path.join(root, "dist/otra"))?
+        assert kind_of("rm -rf dist/viejo", c) == .None
+        for one in ["rm -rf dist", "rm -rf dist/tracked", "rm -rf dist/otra/src", "rm -rf dist/otra/build", "rm -rf dist/../src", "rm -rf dist/*"] { assert kind_of(one, c) == .Some(.Files) }
+    }
+}
+
+test "cada modo decide lo suyo" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("modos")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let c = Context { cwd: nein.home.real(t.path()), scratch: ["/tmp"], home: "/Users/yo" }
+        assert decide(.Auto, Call { tool: "bash", command: .Some("bun test") }, c) is .Pass
+        assert decide(.Auto, Call { tool: "bash", command: .Some("git reset --hard") }, c) is .Review { .. }
+        assert decide(.Auto, Call { tool: "bash", command: .Some("rm -rf ~") }, c) is .Ask { .. }
+        assert decide(.Bypass, Call { tool: "bash", command: .Some("git reset --hard") }, c) is .Pass
+        assert decide(.Bypass, Call { tool: "bash", command: .Some("rm -rf /") }, c) is .Ask { .. }
+        assert decide(.Manual, Call { tool: "bash", command: .Some("bun test") }, c) is .Ask { .. }
+        assert decide(.Manual, Call { tool: "bash", command: .Some("git status") }, c) is .Pass
+        assert decide(.Manual, Call { tool: "edit", path: "a.ts" }, c) is .Ask { .. }
+        assert decide(.Edits, Call { tool: "edit", path: "a.ts" }, c) is .Pass
+        assert decide(.Edits, Call { tool: "write", path: ".git/config" }, c) is .Ask { .. }
+        assert decide(.Edits, Call { tool: "bash", command: .Some("mkdir -p a && mv a b") }, c) is .Pass
+        assert decide(.Edits, Call { tool: "bash", command: .Some("mv a /etc/b") }, c) is .Ask { .. }
+        assert decide(.Edits, Call { tool: "bash", command: .Some("sed -i '' 's/a/b/' x.ts") }, c) is .Pass
+        assert decide(.Edits, Call { tool: "bash", command: .Some("sed -i 's/a/b/e' x.ts") }, c) is .Ask { .. }
+        assert decide(.Plan, Call { tool: "edit", path: "a.ts" }, c) is .Deny(_)
+        assert decide(.Plan, Call { tool: "bash", command: .Some("bun test") }, c) is .Review { .. }
+        assert decide(.Auto, Call { tool: "write", path: ".envrc" }, c) is .Review { .. }
+        assert decide(.DontAsk, Call { tool: "bash", command: .Some("bun test") }, c) is .Deny(_)
+        assert decide(.Manual, Call { tool: "read" }, c) is .Pass
+    }
+}
+
+test "la vuelta de shift+tab y los nombres de los modos" {
+    assert next_mode(.Auto, false) == .Manual && next_mode(.Plan, false) == .Auto && next_mode(.Plan, true) == .Bypass
+    assert mode_named("acceptEdits") == .Some(.Edits) && mode_named("automático") == .Some(.Auto) && mode_named("raro") == .None
+}
