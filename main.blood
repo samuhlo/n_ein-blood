@@ -1,0 +1,17 @@
+// =============================================================================
+// [FLOW] ENTRADA DE NEIN
+// Por ahora solo dice su versión: el port va por tareas en docs/work/.
+// =============================================================================
+namespace nein
+
+const VERSION: str = "0.1.0"
+
+pub fn version_line() -> str { "nein $VERSION (blood)\n" }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(version_line())?
+}
+
+test "dice su versión" {
+    assert version_line() == "nein 0.1.0 (blood)\n"
+}

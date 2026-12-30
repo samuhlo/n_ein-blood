@@ -1,0 +1,5 @@
+Package {
+    name: "nein"
+    version: "0.1.0"
+    entry: "nein.main"
+}

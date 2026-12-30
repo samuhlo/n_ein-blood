@@ -1,0 +1,9 @@
+#!/bin/sh
+# [FLOW] BLOOD DEL PROYECTO -> Usa siempre el compilador fijado y la caché propia.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd -P)
+"$root/scripts/toolchain.sh"
+version=$(sed -n 's/^version=//p' "$root/toolchain.lock")
+export BLOOD_TOOLCHAIN=local
+export BLOOD_CACHE_DIR="${N_EIN_BLOOD_CACHE:-$HOME/.cache/n_ein-blood}"
+exec "$root/.toolchain/$version/blood" "$@"
