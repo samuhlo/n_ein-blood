@@ -21,6 +21,7 @@ fn follow(h: nein.home.Home, action: str) -> u8 needs { nein.home.World, http.Cl
         "previewer:review" => previewer(h.clone(), ["review"])
         "work" => work(h, ["open"])
         "doctor" => nein.setup.doctor(h, [], color)
+        "update" => nein.setup.update(h, [])
         "restore" => {
             let _ = try std.sys.Stdio.write_out("\n  Volver de ${nein.front.version_of(h)} a ${nein.setup.previous(h)}.\n  ¿Seguir? [s/N] ")
             // Volver atrás exige un sí explícito.
@@ -70,6 +71,7 @@ pub fn start(h: nein.home.Home, o: Options) -> u8 needs { nein.home.World, http.
         .Setup => nein.setup.run(h, nein.front.tree(h), VERSION, o.rest, colors(h) && std.sys.Stdio.is_tty(1))
         .Work => work(h, o.rest)
         .Previewer => previewer(h.clone(), o.rest)
+        .Update => nein.setup.update(h, o.rest)
         .Doctor => nein.setup.doctor(h, o.rest, colors(h) && std.sys.Stdio.is_tty(1))
         .Restore => nein.setup.back(h, o.rest)
         .Uninstall => nein.setup.uninstall(h, o.rest)

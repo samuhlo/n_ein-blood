@@ -108,7 +108,7 @@ pub fn open_away(h: nein.home.Home, d: Doc) -> str needs { std.sys.Process } {
     let label = "revisor · ${nein.home.base(d.repo)}/${if d.chain.is_empty() { d.branch.clone() } else { d.chain.clone() }}"
     for tab in nein.js.list(list, "tabs") { if nein.js.text(tab, "label") == label { let _ = herdr(h, ["tab", "focus", nein.js.text(tab, "tab_id")]); return "// 003 REVISOR · enfocada la pestaña «$label» de Herdr" } }
     if quoted(h.program).is_empty() || quoted(d.repo).is_empty() { return manual }
-    let made = herdr(h, ["tab", "create", "--workspace", h.var("HERDR_WORKSPACE_ID"), "--cwd", d.repo.clone(), "--label", label.clone(), "--focus", "--env", "N_EIN_BLOOD_HOME=${h.root}", "--env", "N_EIN_CHANNEL=${h.channel}"])
+    let made = herdr(h, ["tab", "create", "--workspace", h.var("HERDR_WORKSPACE_ID"), "--cwd", d.repo.clone(), "--label", label.clone(), "--focus", "--env", "N_EIN_BLOOD_HOME=${h.root}", "--env", "N_EIN_BLOOD_CHANNEL=${h.channel}"])
     let pane = nein.js.text(nein.js.child(made, "root_pane"), "pane_id")
     if pane.is_empty() { return manual }
     let _ = herdr(h, ["pane", "run", pane, "exec ${quoted(h.program)} previewer open --project ${quoted(d.repo)}$chain"])

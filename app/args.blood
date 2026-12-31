@@ -5,12 +5,12 @@
 // =============================================================================
 namespace nein.app
 
-pub const VERSION: str = "0.1.0"
+pub const VERSION: str = "0.1.0-alpha.1"
 
 pub struct Usage { pub why: str }
 
 @derive(Copy, Eq)
-pub enum Verb { Home, Tui, Print, Login, Logout, Version, Help, Mock, Previewer, Work, Setup, Doctor, Restore, Uninstall, Demo, Check }
+pub enum Verb { Home, Tui, Print, Login, Logout, Version, Help, Mock, Previewer, Work, Setup, Update, Doctor, Restore, Uninstall, Demo, Check }
 
 pub struct Options {
     pub verb: Verb = .Home
@@ -38,6 +38,7 @@ nein-blood -p \"encargo\"        hace un encargo sin interfaz y escribe la respu
 nein-blood login | logout      entra o sale de ChatGPT (logout --olvidar borra también el registro)
 nein-blood previewer           la revisión de esta rama: review, open, status, stop, handoff
 nein-blood work                el encargo: status, sessions, check, publish, open, design
+nein-blood update              baja la última versión publicada (--dry-run enseña el plan)
 nein-blood setup | doctor      instala, y comprueba lo instalado
 nein-blood restore | uninstall vuelve a la versión anterior, o desinstala el programa
 nein-blood --demo | --check    una sesión guionizada, sin cuenta · prueba que el motor abre
@@ -56,6 +57,7 @@ fn verb_named(name: str) -> Option<Verb> {
         "previewer" => .Some(.Previewer)
         "work" => .Some(.Work)
         "setup" => .Some(.Setup)
+        "update" => .Some(.Update)
         "doctor" => .Some(.Doctor)
         "restore" => .Some(.Restore)
         "uninstall" => .Some(.Uninstall)
@@ -69,7 +71,7 @@ pub fn parse(args: Vec<str>) -> Options fails { Usage } {
     while at < args.len() {
         let arg = args[at].clone()
         at += 1
-        if o.verb is .Previewer | .Work | .Setup | .Doctor | .Restore | .Uninstall | .Mock {
+        if o.verb is .Previewer | .Work | .Setup | .Update | .Doctor | .Restore | .Uninstall | .Mock {
             // La carpeta del proyecto vale igual detrás del verbo.
             if arg == "--project" && at < args.len() { o.project = args[at].clone(); at += 1 } else { o.rest.push(arg) }
             continue
@@ -123,5 +125,7 @@ test "los argumentos se entienden o se rechazan" {
     let w = parse(["work", "check", "--criterion", "T1", "--", "bun", "test"])?
     assert w.rest == ["check", "--criterion", "T1", "--", "bun", "test"]
     assert parse(["tui", "--permission-mode", "raro"])?.bad_mode
+    let u = parse(["update", "--dry-run"])?
+    assert u.verb == .Update && u.rest == ["--dry-run"]
     assert (try parse(["--nada"])).is_err() && (try parse(["--session"])).is_err()
 }

@@ -69,7 +69,7 @@ fn index(h: nein.home.Home, graph: str) -> str needs { std.sys.Fs, std.sys.Proce
 
 pub fn child_env(h: nein.home.Home, session: str) -> Vec<str> {
     let env = h.env.clone()
-    let set = [("TMPDIR", h.tmp.clone()), ("N_EIN_SYSTEM_TMPDIR", h.system_tmp.clone()), ("NEIN", h.program.clone()), ("N_EIN_SESSION_ID", session.clone()), ("N_EIN_BLOOD_HOME", h.root.clone()), ("N_EIN_CHANNEL", h.channel.clone())]
+    let set = [("TMPDIR", h.tmp.clone()), ("N_EIN_SYSTEM_TMPDIR", h.system_tmp.clone()), ("NEIN", h.program.clone()), ("N_EIN_SESSION_ID", session.clone()), ("N_EIN_BLOOD_HOME", h.root.clone()), ("N_EIN_BLOOD_CHANNEL", h.channel.clone())]
     for (key, value) in set { env = env.set(key, value) ?? h.env.clone() }
     let out: Vec<str> = []
     for one in env.entries_bytes() { out.push("${std.text.from_utf8_lossy(one.key)}=${std.text.from_utf8_lossy(one.value)}") }

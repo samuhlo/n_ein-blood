@@ -191,7 +191,8 @@ fn Report.step(mut r: Report, label: str, detail: str) needs { std.sys.Stdio } {
 
 fn Report.failed(mut r: Report, label: str, why: str) needs { std.sys.Stdio } { say("  ${r.p.fg(nein.ui.CONCRETE, "✗")} ${r.p.fg(nein.ui.CONCRETE, nein.text.pad(label, 10))} ${r.p.fg(nein.ui.STRUCTURE, "${r.done + 1}/${r.total}")}  ${r.p.fg(nein.ui.MUTED, why)}") }
 
-fn tilde(h: nein.home.Home, path: str) -> str { nein.home.short(path, h.cwd, h.user) }
+/// Con `~`, nunca relativa: el instalador suele correr desde la carpeta personal.
+fn tilde(h: nein.home.Home, path: str) -> str { nein.home.short(path, "/", h.user) }
 
 pub fn run(h: nein.home.Home, source: str, version: str, rest: Vec<str>, color: bool) -> u8 needs { nein.home.World } {
     let channel = "preview"
