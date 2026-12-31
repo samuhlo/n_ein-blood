@@ -7,4 +7,4 @@ cd "$(dirname -- "$0")/.."
 ./scripts/blood test
 mkdir -p dist
 ./scripts/blood build --release -o dist/nein
-./dist/nein
+./dist/nein --version

@@ -6,7 +6,7 @@ namespace nein.app
 /// 0 si terminó, 1 si falló.
 pub fn print(h: nein.home.Home, o: nein.run.Opening, prompt: str, json: bool) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll } fails { std.sys.IoError } {
     let code: u8 = 0
-    nein.run.host(h, o, false) { mut poller, p =>
+    nein.run.host(h, o, false) { mut _poller, p =>
         let _ = std.sys.Poll.batch_capacity()
         p.desk.with { d => d.waiting.push(prompt.clone()) }
         let _ = p.orders.send(.Go)

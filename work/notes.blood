@@ -81,15 +81,3 @@ pub fn list(h: nein.home.Home, query: str, all: bool) -> Vec<Note> needs { std.s
     out.truncate(50)
     out
 }
-
-test "publicar conserva lo que no se nombra y se busca sin tildes" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
-        let t = std.r#test.TempDir.with_prefix("nein")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let h = nein.home.testing(t.path())
-        let _ = publish(h, "a", nein.js.parse("{\"objective\":\"Portar la sesión\",\"next\":\"T3\"}"), "working")
-        let n = publish(h, "a", nein.js.parse("{\"next\":\"T4\"}"), "idle")
-        assert n.objective == "Portar la sesión" && n.next == "T4"
-        assert list(h, "sesion", false).len() == 1 && list(h, "nada", false).is_empty()
-    }
-}

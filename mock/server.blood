@@ -249,8 +249,3 @@ pub fn serve(l: std.os.Fd, base: str, shared: std.sync.Mutex<State>) needs { std
         crew.drain_with { move one => std.tasks.Task.join_ok(move one) }
     }
 }
-
-/// Para probar la comprobación de un token sin servidor.
-pub fn sample_token(issuer: str, client: str, nonce: str, now: i64) -> str { id_token(issuer, client, nonce, now) }
-
-pub fn sample_keys() -> str { "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k1\",\"e\":\"AQAB\",\"n\":\"${b64(std.text.from_hex(KEY_N) ?? [])}\"}]}" }

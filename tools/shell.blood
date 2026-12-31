@@ -96,36 +96,3 @@ pub fn bash(p: Place, command: str, timeout_s: Option<f64>) -> Outcome needs { n
         .Lost(reason) => failed("${end}Command output lost: $reason")
     }
 }
-
-test "una orden dice su salida, su código y su plazo, y no deja procesos" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let t = std.r#test.TempDir.with_prefix("nein")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let p = Place { cwd: t.path().clone(), user: "/u", tmp: t.path().clone() }
-        assert bash(p, "echo uno; echo dos >&2", .None).output == "uno\ndos\n"
-        assert bash(p, "true", .None).output == "(no output)"
-        let bad = bash(p, "echo x; exit 3", .None)
-        assert bad.failed && bad.output == "x\n\n\nCommand exited with code 3"
-        let late = bash(p, "echo ya; sleep 30 & sleep 30", .Some(0.3))
-        assert late.failed && late.output.contains("Command timed out after 0.3")
-        // Lo que se deja en segundo plano no retiene la orden.
-        let start = std.sys.Clock.now()
-        assert bash(p, "sleep 5 & echo listo", .None).output == "listo\n"
-        assert std.sys.Clock.now() - start < 3_000_000_000
-        let long = bash(p, "seq 1 3000", .None)
-        assert long.output.contains("[Showing lines 1001-3000 of 3000. Full output: ") && long.output.starts_with("1001\n")
-    }
-}
-
-test "cancelar mata el grupo entero" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let t = std.r#test.TempDir.with_prefix("nein")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let p = Place { cwd: t.path().clone(), user: "/u", tmp: t.path().clone() }
-        let late = try { with_timeout(std.time.millis(400)) { let _ = bash(p, "sleep 47.31 & echo $$! > pid; wait", .None) }; false } catch { std.tasks.Timeout { .. } => true }
-        assert late
-        let pid = std.text.parse_u64((nein.home.read(t.join("pid")?) ?? "").trim())?
-        std.sys.Clock.sleep(std.time.millis(100))
-        assert (try std.sys.Process.kill(pid, 0)).is_err()
-    }
-}

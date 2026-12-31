@@ -6,6 +6,9 @@
 // =============================================================================
 namespace nein.ui
 
+/// Una pregunta con plazo.
+fn Session.limit_ask(mut s: Session, ms: i64) { if ms > 0 { let n = s.asks.len() - 1; s.asks[n].deadline = s.now + ms } }
+
 struct Cell { glyph: str, style: str }
 
 const COLORS: [(str, str); 17] = [

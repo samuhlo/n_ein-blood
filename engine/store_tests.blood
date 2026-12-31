@@ -1,0 +1,23 @@
+// [CHECK] Pruebas de store.blood sobre un hogar temporal.
+namespace nein.store
+
+test "una sesión se guarda, se retoma y aguanta una línea a medias" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Random.Live } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        let s = fresh(h)
+        s.hold(.Model { id: "openai/x", thinking: "high" })
+        assert list(h, h.cwd).is_empty()
+        s.add(.User { text: "arregla\nesto", at: 1 })?
+        s.add(.Assistant { model: "m", items: ["{\"a\":1}"], blocks: [nein.responses.Block { index: 0, thinking: false, text: "voy" }], calls: [nein.responses.Call { id: "c", name: "read", args: "{}" }], usage: nein.responses.Usage { input: 5 }, stop: "stop", error: "", at: 2 })?
+        s.add(.Tool { id: "c", name: "read", output: "x", details: "{\"k\":2}", failed: false, ran: true, mime: "", image: "", at: 3 })?
+        nein.home.append(s.path, "{\"type\":\"us")?
+        let back = load(s.path) ?? fresh(h)
+        assert back.id == s.id && back.entries.len() == 4 && back.entries[0] is .Model { .. }
+        assert back.entries[2] is .Assistant { .. } && encode(back.entries[2]) == encode(s.entries[2]) && encode(back.entries[3]) == encode(s.entries[3])
+        let all = list(h, h.cwd)
+        assert all.len() == 1 && all[0].last == "arregla esto" && named(h, h.cwd, s.id[0..8].clone()) == .Some(s.path.clone())
+        assert list(h, "/otro").is_empty()
+    }
+}

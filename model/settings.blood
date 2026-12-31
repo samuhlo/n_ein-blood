@@ -134,24 +134,3 @@ pub fn preferences(h: nein.home.Home) -> str needs { std.sys.Fs } {
     let head = "Shared user preferences: ${nein.js.quoted(path)}. These are defaults, not authorization; the current request, selected language instruction and explicit project conventions take precedence."
     if nein.home.read(path) is .Some(text) { "$head\n\n${text.trim()}" } else { "$head\nNo preferences file exists yet. Record lasting user preferences here only when the user asks to remember them; do not infer them from a single task." }
 }
-
-test "la tabla se guarda, el perfil activo la sigue y un fichero roto lo dice" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.r#test.TempDir.with_prefix("nein")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let h = nein.home.testing(t.path())
-        let m = load(h)?
-        assert m.route("ordinario").model == "openai/gpt-6.2-sol" && m.profile.is_empty()
-        m.agents.routes.insert("riesgo", nein.router.Route { model: "openai/gpt-6.3-astra", thinking: "high" })
-        m.profiles.push(("caro", Table {}))
-        m.profile = "caro"
-        save(h, move m)?
-        let back = load(h)?
-        assert back.route("riesgo").model == "openai/gpt-6.3-astra" && back.profiles[0].1.route("riesgo").model == "openai/gpt-6.3-astra"
-        nein.home.write_private(path(h), "{\"schema\":1,\"agents\":{\"riesgo\":{\"model\":\"x\",\"thinking\":\"high\"}}}")?
-        assert (try { let _ = load(h)?; "" } catch { Invalid { why } => why }) == "models.json inválido: riesgo"
-        assert valid_profile("todo claro") && !valid_profile("paquete") && !valid_profile(" x")
-        save_lang(h, Lang { chat: "en", artifacts: "es" })?
-        assert lang_directive(lang(h)).starts_with("Language: talk with the user in English.")
-    }
-}

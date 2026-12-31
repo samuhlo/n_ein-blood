@@ -41,6 +41,8 @@ nein work                el encargo: status, sessions, check, publish, open, des
 nein setup | doctor      instala, y comprueba lo instalado
 nein restore | uninstall vuelve a la versión anterior, o desinstala el programa
 
+nein --demo              una sesión guionizada, sin cuenta; nein --check prueba que el motor abre
+
 Opciones: --project RUTA · --model ID · --thinking NIVEL · --permission-mode MODO
           --dangerously-skip-permissions · --view VISTA --once · --no-intro · --version"
 

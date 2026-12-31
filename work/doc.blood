@@ -101,11 +101,6 @@ pub fn section(content: str, titles: [str]) -> str {
     std.text.join(out, "\n").trim()
 }
 
-pub fn title(content: str) -> str {
-    for line in nein.text.clean(content).split("\n") { if line.starts_with("# ") { return line[2..].clone().replace("**", "").replace("`", "").trim() } }
-    "WORK.md"
-}
-
 /// Todo menos el registro: lo que se lee para retomar.
 pub fn live(content: str) -> str {
     let out: Vec<str> = []
@@ -155,8 +150,6 @@ pub fn label(text: str) -> str {
     let (key, name) = parts(text)
     if key.is_empty() { name } else { "$key · $name" }
 }
-
-pub fn waiting_for(text: str) -> str { if nein.re.groups(WAITING, text) is .Some(g) { g[1].trim() } else { "" } }
 
 // -----------------------------------------------------------------------------
 // QUÉ DOCUMENTO
@@ -331,10 +324,10 @@ test "se lee la cabecera, las tareas y por dónde va" {
     let h = header(SAMPLE)
     assert h.status == .Active && h.branch == "feat/x" && h.objective == "hacer · algo" && h.tests == "`bun test`"
     let all = tasks(SAMPLE)
-    assert all.len() == 4 && all[1].state == .Waiting && all[3].state == .Dropped && waiting_for(all[1].text) == "Samu"
+    assert all.len() == 4 && all[1].state == .Waiting && all[3].state == .Dropped
     let f = focus(all)
     assert f.done == 1 && f.total == 3 && (f.current ?? all[0].clone()).index == 3 && label(all[2].text) == "T3 · Seguir" && parts(all[1].text).1 == "Revisar"
-    assert title(SAMPLE) == "Un encargo" && !live(SAMPLE).contains("largo") && section(SAMPLE, ["Asks", "Pedidos"]) == "- P1"
+    assert !live(SAMPLE).contains("largo") && section(SAMPLE, ["Asks", "Pedidos"]) == "- P1"
 }
 
 test "el documento es el de la rama y sus casillas se marcan" {

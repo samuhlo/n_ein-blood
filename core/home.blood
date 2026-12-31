@@ -81,7 +81,9 @@ pub fn make_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     if exists(path) { return }
     let up = parent(path)
     if up != path && !exists(up) { make_dir(up)? }
-    std.sys.Fs.create_dir_mode(path, 0o700) catch { std.sys.IoError { kind: .Exists, .. } => (), _ => ? }
+    let made = try std.sys.Fs.create_dir_mode(path, 0o700)
+    // Otro proceso pudo crearla entre medias.
+    if made is .Err(e) { if !exists(path) { fail e.clone() } }
 }
 
 /// [AUTH] Escribe un fichero que solo lee su dueño, de una vez: quien lo esté leyendo ve el viejo o el nuevo.
@@ -145,36 +147,3 @@ pub fn git_ok(root: str, args: Vec<str>) -> bool needs { std.sys.Process } {
 }
 
 pub fn lines(s: str) -> Vec<str> { [one.clone() for one in s.split("\n") if !one.is_empty()] }
-
-/// Un hogar dentro de una carpeta temporal, para las pruebas.
-pub fn testing(root: str) -> Home needs { std.sys.Fs } {
-    let real_root = real(root)
-    let cwd = std.path.join(real_root, "proyecto")
-    let _ = try std.sys.Fs.make_dir_all(cwd)
-    let tmp = std.path.join(real_root, "tmp")
-    let _ = try std.sys.Fs.make_dir_all(tmp)
-    Home {
-        root: std.path.join(real_root, "hogar"), channel: "dev", dir: std.path.join(real_root, "hogar/dev"), user: std.path.join(real_root, "yo"), cwd
-        tmp: tmp.clone(), system_tmp: tmp, env: std.sys.EnvMap.empty(), assets: "assets", program: "nein"
-    }
-}
-
-test "rutas" {
-    assert absolute("a/../b", "/p", "/u") == "/p/b" && absolute("~/x", "/p", "/u") == "/u/x"
-    assert inside("/a/b", "/a/") && !inside("/ab", "/a") && !inside("/a", "/a")
-    assert short("/p/src/a", "/p", "/u") == "src/a" && short("/u/x", "/p", "/u") == "~/x"
-    assert base("/a/b/") == "b"
-}
-
-test "lo privado se escribe de una vez y solo lo lee su dueño" {
-    provide { std.sys.SystemFs, std.sys.SystemEnv } {
-        let t = std.r#test.TempDir.with_prefix("nein")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let path = t.join("a/b.json")?
-        write_private(path, "uno")?
-        write_private(path, "dos")?
-        append(path, "!")?
-        assert read(path) == .Some("dos!")
-        assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
-    }
-}

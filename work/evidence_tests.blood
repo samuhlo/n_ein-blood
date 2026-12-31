@@ -1,0 +1,23 @@
+// [CHECK] Pruebas de evidence.blood sobre un hogar temporal.
+namespace nein.evidence
+
+test "una comprobación vale mientras el código no cambie, y marcar la tarea no la invalida" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        let _ = nein.home.git(h.cwd, ["init", "-q", "-b", "feat/x"])
+        let doc = "${h.cwd}/docs/work/a.md"
+        std.sys.Fs.make_dir_all("${h.cwd}/docs/work")?
+        std.sys.write_text(doc, "# A\n\nEstado: activo · Rama: feat/x\n\n## Tareas\n\n- [ ] T1 · Uno\n- [ ] T2 · Dos\n")?
+        std.sys.write_text("${h.cwd}/a.txt", "1")?
+        let e = check(h, "T1", ["grep", "1", "a.txt"], 10)?
+        assert e.exit == 0 && nein.home.read(e.log) == .Some("1\n")
+        assert records(h)[0].1 == "verified"
+        assert (try check(h, "T", ["true"], 10)).is_err()
+        let _ = check(h, "T2", ["false"], 10)?
+        assert summary(h) == "comprobaciones: 1 verificadas · 0 obsoletas · 1 fallidas"
+        std.sys.write_text("${h.cwd}/a.txt", "2")?
+        assert summary(h).contains("0 verificadas · 1 obsoletas")
+    }
+}

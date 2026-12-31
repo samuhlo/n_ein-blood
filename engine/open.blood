@@ -13,6 +13,8 @@ pub struct Opening {
     pub bypass: bool = false
     /// `--permission-mode` con un nombre que no existe.
     pub bad_mode: bool = false
+    /// La sesión guionizada de `--demo`.
+    pub demo: bool = false
 }
 
 /// Dónde está CodeGraph: el que diga el entorno, el del PATH o el que instala n_ein.
@@ -102,6 +104,7 @@ fn start(h: nein.home.Home, p: nein.engine.Port, o: Opening) -> Engine needs { n
 
 /// El motor entero, hasta `Quit`. `first`: un encargo que ya espera en la cola.
 pub fn serve(h: nein.home.Home, p: nein.engine.Port, b: nein.jobs.Board, o: Opening) needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    if o.demo { demo(p); return }
     let e = start(h, p, o)
     p.tell(.Commands(e.commands()))
     p.tell(.History { stats: e.stats(), events: told(e.session.entries) })

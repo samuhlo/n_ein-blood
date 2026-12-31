@@ -75,9 +75,6 @@ fn Session.open_ask(mut s: Session, q: nein.engine.Question) {
     s.front_ask()
 }
 
-/// Para las pruebas: una pregunta con plazo.
-fn Session.limit_ask(mut s: Session, ms: i64) { if ms > 0 { let n = s.asks.len() - 1; s.asks[n].deadline = s.now + ms } }
-
 fn Session.front_ask(mut s: Session) {
     if s.asks.is_empty() || s.asks[0].since > 0 { return }
     s.asks[0].since = s.now

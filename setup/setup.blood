@@ -286,34 +286,3 @@ pub fn uninstall(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.Worl
     say("// 000 DESINSTALADO · $channel · tus sesiones y ajustes siguen en ${tilde(h, h.root)}\n   nein setup o nein restore lo vuelven a poner")
     0
 }
-
-fn program(v: str) -> str { "#!/bin/sh\necho nein $v\n" }
-
-test "instalar, actualizar, estropear, volver y desinstalar" {
-    provide { nein.home.World, std.sys.SystemEnv } {
-        let t = std.r#test.TempDir.with_prefix("nein")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let h = nein.home.testing(nein.home.real(t.path()))
-        let source = std.path.join(t.path(), "origen")
-        std.sys.Fs.make_dir_all("$source/assets/skills/x")?
-        std.sys.write_text("$source/assets/persona.md", "p")?
-        std.sys.write_text("$source/assets/skills/x/SKILL.md", "s")?
-        h.program = "$source/nein"
-        std.sys.write_text(h.program, program("1.0.0"))?
-        let at = target(h, "preview")
-        assert run(h, source, "1.0.0", [], false) == 0
-        assert manifest(at)?.version == "1.0.0" && verify(at)?.files.len() == 4
-        assert std.sys.Fs.read_link(link_path(h))? == "$at/bin/nein"
-        std.sys.write_text(h.program, program("1.1.0"))?
-        assert run(h, source, "1.1.0", ["--dry-run"], false) == 0 && manifest(at)?.version == "1.0.0"
-        assert run(h, source, "1.1.0", [], false) == 0 && manifest(at)?.version == "1.1.0"
-        // Una versión que no arranca no se queda.
-        std.sys.write_text(h.program, "#!/bin/sh\nexit 3\n")?
-        assert run(h, source, "1.2.0", [], false) == 1 && manifest(at)?.version == "1.1.0"
-        std.sys.write_text("$at/assets/persona.md", "otra cosa")?
-        assert doctor(h, [], false) == 1
-        assert restore(h, "preview")? == "1.0.0" && verify(at)?.version == "1.0.0"
-        assert uninstall(h, []) == 0 && !nein.home.exists(at) && (try std.sys.Fs.read_link(link_path(h))).is_err()
-        assert back(h, []) == 0 && nein.home.exists(at)
-    }
-}

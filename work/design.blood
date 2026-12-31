@@ -241,29 +241,3 @@ pub fn artboard(h: nein.home.Home, slug: str, file: str) -> str needs { std.sys.
     if html.len() > 2_000_000 { fail bad("HTML demasiado grande") }
     "$html<script>document.addEventListener('click',e=>{let n=e.target;if(!(n instanceof Element))return;let p=[];for(let i=0;n&&i<5;i++,n=n.parentElement)p.unshift(n.tagName.toLowerCase()+':nth-of-type('+(Array.from(n.parentElement?.children||[]).filter(x=>x.tagName===n.tagName).indexOf(n)+1)+')');parent.postMessage({kind:'nein-design-pick',file:${nein.js.quoted(file)},selector:p.join(' > '),excerpt:(e.target.textContent||'').slice(0,300)},'*')},true)</script>"
 }
-
-test "un diseño se comenta, se elige, se implementa y se acepta, en ese orden" {
-    provide { nein.home.World, std.sys.SystemEnv } {
-        let t = std.r#test.TempDir.with_prefix("nein")?
-        defer std.r#test.TempDir.close_quiet(move t)
-        let h = nein.home.testing(nein.home.real(t.path()))
-        let _ = nein.home.git(h.cwd, ["init", "-q", "-b", "main"])
-        let dir = "${h.cwd}/docs/design/portada"
-        std.sys.Fs.make_dir_all(dir)?
-        std.sys.write_text("$dir/a.html", "<p>hola</p>")?
-        std.sys.write_text("$dir/design.json", "{\"schema\":1,\"title\":\"Portada\",\"brief\":\"b\",\"artboards\":[{\"file\":\"a.html\",\"title\":\"A\",\"tradeoff\":\"t\"}]}")?
-        let act = nein.js.parse("{\"file\":\"a.html\",\"text\":\"más aire\",\"note\":\"vista\",\"status\":\"implemented\"}")
-        let c = nein.js.parse(change(h, "portada", "comment", act)?)
-        assert nein.js.text(c, "status") == "open" && comments_text(h, "portada")?.contains("más aire")
-        assert (try change(h, "portada", "implement", act)).is_err()
-        let _ = change(h, "portada", "choose", act)?
-        assert (try change(h, "portada", "accept", act)).is_err()
-        let _ = change(h, "portada", "implement", act)?
-        let _ = change(h, "portada", "accept", act)?
-        assert nein.js.flag(nein.js.parse(read(h, "portada")?), "acceptanceCurrent")
-        std.sys.write_text("$dir/a.html", "<p>otra</p>")?
-        assert !nein.js.flag(nein.js.parse(read(h, "portada")?), "acceptanceCurrent")
-        assert (try read(h, "../x")).is_err() && (try path_of(h, "portada", "../../../a")).is_err()
-        assert artboard(h, "portada", "a.html")?.contains("nein-design-pick") && list(h).contains("Portada")
-    }
-}

@@ -64,7 +64,7 @@ pub fn letter_for(h: nein.home.Home, id: str) -> Option<Letter> needs { std.sys.
     if !safe_id(id) { return .None }
     let text = nein.home.read(letter_path(h, id)) ?? return .None
     let _ = try std.sys.Fs.remove(letter_path(h, id))
-    let l = std.json.decode<Letter>(text) catch { _ => return .None }
+    let l = std.json.decode<Letter>(text) catch { std.json.Bad { .. } => return .None }
     // Fuera de plazo quien la mandó ya dijo que no llegó: aceptarla ahora la duplicaría.
     if nein.home.now_ms() - l.at > ANSWER_MS { .None } else { .Some(l) }
 }

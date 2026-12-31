@@ -19,11 +19,6 @@ pub fn hits(pattern: str, s: str) -> bool {
     if compile(pattern) is .Some(m) { regex.is_match(m, s) } else { false }
 }
 
-/// Si el patrón compila: para comprobarlos todos en los tests.
-pub fn compiles(pattern: str) -> bool {
-    if lookaround(pattern) { (try regex.compile_pcre(pattern)).is_ok() } else { compile(pattern).is_some() }
-}
-
 /// El texto de cada grupo de la primera coincidencia; el 0 es la coincidencia entera y un grupo ausente, vacío.
 pub fn groups(pattern: str, s: str) -> Option<Vec<str>> {
     let m = compile(pattern) ?? return .None

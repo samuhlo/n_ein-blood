@@ -26,7 +26,7 @@ fn origin(h: nein.home.Home) -> str { h.var("N_EIN_SESSION_ID") }
 fn key_of(r: nein.review.Range, chain: str) -> str { if chain.is_empty() { r.name() } else { "chain:$chain" } }
 
 pub fn reviewer_item(h: nein.home.Home) -> nein.front.Item needs { std.sys.Fs, std.sys.Process } {
-    let r = nein.review.here(h.cwd) catch { _ => return front_item("no disponible", "") }
+    let r = nein.review.here(h.cwd) catch { nein.review.Trouble { .. } => return front_item("no disponible", "") }
     let d = nein.review.read_doc(h, r.repo, r.name()) ?? nein.review.Doc {}
     if d.active() is .Some(_) { return front_item("revisando", "previewer:open") }
     if d.latest_done() is .Some(done) { if done.head_sha == r.head_sha { let n = d.threads("").count { t => t.current() }; return front_item(if n == 0 { "sin hallazgos" } else { nein.text.plural(n, "vigente", "vigentes") }, "previewer:open") } }
@@ -71,7 +71,7 @@ fn in_turn(h: nein.home.Home, q: nein.review.Request) -> Option<nein.review.Run>
             one.waited = true
         }
         loop {
-            std.tasks.sleep(std.time.millis(1000)) catch { _ => () }
+            let _ = try std.tasks.sleep(std.time.millis(1000))
             let d = nein.review.read_doc(h, q.range.repo, key) ?? return .None
             if std.tasks.scope_cancelled() { let _ = try nein.review.change_doc(h, q.range.repo, key, { mut doc => if doc.holds(me.pid, q.asked) { doc.queued = .None } }); return .None }
             if !d.holds(me.pid, q.asked) { return .None }

@@ -67,14 +67,14 @@ pub fn grep(p: Place, q: Query) -> Outcome needs { std.sys.Fs, std.tasks.Tasks }
     if !nein.home.is_dir(root) {
         if (try std.sys.Fs.read(root)) is .Ok(bytes) { scan(m, std.text.from_utf8_lossy(bytes), nein.home.base(root), q.context, most, mut out) }
     } else {
+        let not = q.glob.starts_with("!")
+        let shape = if not { q.glob[1..].clone() } else { q.glob.clone() }
         let w = walk.Walk.new(walk.Options { hidden: true, ..walk.Options.from_strs([root.clone()]) })
         while w.next() is .Some(e) {
             if out.more || std.tasks.scope_cancelled() { break }
             if !(e.kind is .File) { continue }
             let rel = e.rel.to_str_lossy()
             if !q.glob.is_empty() {
-                let not = q.glob.starts_with("!")
-                let shape = if not { q.glob[1..].clone() } else { q.glob.clone() }
                 if glob_hits(shape, rel) == not { continue }
             }
             let bytes = std.sys.Fs.read_os(e.path) ?? continue

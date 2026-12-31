@@ -1,0 +1,115 @@
+// =============================================================================
+// [UI] DEMO
+// Una sesión guionizada, sin cuenta ni inferencia. Sirve para ver en la terminal
+// de verdad, por SSH y en Herdr, cómo se mueve la interfaz. Cualquier encargo
+// reproduce el mismo turno.
+// =============================================================================
+namespace nein.run
+
+const DEMO_THINKING: str = "Miro cómo se compone el aviso de versión y dónde se recorta."
+const DEMO_ANSWER: str = "## // 001 Qué cambia
+
+El aviso ya no se corta en 80 columnas: `wrapParts` lo parte por sus separadores y la segunda línea va con la misma sangría. El menú **no se mueve**, porque el alto de la cabecera se reserva antes de pintar.
+
+- el corte cae siempre en ` · `, nunca a media palabra
+- con una sola parte no hay segunda línea
+
+```go
+func notice(parts []string, width int) []string {
+\t// Parte por los separadores, sin cortar una palabra.
+\treturn wrapParts(parts, \" · \", width-4)
+}
+```
+
+| ancho | líneas | menú |
+|---|---|---|
+| 120 | 1 | fila 9 |
+| 80 | 2 | fila 9 |
+
+## // 002 Cómo comprobarlo
+
+`go test ./cmd/n-ein -run TestHome` pasa con el caso de 80 columnas."
+
+struct Act { name: str, args: str, output: str, details: str = "", takes: i64 }
+
+fn demo_acts() -> Vec<Act> {
+    let diff = nein.js.obj()
+    diff.str("diff", " 41 func notice(parts []string, width int) []string {\n-42 \treturn []string{center(strings.Join(parts, \" · \"), width)}\n+42 \treturn wrapParts(parts, \" · \", width-4)\n 43 }")
+    [
+        Act { name: "read", args: "{\"path\":\"go/cmd/n-ein/ui.go\",\"offset\":30,\"limit\":60}", output: std.text.repeat("línea\n", 60), takes: 500 }
+        Act { name: "read", args: "{\"path\":\"go/cmd/n-ein/ui_test.go\"}", output: std.text.repeat("línea\n", 140), takes: 400 }
+        Act { name: "grep", args: "{\"pattern\":\"wrapParts\"}", output: "go/cmd/n-ein/ui.go:88:func wrapParts(parts []string, sep string, width int) []string {\ngo/cmd/n-ein/update.go:41:\thead := wrapParts(parts, total)", takes: 300 }
+        Act { name: "edit", args: "{\"path\":\"go/cmd/n-ein/ui.go\"}", output: "Successfully replaced text in go/cmd/n-ein/ui.go.", details: diff.end(), takes: 600 }
+        Act { name: "bash", args: "{\"command\":\"go test ./cmd/n-ein -run TestHome\"}", output: "ok  \tn_ein/cmd/n-ein\t0.412s", takes: 2_200 }
+    ]
+}
+
+/// Espera, o dice que se interrumpió.
+fn demo_wait(p: nein.engine.Port, ms: i64) -> bool needs { std.sys.Clock } {
+    let until = nein.home.now_ms() + ms
+    while nein.home.now_ms() < until {
+        if p.stops.try_recv().is_ok() { return false }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+    true
+}
+
+/// El texto llega por trozos de pocas palabras, con alguna ráfaga, como de un proveedor.
+fn demo_stream(p: nein.engine.Port, thinking: bool, text: str) -> bool needs { std.sys.Clock } {
+    let words = text.split(" ")
+    let at: u64 = 0
+    while at < words.len() {
+        let end = nein.text.least(at + (if at % 11 == 6 { 14 } else { 3 }), words.len())
+        let part = "${std.text.join(words.slice(at, end), " ")}${if end < words.len() { " " } else { "" }}"
+        p.tell(if thinking { .Thinking { block: 0, text: part } } else { .Text { block: 0, text: part } })
+        at = end
+        if !demo_wait(p, 70) { return false }
+    }
+    p.tell(.Message { blocks: [nein.responses.Block { index: 0, thinking, text: text.clone() }], stop: "stop", error: "" })
+    true
+}
+
+fn demo_turn(p: nein.engine.Port, turn: u64) -> bool needs { std.sys.Clock, std.sys.Random } {
+    p.tell(.Route { model: "demo/guion", thinking: "medium", job: "ordinario" })
+    if !demo_wait(p, 900) || !demo_stream(p, true, DEMO_THINKING) { return false }
+    let acts = demo_acts()
+    for i in 0..acts.len() {
+        let id = "demo-$turn-$i"
+        p.tell(.ToolStart { id: id.clone(), name: acts[i].name.clone(), args: acts[i].args.clone() })
+        if !demo_wait(p, acts[i].takes) { return false }
+        p.tell(.ToolEnd { id, name: acts[i].name.clone(), output: acts[i].output.clone(), details: acts[i].details.clone(), failed: false, ran: true })
+        if !demo_wait(p, 250) { return false }
+    }
+    let _ = p.select("¿Dejo también el test?", ["sí, con el caso de 80 columnas — añade el test que lo reproduce", "no, solo el arreglo", "enséñame antes el diff"])
+    demo_wait(p, 600) && demo_stream(p, false, DEMO_ANSWER)
+}
+
+/// Hace crecer el contexto con cada encargo, para ver el medidor avanzar y avisar.
+fn demo_stats(turn: u64) -> nein.engine.Stats { nein.engine.Stats { model: "nein/auto", thinking: "medium", context_percent: nein.text.least(96, 8 + 17 * turn).to_i64() } }
+
+/// El motor de la demo, hasta que se sale.
+fn demo(p: nein.engine.Port) needs { std.sys.Clock, std.sys.Random } {
+    p.status("mode", nein.gate.mode_label(.Auto, "es"))
+    p.tell(.History { stats: demo_stats(0), events: [] })
+    let turn: u64 = 0
+    loop {
+        match p.orders.recv() ?? .Quit {
+            .Quit => break
+            .Go => {
+                let asked = p.desk.with { d => { d.busy = true; std.mem.take(mut d.waiting) } }
+                if asked.is_empty() { p.desk.with { d => d.busy = false }; continue }
+                while p.stops.try_recv().is_ok() {}
+                for one in asked { p.tell(.User(one.clone())) }
+                p.tell(.Queue([]))
+                turn += 1
+                let whole = demo_turn(p, turn)
+                p.desk.with { d => d.busy = false }
+                p.tell(.Stats(demo_stats(turn)))
+                p.tell(.Settled { aborted: !whole })
+            }
+            .NewSession => { turn = 0; p.tell(.History { stats: demo_stats(0), events: [] }) }
+            _ => ()
+        }
+    }
+    p.tell(.Exited(""))
+}

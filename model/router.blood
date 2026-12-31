@@ -161,7 +161,7 @@ pub fn next(state: Option<State>, pending: Pending, asked: bool, text: str) -> S
 }
 
 test "todos los patrones compilan" {
-    for one in [OPEN, TOGETHER, DOCS_ONLY, RISK, MECHANICAL, MIXED_WRITE, LOGIC, IMPLEMENTATION] { assert nein.re.compiles(one) }
+    for one in [OPEN, TOGETHER, DOCS_ONLY, RISK, MECHANICAL, MIXED_WRITE, LOGIC, IMPLEMENTATION] { assert nein.re.compile(one).is_some() || (try regex.compile_pcre(one)).is_ok() }
 }
 
 test "cada petición a su clase" {

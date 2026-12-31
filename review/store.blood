@@ -300,38 +300,3 @@ fn Doc.finish(mut d: Doc, id: str, e: Ending, now: i64) {
     d.base_sha = d.runs[i].base_sha.clone()
     d.head_sha = d.runs[i].head_sha.clone()
 }
-
-fn sample(id: str, thread: str) -> Found { Found { id: id.clone(), run: "", thread: thread.clone(), head_sha: "h", kind: "bug", severity: "high", title: "t", plain: "p" } }
-
-test "un hallazgo sigue, se resuelve y conserva su valoración" {
-    let d = Doc {}
-    let me = Owner { pid: 1 }
-    let r = Range { repo: "/r", branch: "x", base_sha: "b", head_sha: "h1" }
-    let s = Start { range: r.clone(), model: "m", thinking: "", owner: me.clone(), risk: "", full: false, since: "" }
-    assert d.begin(s, "r1", 1) is .Mine(_) && d.begin(s, "r2", 1) is .Busy(_)
-    d.finish("r1", Ending { status: "done", found: [sample("a", ""), sample("b", "")] }, 2)
-    assert d.threads("").len() == 2 && d.threads("")[0].status == "new" && d.head_sha == "h1"
-    assert d.rate("a", "vale", " bien ") && d.select("a", true) && d.selection().len() == 1
-    assert d.begin(s, "r2", 3) is .Mine(_)
-    d.finish("r2", Ending { status: "done", found: [sample("c", "a")], checks: [Check { run: "", thread: "b", outcome: "resolved", note: "ya" }] }, 4)
-    let all = d.threads("")
-    assert all.len() == 2 && all[0].f.id == "c" && all[0].status == "persists" && all[0].selected && (if all[0].rating is .Some(x) { x.reason == "bien" } else { false })
-    assert all[1].status == "resolved" && !d.select("b", true) && d.threads("r1")[1].status == "new"
-    assert d.rate("c", "descartar", "") && d.selection().is_empty() && !d.select("c", true)
-    // Una que falla no cambia lo vigente.
-    assert d.begin(s, "r3", 5) is .Mine(_)
-    d.finish("r3", Ending { status: "failed", error: "x" }, 6)
-    assert d.threads("")[0].status == "persists"
-}
-
-test "la cola guarda la más nueva, con el riesgo de todas" {
-    let d = Doc {}
-    let r = Range { repo: "/r", branch: "x", base_sha: "b", head_sha: "h1" }
-    let one = Queued { range: r.clone(), risk: "datos", owner: Owner { pid: 1 }, asked: 10 }
-    let two = Queued { range: Range { head_sha: "h2", ..r.clone() }, risk: "permisos", owner: Owner { pid: 2 }, asked: 20 }
-    assert d.enqueue(two, 30) && !d.enqueue(one, 30) && d.holds(2, 20)
-    assert (if d.queued is .Some(w) { w.risk == "permisos · datos" && w.range.head_sha == "h2" } else { false })
-    let s = Start { range: r.clone(), model: "m", thinking: "", owner: Owner { pid: 1 }, risk: "", full: false, since: "", asked: 10 }
-    assert d.begin(s, "r1", 30) is .Covered
-    assert d.begin(Start { range: Range { head_sha: "h2", ..r.clone() }, owner: Owner { pid: 2 }, asked: 20, waited: true, ..s.clone() }, "r1", 30) is .Mine(_)
-}

@@ -5,7 +5,7 @@ namespace nein.run
 fn play(h: nein.home.Home, o: Opening, ui: bool, prompts: Vec<str>, drive: (nein.engine.Event, nein.engine.Port) -> ()) -> Vec<nein.engine.Event>
     needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll } fails { std.sys.IoError } {
     let seen: Vec<nein.engine.Event> = []
-    host(h, o, ui) { mut poller, p =>
+    host(h, o, ui) { mut _poller, p =>
         let _ = std.sys.Poll.batch_capacity()
         for text in prompts {
             p.desk.with { d => d.waiting.push(text.clone()) }

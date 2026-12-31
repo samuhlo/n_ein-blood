@@ -50,6 +50,17 @@ fn mock(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World, std.sy
     0
 }
 
+/// Abre el motor con todo lo que lleva una sesión y lo cierra: prueba que esta instalación puede, sin
+/// terminal ni modelo.
+fn ready(h: nein.home.Home) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll } fails { std.sys.IoError } {
+    let found: u64 = 0
+    nein.run.host(h, nein.run.Opening {}, false) { mut _poller, p =>
+        while (try p.out.recv()).ok() is .Some(ev) { if ev is .Commands(list) { found = list.len(); break } }
+    }?
+    std.sys.Stdio.write_out("sesión lista: $found comandos\n")?
+    if found > 0 { 0 } else { 70 }
+}
+
 pub fn start(h: nein.home.Home, o: Options) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Tty, std.sys.Signals } fails { std.sys.IoError } {
     match o.verb {
         .Home => {
@@ -73,6 +84,8 @@ pub fn start(h: nein.home.Home, o: Options) -> u8 needs { nein.home.World, http.
             let open = opening(h, o) catch { Usage { why } => { std.sys.Stdio.eprintln("[ERR] :: NO_SESSION :: reason: $why"); return 66 } }
             print(with_scratch(h.clone()), open, o.prompt, o.json)?
         }
-        _ => { std.sys.Stdio.eprintln(HELP); 64 }
+        .Demo => session(with_scratch(h.clone()), nein.run.Opening { demo: true })?
+        .Check => ready(with_scratch(h.clone()))?
+        .Version | .Help => 0
     }
 }

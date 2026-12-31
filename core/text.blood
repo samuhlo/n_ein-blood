@@ -286,15 +286,6 @@ pub fn drop_last(s: str) -> str {
     s[0..at].clone()
 }
 
-/// Recorta por caracteres y acaba en puntos suspensivos.
-pub fn clip(s: str, room: u64) -> str {
-    if room == 0 { return "" }
-    if runes(s) <= room { return s.clone() }
-    let out = limit_runes(s, room - 1)
-    out.push("…")
-    out
-}
-
 /// Corta por caracteres y deja dicho que se cortó.
 pub fn cut_note(s: str, limit: u64) -> str {
     if runes(s) <= limit { s.clone() } else { "${limit_runes(s, limit)}…[cut]" }
@@ -335,17 +326,6 @@ pub fn fold(s: str) -> str {
 
 pub fn first_line(s: str) -> str { if s.split("\n").get_view(0) is .Some(line) { line.trim() } else { "" } }
 
-/// Miles con punto, como en castellano.
-pub fn thousands(n: u64) -> str {
-    let raw = "$n"
-    let out = ""
-    for i in 0..raw.len() {
-        if i > 0 && (raw.len() - i) % 3 == 0 { out.push(".") }
-        out.push(raw[i..i + 1])
-    }
-    out
-}
-
 pub fn after(s: str, prefix: str) -> str { if s.starts_with(prefix) { s[prefix.len()..].clone() } else { s.clone() } }
 
 pub fn last_of(s: str, sep: str) -> str {
@@ -376,7 +356,7 @@ test "lo hostil se quita antes de pintar" {
 
 test "auxiliares de texto" {
     assert fold("Añade SESIÓN") == "anade sesion"
-    assert clip("abcdef", 4) == "abc…" && drop_last("añ") == "a"
+    assert drop_last("añ") == "a"
     assert line_count("a\nb\n\n") == 2 && last_line("a\n b  c \n\n") == "b c"
-    assert thousands(1234567) == "1.234.567" && plural(1, "a", "b") == "1 a"
+    assert plural(1, "a", "b") == "1 a"
 }

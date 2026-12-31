@@ -1,0 +1,55 @@
+// [CHECK] Qué viaja al modelo y qué se retira.
+namespace nein.context
+
+fn did(id: str, name: str, args: str) -> nein.store.Entry {
+    .Assistant { model: "m", items: ["{\"type\":\"reasoning\",\"id\":\"r$id\"}", "{\"type\":\"function_call\",\"id\":\"fc_$id\",\"call_id\":\"$id\",\"name\":\"$name\"}"], blocks: [], calls: [nein.responses.Call { id: id.clone(), name: name.clone(), args: args.clone() }], usage: nein.responses.Usage { input: 100, output: 10 }, stop: "stop", error: "", at: 0 }
+}
+
+fn got(id: str, name: str, output: str) -> nein.store.Entry { .Tool { id: id.clone(), name: name.clone(), output: output.clone(), details: "", failed: false, ran: true, mime: "", image: "", at: 0 } }
+
+test "otro modelo no recibe el razonamiento, y una llamada sin resultado lo lleva" {
+    let entries: Vec<nein.store.Entry> = [.User { text: "hola", at: 0 }, did("a", "read", "{}")]
+    let own = input(entries, "m")
+    assert own.len() == 4 && own[1].contains("reasoning") && own[3].contains("ended before this tool")
+    let other = input(entries, "n")
+    assert other.len() == 3 && !other[1].contains("fc_a") && other[1].contains("\"call_id\":\"a\"")
+}
+
+test "la primera edición retira lo explorado y un commit, las lecturas" {
+    let big = std.text.repeat("x", 2000)
+    let entries: Vec<nein.store.Entry> = [
+        .User { text: "u", at: 0 },
+        did("1", "grep", "{\"pattern\":\"foo\"}"), got("1", "grep", big),
+        did("2", "read", "{\"path\":\"src/a.ts\"}"), got("2", "read", big),
+        did("3", "read", "{\"path\":\"AGENTS.md\"}"), got("3", "read", big),
+        did("4", "bash", "{\"command\":\"bun test\"}"), got("4", "bash", big),
+        did("5", "edit", "{\"path\":\"src/a.ts\"}"), got("5", "edit", "ok"),
+    ]
+    let first = retirements(entries, "", "", "/p")
+    assert first.len() == 1 && first[0].0 == "1" && first[0].1.contains("at the first edit: grep foo returned 2000 chars")
+    let at_commit = retirements(entries, "abcdef0123", "", "/p")
+    assert at_commit.len() == 2 && at_commit[1].0 == "2" && at_commit[1].1.contains("commit abcdef0")
+    entries.push(.Retire { id: "1", text: "nota" })
+    assert retirements(entries, "", "", "/p").is_empty()
+    assert input(entries, "m").any({ item => item.contains("nota") })
+}
+
+test "del documento de trabajo queda solo la última lectura" {
+    let big = std.text.repeat("x", 2000)
+    let doc = "{\"path\":\"docs/work/a.md\"}"
+    let entries: Vec<nein.store.Entry> = [did("1", "read", doc), got("1", "read", big), did("2", "read", doc), got("2", "read", big), did("3", "bash", "{\"command\":\"git commit\"}"), got("3", "bash", "ok")]
+    let out = retirements(entries, "abcdef0", "/p/docs/work/a.md", "/p")
+    assert out.len() == 1 && out[0].0 == "1" && out[0].1.contains("superseded")
+}
+
+test "compactar conserva lo último y cuenta de nuevo" {
+    let big = std.text.repeat("x", 60_000)
+    let entries: Vec<nein.store.Entry> = [.User { text: "primero", at: 0 }, did("1", "bash", "{}"), got("1", "bash", big), .User { text: "segundo", at: 0 }, did("2", "read", "{\"path\":\"b\"}"), got("2", "read", big), did("3", "bash", "{}"), got("3", "bash", big)]
+    let at = cut_point(entries)
+    assert at == 4
+    assert transcript(entries, at).contains("[User]: segundo") && transcript(entries, at).contains("## Goal")
+    entries.push(.Compaction { summary: "RESUMEN", keep: at, before: 1, after: 1 })
+    let sent = input(entries, "m")
+    assert sent[0].contains("RESUMEN") && sent.len() == 7 && !sent.any({ item => item.contains("primero") })
+    assert tokens(entries) > 25_000
+}

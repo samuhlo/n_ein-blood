@@ -43,7 +43,7 @@ fn runner(h: nein.home.Home, errands: std.sync.Channel<Errand>, done: std.sync.C
 }
 
 fn reviewer_line(h: nein.home.Home, root: str, seen: bool) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let r = nein.review.here(root) catch { _ => return .Reviewer { text: "", active: false } }
+    let r = nein.review.here(root) catch { nein.review.Trouble { .. } => return .Reviewer { text: "", active: false } }
     let d = nein.review.read_doc(h, r.repo, r.name()) ?? return .Reviewer { text: "", active: false }
     let active = (if d.active() is .Some(one) { one.owner.alive() } else { false }) || d.queued.is_some()
     .Reviewer { text: nein.review.rail_text(d, nein.home.now_ms(), seen || active), active }

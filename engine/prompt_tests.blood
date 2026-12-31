@@ -1,0 +1,25 @@
+// [CHECK] Pruebas de prompt.blood sobre un hogar temporal.
+namespace nein.prompt
+
+test "las skills se leen, la del proyecto manda y una petición se expande y se reconoce" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        h.assets = std.path.join(t.path(), "assets")
+        std.sys.Fs.make_dir_all("${h.assets}/skills/uno")?
+        std.sys.Fs.make_dir_all("${h.assets}/skills/dos")?
+        std.sys.Fs.make_dir_all("${h.cwd}/.agents/skills/uno")?
+        std.sys.write_text("${h.assets}/skills/uno/SKILL.md", "---\nname: uno\ndescription: \"De: serie\"\n---\n\nCuerpo")?
+        std.sys.write_text("${h.assets}/skills/dos/SKILL.md", "---\nname: dos\ndescription: Dos\ndisable-model-invocation: true\n---\nCuerpo")?
+        assert skills(h).len() == 2 && skills(h)[1].description == "De: serie" && skills(h)[0].manual
+        std.sys.write_text("${h.cwd}/.agents/skills/uno/SKILL.md", "---\nname: uno\ndescription: Del proyecto\n---\nOtro cuerpo")?
+        std.sys.write_text("${h.cwd}/AGENTS.md", "Reglas de la casa")?
+        let all = skills(h)
+        let text = expand("/skill:uno haz\nesto", all)
+        assert text.contains("Otro cuerpo") && text.ends_with("</skill>\n\nhaz\nesto") && typed(text) == "/skill:uno haz\nesto"
+        assert expand("/skill:nada x", all) == "/skill:nada x"
+        let prompt = build(h, nein.settings.Lang {}, all, false)
+        assert prompt.contains("Reglas de la casa") && prompt.contains("Del proyecto") && !prompt.contains("<name>dos</name>") && !prompt.contains("CodeGraph")
+    }
+}

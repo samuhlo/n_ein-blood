@@ -187,7 +187,7 @@ fn keep_shots(h: nein.home.Home, copy: str, run: str, asked: Vec<ShotAsk>, mut r
         let path = std.path.normalize(std.path.join(copy, one.file))
         // BLINDAJE -> Un enlace sacaría del disco del usuario un archivo ajeno a la copia.
         if !nein.home.inside(nein.home.real(path), nein.home.real(copy)) { rejected.push("$label: no está en la copia (${one.file})"); continue }
-        let bytes = std.sys.Fs.read(path) catch { _ => { rejected.push("$label: no existe en la copia (${one.file})"); continue } }
+        let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { rejected.push("$label: no existe en la copia (${one.file})"); continue } }
         let kind = match nein.tools.image_kind(bytes) { "image/png" => "png", "image/jpeg" => "jpeg", "image/webp" => "webp", _ => "" }
         let why = if bytes.len() > SHOT_BYTES { "pesa más de 2 MB" } else if kind.is_empty() { "no es una imagen PNG, JPEG ni WebP" } else if out.len() >= MAX_SHOTS { "supera el máximo de $MAX_SHOTS capturas" }
             else if !nein.home.git(copy, ["ls-files", "--", one.file.clone()]).is_empty() && nein.home.git(copy, ["status", "--porcelain", "--", one.file.clone()]).is_empty() { "está versionada y sin cambios; no salió de esta revisión" } else { "" }
