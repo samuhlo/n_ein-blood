@@ -40,11 +40,15 @@ Siguiente: publicar 0.1.0-alpha.4; Samu prueba el puente de Claude con su cuenta
 - [x] T10 · Rutas con `@`: un solo sitio decide qué ruta nombra una herramienta, en el revisor y en los permisos de la sesión — `guard_tests`, `sandbox_tests`, `claude_tests` y sonda del revisor.
 - [x] T11 · Proveedor explícito, autor al retomar, imágenes del historial y esfuerzos de Claude — `engine/run_tests`, `model/claude_tests` y cuatro sondas.
 - [x] T12 · `u` instala lo anunciado, `enter` no se adelanta al aviso y `update` no retrocede — `front_tests`, `installer-e2e.sh` y dos sondas.
-- [ ] T13 · Publicar 0.1.0-alpha.4. Blocked by: T10, T11, T12.
+- [x] T14 · Segunda revisión (6 hallazgos sobre 9c80b56) y fuga por el Git de la copia, hallada al corregirlos — `bench_tests`, `sandbox_tests`, `engine/run_tests`, `setup_tests` y las sondas del revisor.
+- [ ] T15 · Revisión de T14 terminada y sin hallazgos abiertos. Blocked by: T14.
+- [ ] T13 · Publicar 0.1.0-alpha.4. Blocked by: T15.
 
 ## Registro
 
 31-12-2026: «Soluciona todo lo pendiente […] Saca la nueva alpha y avisame». Aplica los siete hallazgos de p_reviewer sobre 76e0371.
+
+31-12-2026: «no puedes ir sacando versiones, mientras esta el reviewer funcionando». La alpha.4 espera a la revisión; la regla queda en `docs/versiones.md`.
 
 31-12-2026, corrección de P5: «No aparece el aviso del update como en nein, ni le puedo dar a u desde el launcher ni nada». La alpha.1 y la alpha.2 no llevan el aviso: el primer salto a una versión que lo tenga se hace a mano.
 

@@ -19,7 +19,7 @@ bun run check && bun run build && bun test   # tipos, compilación, enlaces y da
 | `src/scripts/` | El semitono, la gota, los grabados y las teclas |
 | `src/styles/theme.css` | Color, letra, sellos y pestañas |
 
-La versión sale de `package.blood` y el fragmento de Blood, de `guard/permission.blood`. La tabla de permisos está escrita a mano: si cambia `decide`, cambia también `src/data/permissions.ts` y `usar/permisos.md`.
+La versión sale de `package.blood`, o de la etiqueta que se publica (`scripts/site.sh`), y el fragmento de Blood, de `guard/permission.blood`. La tabla de permisos está escrita a mano: si cambia `decide`, cambia también `src/data/permissions.ts` y `usar/permisos.md`.
 
 ## Decisiones de diseño
 
