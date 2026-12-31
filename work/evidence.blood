@@ -18,8 +18,8 @@ fn folder(h: nein.home.Home) -> str needs { std.sys.Fs } {
     h.path("evidence/${digest[0..16]}")
 }
 
-/// La identidad del código; vacía si no se puede certificar entero.
-pub fn fingerprint(cwd: str, omit: str) -> str needs { std.sys.Fs, std.sys.Process } {
+/// La identidad del código sin lo de `omit` (una carpeta acaba en `/`); vacía si no se puede certificar entero.
+pub fn fingerprint(cwd: str, omit: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
     let root = nein.work.project_root(cwd)
     let files = [one.clone() for one in nein.home.git(root, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).split("\0") if !one.is_empty()]
     if files.is_empty() || files.len() > MOST_FILES { return "" }
@@ -30,7 +30,7 @@ pub fn fingerprint(cwd: str, omit: str) -> str needs { std.sys.Fs, std.sys.Proce
     for file in files {
         let path = std.path.join(root, file)
         // Marcar una casilla no invalida el código.
-        if path == omit { continue }
+        if omit.any({ one => path == one || (one.ends_with("/") && path.starts_with(one)) }) { continue }
         hash.update(file)
         hash.update(b"\0")
         let .Ok(st) = (try std.sys.Fs.lstat(path)) else { hash.update(b"absent\0"); continue }
@@ -47,7 +47,7 @@ pub fn fingerprint(cwd: str, omit: str) -> str needs { std.sys.Fs, std.sys.Proce
 }
 
 /// Lo que se puede comprobar: los pedidos y las tareas del documento.
-fn criteria(doc: str) -> Vec<str> {
+pub fn criteria(doc: str) -> Vec<str> {
     let out: Vec<str> = []
     for line in nein.work.section(doc, ["Pedidos", "Asks", "Criterios", "Criteria"]).split("\n") {
         let text = nein.re.drop(r"^\s*[-*]\s+", line).trim()
@@ -57,7 +57,7 @@ fn criteria(doc: str) -> Vec<str> {
     out
 }
 
-fn text_of(e: Proof) -> str {
+pub fn text_of(e: Proof) -> str {
     let o = nein.js.obj()
     o.str("id", e.id)
     o.str("project", e.project)
@@ -83,7 +83,7 @@ pub fn check(h: nein.home.Home, wanted: str, command: Vec<str>, limit_s: u64) ->
     let id = nein.home.uuid()
     let log = std.path.join(folder(h), "$id.log")
     nein.home.write_private(log, "") catch { _ => fail Trouble { why: "no se pudo guardar la comprobación" } }
-    let e = Proof { id: id.clone(), project: nein.work.project_root(h.cwd), criterion: found[0].clone(), command: command.clone(), before: fingerprint(h.cwd, path), after: "", exit: -1, error: "", at: 0, log: log.clone() }
+    let e = Proof { id: id.clone(), project: nein.work.project_root(h.cwd), criterion: found[0].clone(), command: command.clone(), before: fingerprint(h.cwd, [path.clone()]), after: "", exit: -1, error: "", at: 0, log: log.clone() }
     let cmd = std.sys.command(command[0])
     for i in 1..command.len() { std.sys.arg(mut cmd, command[i]) }
     std.sys.in_dir(mut cmd, h.cwd)
@@ -96,7 +96,7 @@ pub fn check(h: nein.home.Home, wanted: str, command: Vec<str>, limit_s: u64) ->
         }
         child.abort()
     } else { e.error = "no se pudo ejecutar ${command[0]}" }
-    e.after = fingerprint(h.cwd, path)
+    e.after = fingerprint(h.cwd, [path.clone()])
     e.at = nein.home.now_ms()
     let _ = try nein.home.write_private(std.path.join(folder(h), "$id.json"), "${text_of(e)}\n")
     e
@@ -116,7 +116,7 @@ pub fn records(h: nein.home.Home) -> Vec<(Proof, str)> needs { std.sys.Fs, std.s
     all.sort_by { a, b => b.at.cmp(a.at) }
     let path = nein.work.active(h.cwd, h.var("N_EIN_WORK_DOC"))
     let asks = criteria(nein.home.read(path) ?? "")
-    let current = fingerprint(h.cwd, path)
+    let current = fingerprint(h.cwd, [path.clone()])
     let out: Vec<(Proof, str)> = []
     for e in all {
         if out.len() == 100 { break }

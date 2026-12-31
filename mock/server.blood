@@ -27,51 +27,8 @@ pub struct State {
     pub requests: Vec<str> = []
 }
 
-pub struct Http { method: str, path: str, query: str, auth: str, body: str }
-
-fn receive(fd: std.os.Fd) -> Option<Http> needs { std.sys.Net } {
-    let rx = std.bytes.Bytes.new()
-    let head: u64 = 0
-    let want: u64 = 0
-    loop {
-        if head == 0 {
-            let at = std.bytes.find(rx, 0, rx.len(), b"\r\n\r\n")
-            if at < rx.len() {
-                head = at + 4
-                let top = std.text.from_utf8_lossy(rx.view_range(0, at))
-                if nein.re.groups(r"(?i)content-length:\s*(\d+)", top) is .Some(g) { want = std.text.parse_u64(g[1]) ?? 0 }
-            }
-        }
-        if head > 0 && rx.len() >= head + want { break }
-        let got = std.sys.Net.recv_upto(fd, mut rx, 262_144) ?? return .None
-        if got == 0 { return .None }
-    }
-    let top = std.text.from_utf8_lossy(rx.view_range(0, head))
-    let words = nein.text.first_line(top).split(" ")
-    if words.len() < 2 { return .None }
-    let target = words[1].clone()
-    let at = target.find("?") ?? target.len()
-    let query = if at < target.len() { target[at + 1..].clone() } else { "" }
-    .Some(Http {
-        method: words[0].clone(), path: target[0..at].clone(), query
-        auth: if nein.re.groups(r"(?i)authorization:\s*Bearer\s+(\S+)", top) is .Some(g) { g[1].clone() } else { "" }
-        body: std.text.from_utf8_lossy(rx.view_range(head, head + want))
-    })
-}
-
 fn reply(fd: std.os.Fd, status: str, body: str) needs { std.sys.Net } {
     let _ = try std.sys.Net.send(fd, "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")
-}
-
-fn field(encoded: str, name: str) -> str {
-    for pair in encoded.split("&") {
-        if pair.starts_with("$name=") {
-            let out = ""
-            std.enc.push_percent_decode_form_lossy(mut out, pair[name.len() + 1..])
-            return out
-        }
-    }
-    ""
 }
 
 fn b64(s: [u8]) -> str { std.enc.base64_str(s, .UrlNoPad) }
@@ -210,32 +167,32 @@ fn answer(fd: std.os.Fd, body: str, shared: std.sync.Mutex<State>) needs { std.s
 
 fn attend(move fd: std.os.Fd, base: str, shared: std.sync.Mutex<State>) needs { std.sys.Net, std.sys.Clock } {
     defer std.sys.Net.close_quiet(move fd)
-    let .Some(req) = receive(fd) else { return }
+    let .Some(req) = nein.serve.receive(fd) else { return }
     let now = std.time.wall_ns() / 1_000_000_000
     match req.path {
         "/api/accounts/authorize" => {
             // Como si la persona aceptara al momento: vuelve a donde diga redirect_uri.
-            let back = field(req.query, "redirect_uri")
-            let state = field(req.query, "state")
-            shared.with { s => s.nonce = field(req.query, "nonce"); s.challenge = field(req.query, "code_challenge"); s.code = "codigo-1"; s.revoked = false }
+            let back = nein.serve.field(req.query, "redirect_uri")
+            let state = nein.serve.field(req.query, "state")
+            shared.with { s => s.nonce = nein.serve.field(req.query, "nonce"); s.challenge = nein.serve.field(req.query, "code_challenge"); s.code = "codigo-1"; s.revoked = false }
             let client = shared.with { s => s.client.clone() }
-            let denied = field(req.query, "login_hint") == "niega@example.com"
+            let denied = nein.serve.field(req.query, "login_hint") == "niega@example.com"
             let rest = if denied { "error=access_denied" } else { "code=codigo-1&client_id=$client" }
             let _ = try std.sys.Net.send(fd, "HTTP/1.1 302 Found\r\nLocation: $back?$rest&state=$state\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         }
         "/api/accounts/oauth/token" => {
-            let kind = field(req.body, "grant_type")
+            let kind = nein.serve.field(req.body, "grant_type")
             let out = shared.with { s =>
                 if kind == "authorization_code" {
-                    let proof = b64(std.crypto.sha256(field(req.body, "code_verifier")))
-                    if field(req.body, "code") != s.code || s.code.is_empty() || proof != s.challenge { "" } else {
+                    let proof = b64(std.crypto.sha256(nein.serve.field(req.body, "code_verifier")))
+                    if nein.serve.field(req.body, "code") != s.code || s.code.is_empty() || proof != s.challenge { "" } else {
                         s.code = ""
                         s.renewed += 1
                         s.access = "acceso-${s.renewed}"
                         s.refresh = "renueva-${s.renewed}"
                         tokens(mut s, base, now, s.nonce.clone())
                     }
-                } else if field(req.body, "refresh_token") != s.refresh || s.revoked { "" } else {
+                } else if nein.serve.field(req.body, "refresh_token") != s.refresh || s.revoked { "" } else {
                     s.renewed += 1
                     s.access = "acceso-${s.renewed}"
                     s.refresh = "renueva-${s.renewed}"

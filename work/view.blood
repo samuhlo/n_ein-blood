@@ -1,0 +1,142 @@
+// =============================================================================
+// [API] LA VISTA LOCAL DEL ENCARGO
+// Un servidor por proyecto en 127.0.0.1. Cada petición necesita el token y venir
+// de su propia página; abrir la vista no lanza modelos ni cambia el proyecto. Se
+// apaga solo tras dos horas sin que nadie la mire.
+// =============================================================================
+namespace nein.view
+
+const IDLE_MS: i64 = 7_200_000
+
+fn state_path(h: nein.home.Home) -> str needs { std.sys.Fs } {
+    let digest = std.text.to_hex(std.crypto.sha256(nein.work.project_root(h.cwd)).to_vec())
+    h.path("servers/${digest[0..16]}.json")
+}
+
+/// El encargo entero: objetivo, tareas, lo comprobado y el siguiente paso.
+pub fn work_text(h: nein.home.Home) -> str needs { std.sys.Fs, std.sys.Process } {
+    let path = nein.work.active(h.cwd, h.var("N_EIN_WORK_DOC"))
+    let doc = nein.home.read(path) ?? ""
+    let head = nein.work.header(doc)
+    let o = nein.js.obj()
+    o.str("path", path)
+    o.str("objective", head.objective)
+    o.str("authorization", head.authorization)
+    o.str("next", head.next)
+    o.raw("tasks", nein.js.array(["{\"index\":${one.index},\"done\":${one.state == .Done},\"text\":${nein.js.quoted(one.text)}}" for one in nein.work.tasks(doc)]))
+    o.raw("criteria", nein.js.array(["{\"text\":${nein.js.quoted(one)}}" for one in nein.evidence.criteria(doc)]))
+    let proofs: Vec<str> = []
+    for (e, state) in nein.evidence.records(h) {
+        let p = nein.js.obj()
+        p.str("criterion", e.criterion)
+        p.str("state", state)
+        p.strs("command", e.command)
+        p.num("exit", e.exit)
+        p.str("error", e.error)
+        p.str("ended", std.time.format_rfc3339(std.time.Timestamp { ns: e.at / 1000 * 1_000_000_000 }))
+        p.str("log", e.log)
+        proofs.push(p.end())
+    }
+    o.raw("evidence", nein.js.array(proofs))
+    o.end()
+}
+
+/// Lo publicado por las sesiones del proyecto; con `all`, de todos.
+pub fn sessions_text(h: nein.home.Home, query: str, all: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let now = nein.home.now_ms()
+    let rows: Vec<str> = []
+    for n in nein.notes.list(h, query, all) { let v = nein.js.parse(nein.notes.text_of(n, now)); let o = nein.js.obj(); for key in nein.js.keys(v) { o.raw(if key == "recorded" { "recordedAt" } else { key }, nein.js.child(v, key).encode()) }; rows.push(o.end()) }
+    let o = nein.js.obj()
+    o.raw("sessions", nein.js.array(rows))
+    o.end()
+}
+
+const JSON: str = "application/json; charset=utf-8"
+const SAFE: str = "Referrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nCache-Control: no-store\r\n"
+
+fn attend(h: nein.home.Home, fd: std.os.Fd, base: str, token: str, build: str) -> bool needs { nein.home.World, std.sys.Net } {
+    let .Some(r) = nein.serve.receive(fd) else { return false }
+    let refuse = "403 Forbidden"
+    // [AUTH] Otra página del navegador puede llamar aquí: solo vale la nuestra.
+    if r.host != base || (!r.origin.is_empty() && r.origin != "http://$base") { nein.serve.send(fd, refuse, "text/plain", SAFE, "Origen rechazado"); return false }
+    if r.path == "/" && r.method == "GET" {
+        nein.serve.send(fd, "200 OK", "text/html; charset=utf-8", "${SAFE}Content-Security-Policy: default-src 'self'; style-src 'unsafe-inline'; frame-src http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'none'; frame-ancestors 'none'\r\n", nein.home.read(std.path.join(h.assets, "web/index.html")) ?? "")
+        return false
+    }
+    if r.path == "/app.js" && r.method == "GET" { nein.serve.send(fd, "200 OK", "application/javascript; charset=utf-8", SAFE, nein.home.read(std.path.join(h.assets, "web/app.js")) ?? ""); return false }
+    // Un marco y una imagen no mandan cabeceras: su token va en la dirección.
+    let framed = (r.path == "/artboard" || r.path == "/image") && r.method == "GET"
+    if !std.crypto.ct_eq(if framed { nein.serve.field(r.query, "token") } else { r.auth.clone() }, token) { nein.serve.send(fd, refuse, "text/plain", SAFE, "Acceso rechazado"); return false }
+    let slug = nein.serve.field(r.query, "slug")
+    let file = nein.serve.field(r.query, "file")
+    let done = try {
+        if r.method == "POST" {
+            if r.path != "/design" || !r.kind.starts_with("application/json") { fail nein.design.Trouble { why: "Petición no admitida" } }
+            let v = nein.js.parse(r.body)
+            nein.serve.send(fd, "200 OK", JSON, SAFE, nein.design.change(h, slug, nein.js.text(v, "action"), v)?)
+        } else if r.method != "GET" { fail nein.design.Trouble { why: "Método rechazado" } }
+        else if r.path == "/health" { nein.serve.send(fd, "200 OK", JSON, SAFE, "{\"build\":${nein.js.quoted(build)}}") }
+        else if r.path == "/state" { nein.serve.send(fd, "200 OK", JSON, SAFE, "{\"work\":${work_text(h)},\"sessions\":${sessions_text(h, nein.serve.field(r.query, "query"), false)}}") }
+        else if r.path == "/designs" { nein.serve.send(fd, "200 OK", JSON, SAFE, nein.design.list(h)) }
+        else if r.path == "/design" { nein.serve.send(fd, "200 OK", JSON, SAFE, "{\"design\":${nein.design.read(h, slug)?},\"comments\":${nein.design.comments_text(h, slug)?}}") }
+        else if r.path == "/artboard" { nein.serve.send(fd, "200 OK", "text/html; charset=utf-8", "${SAFE}Content-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; sandbox allow-scripts\r\n", nein.design.artboard(h, slug, file)?) }
+        else if r.path == "/image" {
+            if !nein.re.hits(r"^images/[a-f0-9-]+\.(png|jpg)$", file) { fail nein.design.Trouble { why: "Captura inválida" } }
+            let bytes = std.sys.Fs.read(nein.design.path_of(h, slug, file)?) catch { _ => fail nein.design.Trouble { why: "Captura inválida" } }
+            nein.serve.send(fd, "200 OK", if file.ends_with(".png") { "image/png" } else { "image/jpeg" }, SAFE, bytes)
+        } else { fail nein.design.Trouble { why: "No encontrado" } }
+    }
+    if done is .Err(e) { nein.serve.send(fd, "400 Bad Request", "text/plain; charset=utf-8", SAFE, e.why) }
+    true
+}
+
+/// Atiende hasta que nadie mire durante un rato.
+pub fn serve(h: nein.home.Home, build: str) needs { nein.home.World, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move l)
+    let port = std.sys.Net.local_port(l)?
+    let token = std.text.to_hex(std.sys.Random.bytes(32) catch { _ => fail std.sys.io(.Denied, "random") })
+    let o = nein.js.obj()
+    o.num("port", port.to_i64())
+    o.str("token", token)
+    o.str("build", build)
+    nein.home.write_private(state_path(h), "${o.end()}\n")?
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, l.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let last = nein.home.now_ms()
+    loop {
+        if nein.home.now_ms() - last > IDLE_MS { return }
+        events.clear()
+        if (std.sys.Poll.wait(mut poller, mut events, .Some(60_000_000_000)) ?? 0) == 0 { continue }
+        let .Some(fd) = (try std.sys.Net.accept(l)).ok() else { continue }
+        if attend(h, fd, "127.0.0.1:$port", token, build) { last = nein.home.now_ms() }
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+fn existing(h: nein.home.Home, build: str) -> str needs { std.sys.Fs, std.sys.Net } {
+    let v = nein.js.parse(nein.home.read(state_path(h)) ?? "")
+    let port = nein.js.count(v, "port")
+    let token = nein.js.text(v, "token")
+    if port == 0 || port > 65535 || token.is_empty() || nein.js.text(v, "build") != build { return "" }
+    let (status, body) = nein.serve.get(port, "/health", token)
+    if status == 200 && nein.js.text(nein.js.parse(body), "build") == build { "http://127.0.0.1:$port/#$token" } else { "" }
+}
+
+/// La dirección de la vista; arranca su servidor si no lo hay.
+pub fn open(h: nein.home.Home, build: str) -> str needs { nein.home.World, std.sys.Net } {
+    let link = existing(h, build)
+    if !link.is_empty() { return link }
+    let cmd = std.sys.command(h.program)
+    for one in ["work", "serve", "--project", h.cwd.clone()] { std.sys.arg(mut cmd, one) }
+    std.sys.in_dir(mut cmd, h.cwd)
+    if move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })).ok() is .Some(child) { if move child.detach() is .Err(e) { let std.sys.IoDetachError { child: stuck, .. } = move e; stuck.abort() } }
+    for _ in 0..40u64 {
+        std.sys.Clock.sleep(std.time.millis(50))
+        let found = existing(h, build)
+        if !found.is_empty() { return found }
+    }
+    ""
+}

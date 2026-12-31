@@ -1,0 +1,269 @@
+// =============================================================================
+// [DATA] DISEÑOS Y DECISIONES VISUALES
+// El HTML del proyecto (docs/design/<nombre>), sus comentarios y la dirección
+// elegida. Elegir no es implementar, ni implementar es haberlo mirado: son tres
+// apuntes distintos.
+// =============================================================================
+namespace nein.design
+
+pub struct Trouble { pub why: str }
+
+fn bad(why: str) -> Trouble { Trouble { why: why.clone() } }
+
+/// [AUTH] La ruta de algo de un diseño. No atraviesa enlaces ni sale de su carpeta.
+pub fn path_of(h: nein.home.Home, slug: str, file: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    if !nein.re.hits(r"^[a-z0-9][a-z0-9-]{0,79}$", slug) { fail bad("Ruta de diseño inválida") }
+    let path = nein.work.project_root(h.cwd)
+    let parts: Vec<str> = ["docs", "design", slug.clone()]
+    parts.append_move(file.split("/"))
+    for part in parts {
+        if !nein.re.hits(r"^[a-zA-Z0-9_.-]+$", part) || part == "." || part == ".." { fail bad("Ruta de diseño inválida") }
+        path = std.path.join(path, part)
+        if (try std.sys.Fs.lstat(path)) is .Ok(st) { if st.kind is .Symlink { fail bad("Un diseño no puede atravesar enlaces simbólicos") } }
+    }
+    path
+}
+
+fn text_in(v: std.json.Value, key: str, most: u64) -> str fails { Trouble } {
+    if nein.js.has(v, key) && !nein.js.child(v, key).is_str() { fail bad("Texto de diseño inválido") }
+    let text = nein.js.text(v, key)
+    if nein.text.runes(text) > most || nein.re.hits(r"[\x00-\x08\x0b-\x1f\x7f]", text) { fail bad("Texto de diseño inválido") }
+    text
+}
+
+fn boards(v: std.json.Value) -> Vec<str> { [nein.js.text(one, "file") for one in nein.js.list(v, "artboards")] }
+
+fn sha(path: str) -> str needs { std.sys.Fs } { if (try std.sys.Fs.read(path)) is .Ok(bytes) { std.text.to_hex(std.crypto.sha256(bytes).to_vec()) } else { "" } }
+
+/// Ni el documento de trabajo ni los apuntes del propio diseño cambian lo que se ve.
+fn code_now(h: nein.home.Home, slug: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let dir = std.path.join(nein.work.project_root(h.cwd), "docs/design/$slug")
+    nein.evidence.fingerprint(h.cwd, [nein.work.active(h.cwd, h.var("N_EIN_WORK_DOC")), "$dir/design.json", "$dir/comments.json", "$dir/.nein-lock/", "$dir/images/"])
+}
+
+fn stored(h: nein.home.Home, slug: str) -> std.json.Value needs { std.sys.Fs } fails { Trouble } {
+    let v = nein.js.parse(nein.home.read(path_of(h, slug, "design.json")?) ?? "")
+    let files = boards(v)
+    if nein.js.count(v, "schema") != 1 || files.is_empty() || files.len() > 12 { fail bad("Manifest de diseño inválido") }
+    let _ = text_in(v, "title", 200)?
+    let _ = text_in(v, "brief", 2000)?
+    let seen: Vec<str> = []
+    for one in nein.js.list(v, "artboards") {
+        let file = nein.js.text(one, "file")
+        if !file.ends_with(".html") || seen.contains(file) { fail bad("Variante inválida o repetida") }
+        let _ = path_of(h, slug, file)?
+        let _ = text_in(one, "title", 200)?
+        let _ = text_in(one, "tradeoff", 500)?
+        seen.push(file)
+    }
+    let chosen = nein.js.text(v, "chosen")
+    if !chosen.is_empty() && !seen.contains(chosen) { fail bad("Dirección elegida inexistente") }
+    v
+}
+
+/// Si lo que se aceptó mirando sigue siendo lo que hay.
+fn still_accepted(h: nein.home.Home, slug: str, v: std.json.Value) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let a = nein.js.child(v, "acceptance")
+    let i = nein.js.child(v, "implementation")
+    let file = nein.js.text(a, "file")
+    if file.is_empty() || file != nein.js.text(v, "chosen") || file != nein.js.text(i, "file") || nein.js.text(i, "status") != "implemented" { return false }
+    let code = nein.js.text(a, "code")
+    let path = path_of(h, slug, file) ?? return false
+    !code.is_empty() && code == code_now(h, slug) && nein.js.text(a, "artboard") == sha(path)
+}
+
+/// Las claves de un objeto, tal cual, salvo las que se cambian aquí.
+fn rebuilt(v: std.json.Value, without: Vec<str>) -> nein.js.Obj {
+    let o = nein.js.obj()
+    for key in nein.js.keys(v) { if !without.contains(key) { o.raw(key, nein.js.child(v, key).encode()) } }
+    o
+}
+
+pub fn read(h: nein.home.Home, slug: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let v = stored(h, slug)?
+    let o = rebuilt(v, ["slug", "acceptanceCurrent"])
+    o.str("slug", slug)
+    o.bool("acceptanceCurrent", still_accepted(h, slug, v))
+    o.end()
+}
+
+pub fn list(h: nein.home.Home) -> str needs { std.sys.Fs, std.sys.Process } {
+    let good: Vec<str> = []
+    let wrong: Vec<str> = []
+    let names = [one.name.clone() for one in std.sys.Fs.list(std.path.join(nein.work.project_root(h.cwd), "docs/design")) ?? [] if one.kind is .Dir]
+    names.sort()
+    for slug in names {
+        let path = path_of(h, slug, "design.json") ?? continue
+        if !nein.home.exists(path) { continue }
+        if (try read(h, slug)) is .Ok(text) { good.push(text) } else { wrong.push(slug.clone()) }
+    }
+    let o = nein.js.obj()
+    o.raw("designs", nein.js.array(good))
+    o.strs("invalid", wrong)
+    o.end()
+}
+
+fn comments(h: nein.home.Home, slug: str) -> Vec<std.json.Value> needs { std.sys.Fs } fails { Trouble } {
+    let text = nein.home.read(path_of(h, slug, "comments.json")?) ?? return []
+    let v = nein.js.parse(text)
+    let all = nein.js.items(v)
+    if !v.is_array() || all.len() > 200 || all.any({ c => nein.js.text(c, "id").is_empty() || !nein.guard.one_of(["open", "resolved"], nein.js.text(c, "status")) }) { fail bad("Comentarios ilegibles; se conservan") }
+    all
+}
+
+pub fn comments_text(h: nein.home.Home, slug: str) -> str needs { std.sys.Fs } fails { Trouble } { nein.js.array([one.encode() for one in comments(h, slug)?]) }
+
+/// Solo se compara con algo que corre en esta máquina.
+fn local_url(text: str) -> str fails { Trouble } {
+    if text.len() > 2048 || !nein.re.hits(r"^https?://(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(/[^\s]*)?$", text) { fail bad("La comparación necesita una URL local sin credenciales") }
+    text.clone()
+}
+
+fn save_image(h: nein.home.Home, slug: str, v: std.json.Value) -> str needs { std.sys.Fs, std.sys.Random } fails { Trouble } {
+    if !nein.js.has(v, "screenshot") { return "" }
+    let shot = nein.js.child(v, "screenshot")
+    let data = nein.js.text(shot, "data")
+    if data.is_empty() || data.len() > 3_000_000 { fail bad("Captura vacía o demasiado grande") }
+    let bytes = std.enc.base64_decode_vec(data, .Standard) catch { _ => fail bad("Captura PNG o JPEG requerida") }
+    let png = bytes.len() > 8 && bytes[0] == 137 && bytes[1] == 80 && bytes[2] == 78 && bytes[3] == 71
+    let jpg = bytes.len() > 3 && bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255
+    if !(png && nein.js.text(shot, "type") == "image/png") && !(jpg && nein.js.text(shot, "type") == "image/jpeg") { fail bad("Captura PNG o JPEG requerida") }
+    let file = "images/${nein.home.uuid()}.${if png { "png" } else { "jpg" }}"
+    let path = path_of(h, slug, file)?
+    try {
+        std.sys.Fs.make_dir_all(nein.home.parent(path))?
+        let f = std.sys.AtomicFile.create(path, 0o600)?
+        let done = try f.write_all(bytes)
+        if done is .Err(e) { f.abort(); fail e }
+        f.commit()?
+    } catch { std.sys.IoError { .. } => fail bad("No se pudo guardar la captura") }
+    file
+}
+
+fn stamp(now: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: now / 1000 * 1_000_000_000 }) }
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { Trouble } { std.sys.write_text(path, "${std.json.format_pretty(text) ?? text}\n") catch { _ => fail bad("No se pudo escribir $path") } }
+
+/// Cambia un diseño: comment, resolve, choose, implement o accept. Devuelve lo que quedó.
+pub fn change(h: nein.home.Home, slug: str, action: str, v: std.json.Value) -> str needs { nein.home.World } fails { Trouble } {
+    let _ = stored(h, slug)?
+    // Bloqueo corto por diseño: dos pestañas no se pisan una decisión.
+    let lock = path_of(h, slug, ".nein-lock")?
+    let held = false
+    for _ in 0..20u64 {
+        if (try std.sys.Fs.create_dir_mode(lock, 0o700)).is_ok() { held = true; break }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    if !held { fail bad("El diseño tiene otra escritura o un bloqueo anterior; no se sobrescribe.") }
+    let done = try changed(h, slug, action, v)
+    let _ = try std.sys.Fs.remove_tree(lock)
+    done?
+}
+
+fn changed(h: nein.home.Home, slug: str, action: str, v: std.json.Value) -> str needs { nein.home.World } fails { Trouble } {
+    let d = stored(h, slug)?
+    let file = nein.js.text(v, "file")
+    if !boards(d).contains(file) { fail bad("Variante no registrada") }
+    let now = nein.home.now_ms()
+    if action == "comment" || action == "resolve" {
+        let all = [one.encode() for one in comments(h, slug)?]
+        let result = ""
+        if action == "comment" {
+            if all.len() >= 200 { fail bad("Límite de comentarios alcanzado") }
+            let text = text_in(v, "text", 2000)?
+            if text.trim().is_empty() { fail bad("Comentario vacío") }
+            let o = nein.js.obj()
+            o.str("id", nein.home.uuid())
+            o.str("file", file)
+            o.str("selector", text_in(v, "selector", 500)?)
+            o.str("excerpt", text_in(v, "excerpt", 500)?)
+            o.str("text", text)
+            o.str("status", "open")
+            o.str("recordedAt", stamp(now))
+            o.opt("screenshot", save_image(h, slug, v)?)
+            result = o.end()
+            all.push(result.clone())
+        } else {
+            let id = nein.js.text(v, "id")
+            for i in 0..all.len() {
+                let c = nein.js.parse(all[i])
+                if nein.js.text(c, "id") != id || nein.js.text(c, "file") != file { continue }
+                let o = rebuilt(c, ["status"])
+                o.str("status", "resolved")
+                result = o.end()
+                all[i] = result.clone()
+            }
+            if result.is_empty() { fail bad("Comentario desconocido") }
+        }
+        write(path_of(h, slug, "comments.json")?, nein.js.array(all))?
+        return result
+    }
+    let chosen = nein.js.text(d, "chosen")
+    let built = nein.js.child(d, "implementation")
+    let o = rebuilt(d, match action { "choose" => ["chosen", "acceptance"], "implement" => ["implementation", "acceptance"], _ => ["acceptance"] })
+    match action {
+        "choose" => o.str("chosen", file)
+        "implement" => {
+            if chosen != file { fail bad("Elige primero esta dirección") }
+            let status = nein.js.text(v, "status")
+            if !nein.guard.one_of(["in_progress", "implemented"], status) { fail bad("Estado de implementación inválido") }
+            let i = nein.js.obj()
+            i.str("file", file)
+            i.str("status", status)
+            i.str("note", text_in(v, "note", 2000)?)
+            if nein.js.has(v, "preview") { i.str("preview", local_url(nein.js.text(v, "preview"))?) }
+            o.raw("implementation", i.end())
+        }
+        "accept" => {
+            if chosen != file || nein.js.text(built, "file") != file || nein.js.text(built, "status") != "implemented" { fail bad("La dirección aún no está implementada") }
+            let note = text_in(v, "note", 2000)?
+            if note.trim().is_empty() { fail bad("Describe qué has comprobado visualmente") }
+            let a = nein.js.obj()
+            a.str("file", file)
+            a.str("note", note)
+            a.str("recordedAt", stamp(now))
+            a.opt("screenshot", save_image(h, slug, v)?)
+            a.str("artboard", sha(path_of(h, slug, file)?))
+            a.str("code", code_now(h, slug))
+            o.raw("acceptance", a.end())
+        }
+        _ => fail bad("Acción desconocida")
+    }
+    let text = o.end()
+    write(path_of(h, slug, "design.json")?, text)?
+    text
+}
+
+/// Una variante, con el trozo que dice qué elemento se señala. Va en un marco sin acceso a nada.
+pub fn artboard(h: nein.home.Home, slug: str, file: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    if !boards(stored(h, slug)?).contains(file) { fail bad("Variante no registrada") }
+    let html = nein.home.read(path_of(h, slug, file)?) ?? fail bad("No se puede leer la variante")
+    if html.len() > 2_000_000 { fail bad("HTML demasiado grande") }
+    "$html<script>document.addEventListener('click',e=>{let n=e.target;if(!(n instanceof Element))return;let p=[];for(let i=0;n&&i<5;i++,n=n.parentElement)p.unshift(n.tagName.toLowerCase()+':nth-of-type('+(Array.from(n.parentElement?.children||[]).filter(x=>x.tagName===n.tagName).indexOf(n)+1)+')');parent.postMessage({kind:'nein-design-pick',file:${nein.js.quoted(file)},selector:p.join(' > '),excerpt:(e.target.textContent||'').slice(0,300)},'*')},true)</script>"
+}
+
+test "un diseño se comenta, se elige, se implementa y se acepta, en ese orden" {
+    provide { nein.home.World, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(nein.home.real(t.path()))
+        let _ = nein.home.git(h.cwd, ["init", "-q", "-b", "main"])
+        let dir = "${h.cwd}/docs/design/portada"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.write_text("$dir/a.html", "<p>hola</p>")?
+        std.sys.write_text("$dir/design.json", "{\"schema\":1,\"title\":\"Portada\",\"brief\":\"b\",\"artboards\":[{\"file\":\"a.html\",\"title\":\"A\",\"tradeoff\":\"t\"}]}")?
+        let act = nein.js.parse("{\"file\":\"a.html\",\"text\":\"más aire\",\"note\":\"vista\",\"status\":\"implemented\"}")
+        let c = nein.js.parse(change(h, "portada", "comment", act)?)
+        assert nein.js.text(c, "status") == "open" && comments_text(h, "portada")?.contains("más aire")
+        assert (try change(h, "portada", "implement", act)).is_err()
+        let _ = change(h, "portada", "choose", act)?
+        assert (try change(h, "portada", "accept", act)).is_err()
+        let _ = change(h, "portada", "implement", act)?
+        let _ = change(h, "portada", "accept", act)?
+        assert nein.js.flag(nein.js.parse(read(h, "portada")?), "acceptanceCurrent")
+        std.sys.write_text("$dir/a.html", "<p>otra</p>")?
+        assert !nein.js.flag(nein.js.parse(read(h, "portada")?), "acceptanceCurrent")
+        assert (try read(h, "../x")).is_err() && (try path_of(h, "portada", "../../../a")).is_err()
+        assert artboard(h, "portada", "a.html")?.contains("nein-design-pick") && list(h).contains("Portada")
+    }
+}

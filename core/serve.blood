@@ -1,0 +1,73 @@
+// =============================================================================
+// [API] UN SERVIDOR LOCAL MÍNIMO
+// Lee una petición y contesta, siempre en 127.0.0.1. Lo usan la vista del
+// encargo y el OpenAI de mentira; no está pensado para salir de esta máquina.
+// =============================================================================
+namespace nein.serve
+
+pub struct Http { pub method: str, pub path: str, pub query: str, pub auth: str, pub host: str, pub origin: str, pub kind: str, pub body: str }
+
+const MOST: u64 = 33_554_432
+
+fn header(top: str, name: str) -> str { if nein.re.groups("(?im)^$name:[ \\t]*([^\\r\\n]*)", top) is .Some(g) { g[1].trim() } else { "" } }
+
+pub fn receive(fd: std.os.Fd) -> Option<Http> needs { std.sys.Net } {
+    let rx = std.bytes.Bytes.new()
+    let head: u64 = 0
+    let want: u64 = 0
+    loop {
+        if head == 0 {
+            let at = std.bytes.find(rx, 0, rx.len(), b"\r\n\r\n")
+            if at < rx.len() {
+                head = at + 4
+                want = std.text.parse_u64(header(std.text.from_utf8_lossy(rx.view_range(0, at)), "content-length")) ?? 0
+            }
+        }
+        if head > 0 && rx.len() >= head + want { break }
+        if want > MOST || rx.len() > MOST { return .None }
+        let got = std.sys.Net.recv_upto(fd, mut rx, 262_144) ?? return .None
+        if got == 0 { return .None }
+    }
+    let top = std.text.from_utf8_lossy(rx.view_range(0, head))
+    let words = nein.text.first_line(top).split(" ")
+    if words.len() < 2 { return .None }
+    let target = words[1].clone()
+    let at = target.find("?") ?? target.len()
+    let query = if at < target.len() { target[at + 1..].clone() } else { "" }
+    .Some(Http {
+        method: words[0].clone(), path: target[0..at].clone(), query
+        auth: nein.re.drop(r"(?i)^Bearer\s+", header(top, "authorization")), host: header(top, "host"), origin: header(top, "origin"), kind: header(top, "content-type")
+        body: std.text.from_utf8_lossy(rx.view_range(head, head + want))
+    })
+}
+
+/// Un campo de la consulta o de un formulario.
+pub fn field(encoded: str, name: str) -> str {
+    for pair in encoded.split("&") {
+        if pair.starts_with("$name=") {
+            let out = ""
+            std.enc.push_percent_decode_form_lossy(mut out, pair[name.len() + 1..])
+            return out
+        }
+    }
+    ""
+}
+
+pub fn send(fd: std.os.Fd, status: str, kind: str, extra: str, body: [u8]) needs { std.sys.Net } {
+    let _ = try std.sys.Net.send(fd, "HTTP/1.1 $status\r\nContent-Type: $kind\r\nContent-Length: ${body.len()}\r\n${extra}Connection: close\r\n\r\n")
+    let _ = try std.sys.Net.send(fd, body)
+}
+
+/// Pregunta a un servidor de esta máquina: el estado (0 si no contesta) y el cuerpo.
+pub fn get(port: u64, path: str, token: str) -> (u64, str) needs { std.sys.Net } {
+    let limit: Option<std.os.Timespec> = .Some(std.os.Timespec { sec: 1, nsec: 0 })
+    let .Some(fd) = (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port.to_u16()), limit)).ok() else { return (0, "") }
+    defer std.sys.Net.close_quiet(move fd)
+    let _ = try std.sys.Net.send(fd, "GET $path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer $token\r\nConnection: close\r\n\r\n")
+    let rx = std.bytes.Bytes.new()
+    while rx.len() < 1_048_576 { if (std.sys.Net.recv_upto(fd, mut rx, 65_536) ?? 0) == 0 { break } }
+    let text = std.text.from_utf8_lossy(rx)
+    let words = nein.text.first_line(text).split(" ")
+    let at = text.find("\r\n\r\n") ?? return (0, "")
+    (if words.len() > 1 { std.text.parse_u64(words[1]) ?? 0 } else { 0 }, text[at + 4..].clone())
+}

@@ -1,0 +1,109 @@
+// =============================================================================
+// [FLOW] NEIN WORK
+// El encargo desde una consola: lo usan el agente, la portada y quien quiera.
+// stdout es solo el resultado.
+// =============================================================================
+namespace nein.app
+
+const WORK_USAGE: str = "uso: nein work status [--json]
+     nein work sessions [--query texto] [--all] [--json]
+     nein work check --criterion CRITERIO [--timeout S] -- orden…
+     nein work publish --id SESION --data JSON
+     nein work design [list | show | comment | resolve | choose | implement | accept] --slug NOMBRE [--file VARIANTE] [--data JSON]
+     nein work open"
+
+/// Las opciones con valor de una orden, lo suelto y lo que va tras `--`.
+pub struct Flags { pub named: Map<str, str> = Map.new(), pub loose: Vec<str> = [], pub after: Vec<str> = [] }
+
+pub fn Flags.get(f: Flags, name: str) -> str { f.named.lookup(name) ?? "" }
+
+pub fn flags(rest: Vec<str>, takes: Vec<str>, switches: Vec<str>) -> Flags fails { Usage } {
+    let f = Flags {}
+    let at: u64 = 0
+    while at < rest.len() {
+        let arg = rest[at].clone()
+        at += 1
+        if arg == "--" { f.after = rest.slice(at, rest.len()); break }
+        if !arg.starts_with("--") { f.loose.push(arg); continue }
+        let name = arg[2..].clone()
+        if switches.contains(name) { f.named.insert(name, "sí"); continue }
+        if !takes.contains(name) { fail Usage { why: "no conozco «$arg»" } }
+        if at >= rest.len() { fail Usage { why: "falta el valor de $arg" } }
+        f.named.insert(name, rest[at].clone())
+        at += 1
+    }
+    f
+}
+
+fn print_line(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+
+fn sessions_page(h: nein.home.Home, query: str, all: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let now = nein.home.now_ms()
+    let rows: Vec<str> = ["// 004 SESIONES"]
+    for n in nein.notes.list(h, query, all) {
+        let v = nein.js.parse(nein.notes.text_of(n, now))
+        rows.push("${if n.objective.is_empty() { "sin objetivo publicado" } else { n.objective.clone() }} · ${n.status}\n  ${std.text.join([part.clone() for part in [n.progress.clone(), n.next.clone()] if !part.is_empty()], " · ")}\n  ${nein.js.text(v, "recorded")}${if nein.js.flag(v, "stale") { " · resumen antiguo" } else { "" }} · ${n.id}")
+    }
+    if rows.len() == 1 { rows.push("sin trabajo publicado") }
+    std.text.join(rows, "\n")
+}
+
+fn build_of(h: nein.home.Home) -> str needs { std.sys.Fs } {
+    // Un programa nuevo no habla con el servidor del anterior.
+    let at = if (try std.sys.Fs.stat(h.program)) is .Ok(st) { st.modified.ns } else { 0 }
+    "$VERSION-$at"
+}
+
+pub fn work(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World, std.sys.Net, std.sys.Poll, std.tasks.Tasks } {
+    work_order(h, rest) catch { Usage { why } => { std.sys.Stdio.eprintln("[ERR] :: WORK_FAIL :: reason: $why"); 1 } }
+}
+
+fn work_order(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World, std.sys.Net, std.sys.Poll, std.tasks.Tasks } fails { Usage } {
+    let f = flags(rest, ["query", "criterion", "timeout", "id", "data", "slug", "file", "runtime"], ["json", "all"])?
+    let verb = f.loose.get_cloned(0) ?? "status"
+    let data = f.get("data")
+    if !data.is_empty() && !nein.js.is_valid(data) { fail Usage { why: "--data no es JSON" } }
+    let v = nein.js.parse(data)
+    match verb {
+        "status" => { print_line(if f.get("json").is_empty() { let brief = nein.work.brief(h.cwd, h.var("N_EIN_WORK_DOC")); if brief.is_empty() { "sin documento de trabajo activo" } else { "$brief\n\n${nein.evidence.summary(h)}" } } else { nein.view.work_text(h) }); 0 }
+        "sessions" => { print_line(if f.get("json").is_empty() { sessions_page(h, f.get("query"), !f.get("all").is_empty()) } else { nein.view.sessions_text(h, f.get("query"), !f.get("all").is_empty()) }); 0 }
+        "publish" => {
+            let id = f.get("id")
+            if !nein.re.hits("^[0-9A-Za-z-]{8,64}$", id) { fail Usage { why: "falta --id con la sesión" } }
+            print_line(nein.notes.text_of(nein.notes.publish(h, id, v, "working"), nein.home.now_ms()))
+            0
+        }
+        "check" => {
+            let limit = if f.get("timeout").is_empty() { 600 } else { std.text.parse_u64(f.get("timeout")) ?? 0 }
+            let e = nein.evidence.check(h, f.get("criterion"), f.after, limit) catch { nein.evidence.Trouble { why } => fail Usage { why } }
+            print_line(nein.evidence.text_of(e))
+            if e.exit == 0 && e.error.is_empty() { 0 } else { 1 }
+        }
+        "design" => {
+            let action = f.loose.get_cloned(1) ?? "list"
+            let slug = f.get("slug")
+            let text = try {
+                match action {
+                    "list" => nein.design.list(h)
+                    "show" => "{\"design\":${nein.design.read(h, slug)?},\"comments\":${nein.design.comments_text(h, slug)?}}"
+                    _ => {
+                        let o = nein.js.obj()
+                        for key in nein.js.keys(v) { if key != "file" { o.raw(key, nein.js.child(v, key).encode()) } }
+                        o.str("file", if f.get("file").is_empty() { nein.js.text(v, "file") } else { f.get("file") })
+                        nein.design.change(h, slug, action, nein.js.parse(o.end()))?
+                    }
+                }
+            }
+            match text { .Ok(said) => { print_line(said); 0 }, .Err(e) => fail Usage { why: e.why.clone() } }
+        }
+        "open" => {
+            let link = nein.view.open(h, build_of(h))
+            if link.is_empty() { fail Usage { why: "la vista no arrancó; prueba nein work serve para ver el error" } }
+            print_line(link)
+            if std.sys.Stdio.is_tty(1) && h.var("N_EIN_NO_BROWSER").is_empty() { open_browser(link) }
+            0
+        }
+        "serve" => { nein.view.serve(h, build_of(h)) catch { std.sys.IoError { kind, .. } => fail Usage { why: kind.message() } }; 0 }
+        other => fail Usage { why: "no conozco «$other»\n$WORK_USAGE" }
+    }
+}

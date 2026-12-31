@@ -17,6 +17,7 @@ fn follow(h: nein.home.Home, action: str) -> u8 needs { nein.home.World, http.Cl
     match action {
         "login" => { let code = login(h); if code != 0 { return code }; session(with_scratch(h.clone()), nein.run.Opening {})? }
         "tui" => session(with_scratch(h.clone()), nein.run.Opening {})?
+        "work" => work(h, ["open"])
         "doctor" => nein.setup.doctor(h, [], color)
         "restore" => {
             let _ = try std.sys.Stdio.write_out("\n  Volver de ${nein.front.version_of(h)} a ${nein.setup.previous(h)}.\n  ¿Seguir? [s/N] ")
@@ -54,6 +55,7 @@ pub fn start(h: nein.home.Home, o: Options) -> u8 needs { nein.home.World, http.
             follow(h, action)?
         }
         .Setup => nein.setup.run(h, nein.front.tree(h), VERSION, o.rest, colors(h) && std.sys.Stdio.is_tty(1))
+        .Work => work(h, o.rest)
         .Doctor => nein.setup.doctor(h, o.rest, colors(h) && std.sys.Stdio.is_tty(1))
         .Restore => nein.setup.back(h, o.rest)
         .Uninstall => nein.setup.uninstall(h, o.rest)
