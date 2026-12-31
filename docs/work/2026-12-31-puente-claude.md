@@ -1,9 +1,9 @@
 # Claude Code opcional en Blood
 
-Estado: activo · Rama: feat/puente-claude · Tests: `./scripts/check.sh`
+Estado: activo · Rama: feat/aviso-version · Tests: `./scripts/check.sh`
 Autorización: implementación y publicación en GitHub con el puente. Samu hará la actualización y prueba en vivo.
 Objetivo: usar Claude Code desde Blood sin copiar credenciales, conservar GPT y cruzar las familias en p_reviewer.
-Siguiente: Samu actualiza desde el launcher y prueba ambas cuentas; pasar p_reviewer cuando se renueve el límite de ChatGPT (T5).
+Siguiente: integrar el aviso de versión nueva y publicarlo en 0.1.0-alpha.3 cuando Samu lo pida; Samu prueba ambas cuentas; pasar p_reviewer cuando se renueve el límite de ChatGPT (T5).
 
 ## Pedidos
 
@@ -28,8 +28,11 @@ Siguiente: Samu actualiza desde el launcher y prueba ambas cuentas; pasar p_revi
 - [ ] T5 · Prueba real de ambas cuentas y revisión — espera: Samu. Pedidos: P1, P2, P3. Blocked by: T4.
 
 - [x] T6 · Publicar en preview — PR 3 y v0.1.0-alpha.2: tres plataformas, SHA-256, atestaciones, Pages y `update --dry-run` correctos.
+- [x] T7 · Aviso y actualización desde la portada — cinco guiones grabados de n_ein en `tests/portada`, `setup/update_tests.blood` y `installer-e2e.sh` en pseudo-terminal con `n` y `u`. Pedidos: P5.
 
 ## Registro
+
+31-12-2026, corrección de P5: «No aparece el aviso del update como en nein, ni le puedo dar a u desde el launcher ni nada». La alpha.1 y la alpha.2 no llevan el aviso: el primer salto a una versión que lo tenga se hace a mano.
 
 31-12-2026: «Saca nueva version directamente, actualizo y pruebo en vivo». «Tu publica igual, con normalidad, en github». «No, que lo publiques con el puente». Sustituye el límite inicial de trabajo local.
 

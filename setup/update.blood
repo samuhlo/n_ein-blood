@@ -1,7 +1,17 @@
-// [FLOW] ACTUALIZAR -> Baja el instalador público y le pasa la versión que hay; lo demás lo hace el paquete nuevo con su `setup`.
+// =============================================================================
+// [FLOW] ACTUALIZAR Y AVISAR
+// Actualizar baja el instalador público y le pasa la versión que hay; lo demás
+// lo hace el paquete nuevo con su `setup`. La portada pregunta a ese mismo
+// fichero qué versión instala: lo que se ofrece es lo que se instalaría, y no
+// gasta la API de GitHub, que sin cuenta admite 60 consultas por hora. Esa API
+// solo se usa al pedir las novedades.
+// =============================================================================
 namespace nein.setup
 
 const SITE: str = "https://samuhlo.github.io/n_ein-blood"
+const RELEASES: str = "https://api.github.com/repos/samuhlo/n_ein-blood/releases?per_page=30"
+/// Las novedades enseñan como mucho las notas de estas versiones, empezando por la más nueva.
+const MAX_NOTES: u64 = 10
 
 /// GUARD -> El sitio solo se cambia por esta máquina: de ahí sale un programa que se va a ejecutar.
 fn site(h: nein.home.Home) -> str {
@@ -9,12 +19,85 @@ fn site(h: nein.home.Home) -> str {
     if nein.re.hits(r"^http://127\.0\.0\.1:\d{1,5}$", local) { local } else { SITE }
 }
 
+fn fetching(url: str, limit_s: u64) -> Vec<str> { ["-fsSL", "--proto", if url.starts_with("https:") { "=https" } else { "=http" }, "--connect-timeout", "15", "--max-time", "$limit_s", url.clone()] }
+
+/// Los trozos de una versión: sus tres números y, si es previa, lo que sigue al guion.
+fn pieces(version: str) -> (Vec<str>, Vec<str>) {
+    let halves = version.split("-")
+    (halves[0].split("."), if halves.len() > 1 { halves[1].split(".") } else { [] })
+}
+
+/// Qué lado va antes según SemVer: los números por su valor, y antes que las palabras.
+fn order(a: str, b: str) -> Ordering {
+    let x = (try std.text.parse_u64(a)).ok()
+    let y = (try std.text.parse_u64(b)).ok()
+    if x is .Some(m) { if y is .Some(n) { if m == n { .Equal } else if m < n { .Less } else { .Greater } } else { .Less } } else if y.is_some() { .Greater } else if a == b { .Equal } else if a < b { .Less } else { .Greater }
+}
+
+fn newer(a: str, b: str) -> bool {
+    let (x, xs) = pieces(a)
+    let (y, ys) = pieces(b)
+    for i in 0..nein.text.least(x.len(), y.len()) { let o = order(x[i], y[i]); if o != .Equal { return o == .Greater } }
+    // Una estable va después de sus previas.
+    if xs.is_empty() || ys.is_empty() { return xs.is_empty() && !ys.is_empty() }
+    for i in 0..nein.text.least(xs.len(), ys.len()) { let o = order(xs[i], ys[i]); if o != .Equal { return o == .Greater } }
+    xs.len() > ys.len()
+}
+
+/// La versión que instalaría este instalador si supera a la que hay; vacía si se está al día y nada si no es él.
+fn offered(script: str, channel: str, current: str) -> Option<str> {
+    if !script.starts_with("#!/bin/sh\n") { return .None }
+    let found = nein.re.groups(r#"(?m)^version="(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)"$"#, script) ?? return .None
+    let version = found[1].clone()
+    .Some(if newer(version, current) && (channel == "preview" || !version.contains("-")) { version } else { "" })
+}
+
+/// Pregunta por la versión publicada sin esperar la respuesta: la portada no se para por la red.
+pub fn look(h: nein.home.Home) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let cmd = std.sys.command("curl")
+    for one in fetching("${site(h)}/install.sh", 20) { std.sys.arg(mut cmd, one) }
+    (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })).ok()
+}
+
+pub fn heard(h: nein.home.Home, current: str, move c: std.sys.IoChild) -> Option<str> needs { std.sys.Process } {
+    let got = c.close() ?? return .None
+    if nein.home.ok(got) { offered(got.stdout, h.channel, current) } else { .None }
+}
+
+/// Las notas de cada versión publicada después de la instalada, de la más nueva a la más vieja.
+fn news_text(p: nein.ui.Painter, releases: str, channel: str, current: str) -> str {
+    let out: Vec<str> = []
+    for one in nein.js.items(nein.js.parse(releases)) {
+        let version = nein.text.after(nein.js.text(one, "tag_name"), "v")
+        if out.len() == MAX_NOTES || nein.js.flag(one, "draft") || !newer(version, current) || (channel != "preview" && version.contains("-")) { continue }
+        // [AUTH] Las notas llegan de fuera: podrían traer órdenes para la terminal.
+        let body = nein.text.clean(nein.js.text(one, "body")).trim()
+        let index = out.len() + 1
+        if body.is_empty() { out.push("  ${nein.ui.heading(p, index, "nein-blood ${nein.text.clean(version)}")}\n\n  sin notas\n"); continue }
+        let text = ""
+        for line in body.split("\n") {
+            let row = line.trim_end()
+            let shown = if row.starts_with("# ") { nein.ui.heading(p, index, row[2..].clone()) } else if row.starts_with("## ") { p.bold(p.fg(nein.ui.CONCRETE, row[3..].clone())) } else if row.starts_with("### ") { p.fg(nein.ui.YELLOW, row[4..].clone()) } else { row.clone() }
+            text.push(if shown.is_empty() { "\n" } else { "  $shown\n" })
+        }
+        out.push(text)
+    }
+    if out.is_empty() { return "  notas no disponibles: https://github.com/samuhlo/n_ein-blood/releases\n" }
+    std.text.join(out, "\n")
+}
+
+pub fn news(h: nein.home.Home, current: str, color: bool) needs { nein.home.World } {
+    let base = site(h)
+    let got = nein.home.run_within("curl", fetching(if base == SITE { RELEASES } else { "$base/releases.json" }, 20), "", 30_000)
+    say("\n${news_text(nein.ui.Painter { color }, if nein.home.ok(got) { got.stdout } else { "" }, h.channel, current)}")
+}
+
 pub fn update(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
     for one in rest { if one != "--dry-run" { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: no conozco «$one» | uso: nein-blood update [--dry-run]"); return 64 } }
     if h.channel == "dev" { return told("NOT_INSTALLED", "esto es un checkout: actualízalo con git, o instala con curl -fsSL $SITE/install.sh | sh") }
     let m = manifest(target(h, h.channel)) catch { Trouble { why } => return told("UPDATE_FAIL", why) }
     let url = "${site(h)}/install.sh"
-    let got = nein.home.run_within("curl", ["-fsSL", "--proto", if url.starts_with("https:") { "=https" } else { "=http" }, "--connect-timeout", "15", url.clone()], "", 60_000)
+    let got = nein.home.run_within("curl", fetching(url, 60), "", 60_000)
     if !nein.home.ok(got) || !got.stdout.starts_with("#!/bin/sh\n") { return told("UPDATE_FAIL", "no se pudo bajar $url") }
     let cmd = std.sys.argv_command(["sh", "-c", got.stdout.clone(), "install.sh", "--channel", m.channel.clone(), "--current", m.version.clone()])
     for one in rest { std.sys.arg(mut cmd, one) }

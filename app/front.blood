@@ -30,6 +30,10 @@ fn front(h: nein.home.Home, state: nein.front.State, view: u64, intro: bool) -> 
     let d = nein.ui.Decoder {}
     let painted: Vec<str> = []
     let events: Vec<std.sys.PollEvent> = []
+    // Un checkout se actualiza con Git: no pregunta.
+    let looking: Vec<std.sys.IoChild> = []
+    if h.channel != "dev" { if move nein.setup.look(h) is .Some(c) { looking.push(move c) } }
+    let asked = false
     while !f.done {
         let (w, tall) = size_of(tty)
         if w != f.width || tall != f.height { f.width = w; f.height = tall; painted = []; nein.ui.send("\u{1b}[2J") }
@@ -44,10 +48,19 @@ fn front(h: nein.home.Home, state: nein.front.State, view: u64, intro: bool) -> 
         painted = lines
         if !out.is_empty() { nein.ui.send("\u{1b}[?2026h$out\u{1b}[?2026l") }
         events.clear()
-        let rest = if f.animated() { BEAT_MS } else if d.waiting() { ESC_MS.to_u64() } else { LOOK_MS.to_u64() }
+        let rest = if f.animated() || !looking.is_empty() { BEAT_MS } else if d.waiting() { ESC_MS.to_u64() } else { LOOK_MS.to_u64() }
         let got = std.sys.Poll.wait(mut poller, mut events, .Some(rest * 1_000_000)) ?? 0
         f.now = nein.home.now_ms()
         f.tick()
+        if !looking.is_empty() {
+            let ended = looking[0].try_wait() ?? .Some(.Unknown)
+            if ended.is_some() {
+                let c = looking.swap_remove(0) ?? break
+                let version = nein.setup.heard(h, f.state.version, move c)
+                if asked { f.answered(version) } else if version is .Some(v) { f.found(v) }
+                asked = false
+            }
+        }
         let all: Vec<nein.ui.Input> = []
         if got > 0 {
             let into = std.bytes.Bytes.new()
@@ -55,12 +68,19 @@ fn front(h: nein.home.Home, state: nein.front.State, view: u64, intro: bool) -> 
             all = d.feed_bytes(into)
         } else if d.waiting() { all = d.flush() }
         for one in all { if one is .Key(k) { if !f.done { f.key(k.name) } } }
+        if f.asking {
+            f.asking = false
+            // Si ya se estaba preguntando, vale esa respuesta.
+            asked = true
+            if looking.is_empty() { if move nein.setup.look(h) is .Some(c) { looking.push(move c) } else { asked = false; f.answered(.None) } }
+        }
         if !f.cycle.is_empty() {
             let axis = std.mem.take(mut f.cycle)
             let saved = try nein.front.cycle_lang(h, axis)
             if saved is .Err(e) { f.refresh([nein.front.row(if axis == "chat" { "conversación" } else { "artefactos" }, "no se pudo guardar: ${e.kind.message()}", "lang.json", "cycle:$axis")]) } else { f.refresh(nein.front.lang_rows(h)) }
         }
     }
+    for one in move looking { let c = move one; c.abort() }
     nein.ui.send("${if color { "\u{1b}]111\u{7}" } else { "" }}$FRONT_LEAVE")
     let _ = try std.sys.Tty.restore(tty, raw)
     f.action.clone()
