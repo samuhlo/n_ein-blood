@@ -291,6 +291,8 @@ pub fn Session.surveyed(mut s: Session, move found: Survey) {
 
 pub fn Session.measured(mut s: Session, move stats: nein.engine.Stats) {
     let old = std.mem.replace(mut s.stats, move stats)
+    // Con un modelo fijo ya no responde el que eligió el enrutador.
+    if s.stats.model != nein.router.AUTO { s.route = .None }
     s.ease_meter(old.context_percent)
     s.close_with(s.stats.context_percent)
 }

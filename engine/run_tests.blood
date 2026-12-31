@@ -109,6 +109,8 @@ test "el modelo elegido al retomar sigue en la siguiente apertura" {
         let s = nein.store.fresh(h)
         s.add(.User { text: "antes", at: 1 })?
         s.add(.Model { id: "openai/gpt-6.2-sol", thinking: "medium" })?
+        // El programa murió a mitad de una línea.
+        nein.home.append(s.path, "{\"type\":\"assist")?
         let _ = play(h, Opening { resume: s.path.clone(), model: "claude/opus" }, false, ["uno"], quiet)?
         assert said(play(h, Opening { resume: s.path.clone() }, false, ["dos"], quiet)?).contains("primero")
     }
