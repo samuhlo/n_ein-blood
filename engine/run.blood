@@ -7,6 +7,7 @@
 namespace nein.run
 
 pub struct Engine {
+    pub claude: nein.claude.Link
     pub h: nein.home.Home
     pub s: nein.auth.Servers
     pub lang: nein.settings.Lang
@@ -109,7 +110,8 @@ fn Engine.recall(mut e: Engine) {
 }
 
 /// Pasa a otra sesión y la cuenta entera.
-pub fn Engine.enter(mut e: Engine, p: nein.engine.Port, move s: nein.store.Session, b: nein.jobs.Board) needs { std.sys.Fs, std.sys.Clock } {
+pub fn Engine.enter(mut e: Engine, p: nein.engine.Port, move s: nein.store.Session, b: nein.jobs.Board) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    e.claude.reset()
     for one in b.list() { if one.status == "running" { let _ = b.stop(one.id, true) } }
     e.session = move s
     e.recall()
@@ -150,23 +152,32 @@ fn Engine.choose(mut e: Engine, p: nein.engine.Port, asked: bool, text: str) -> 
 // UNA PETICIÓN
 // -----------------------------------------------------------------------------
 
+priv fn Engine.request(mut e: Engine, ask: nein.responses.Ask, told: nein.responses.Delta -> ()) -> nein.responses.Reply needs { nein.home.World, http.Client, std.tasks.Tasks } fails { nein.responses.Trouble } {
+    if nein.claude.selected(ask.model) { return e.claude.respond(e.h, ask, { d => told(d) })? }
+    e.claude.reset()
+    let token = nein.auth.token(e.h, e.s) catch {
+        nein.auth.Fault.Cancelled => fail .Cancelled
+        nein.auth.Fault.Unreachable(m) => fail .Retry { message: m, after_ms: 0 }
+        f => fail .Auth(f.message())
+    }
+    nein.responses.respond(e.s.api, token, ask, e.session.id, { d => told(d) })?
+}
+
 fn Engine.ask_model(mut e: Engine, p: nein.engine.Port, r: nein.router.Route) -> nein.responses.Reply needs { nein.home.World, http.Client, std.tasks.Tasks } fails { nein.responses.Trouble } {
     let input = nein.context.input(e.session.entries, r.model)
     // Va al final y no se guarda: entrar o salir del plan no rompe la caché de lo anterior.
-    if p.mode() == .Plan { input.push(nein.responses.developer_item(nein.guard.PLANNING)) }
+    let instructions = e.prompt.clone()
+    if p.mode() == .Plan {
+        if nein.claude.selected(r.model) { instructions.push("\n${nein.guard.PLANNING}") } else { input.push(nein.responses.developer_item(nein.guard.PLANNING)) }
+    }
     let known = nein.catalog.find(e.catalog, r.model)
     let effort = if known is .Some(m) { nein.catalog.clamp(m, r.thinking) } else { r.thinking.clone() }
-    let ask = nein.responses.Ask { model: nein.catalog.bare(r.model), effort, instructions: e.prompt.clone(), input, tools: e.tools.clone(), cache_key: e.session.id.clone() }
+    let ask = nein.responses.Ask { model: nein.catalog.bare(r.model), effort, instructions, input, tools: e.tools.clone(), cache_key: e.session.id.clone() }
     let renewed = false
     let attempt: u64 = 0
     loop {
-        let token = nein.auth.token(e.h, e.s) catch {
-            nein.auth.Fault.Cancelled => fail .Cancelled
-            nein.auth.Fault.Unreachable(m) => fail .Retry { message: m, after_ms: 0 }
-            f => fail .Auth(f.message())
-        }
         let partial: Vec<nein.responses.Block> = []
-        let got = try nein.responses.respond(e.s.api, token, ask, e.session.id, { d =>
+        let got = try e.request(ask, { d =>
             let (block, thinking, text) = match d {
                 .Text { block, text } => (block, false, nein.text.clean(text))
                 .Thinking { block, text } => (block, true, nein.text.clean(text))
@@ -184,7 +195,7 @@ fn Engine.ask_model(mut e: Engine, p: nein.engine.Port, r: nein.router.Route) ->
                 return reply.clone()
             }
             .Err(.Auth(m)) => {
-                if renewed { fail .Auth(m.clone()) }
+                if renewed || nein.claude.selected(r.model) { fail .Auth(m.clone()) }
                 // El servidor no acepta un token que parecía vigente: se renueva una vez.
                 renewed = true
                 nein.auth.expire(e.h)
@@ -221,8 +232,10 @@ pub fn Engine.compact(mut e: Engine, p: nein.engine.Port, extra: str) -> bool ne
     let r = e.model()
     let ask = nein.responses.Ask { model: nein.catalog.bare(r.model), effort: "low", instructions: nein.context.SUMMARIZER, input: [nein.responses.user_item(text)] }
     let summary = try {
-        let token = nein.auth.token(e.h, e.s) catch { f => fail nein.responses.Trouble.Auth(f.message()) }
-        let reply = nein.responses.respond(e.s.api, token, ask, "${e.session.id}-c", { _ => () })?
+        let reply = if nein.claude.selected(r.model) { nein.claude.once(e.h, ask)? } else {
+            let token = nein.auth.token(e.h, e.s) catch { f => fail nein.responses.Trouble.Auth(f.message()) }
+            nein.responses.respond(e.s.api, token, ask, "${e.session.id}-c", { _ => () })?
+        }
         let out = ""
         for b in reply.blocks { if !b.thinking { out.push(b.text) } }
         if out.trim().is_empty() { fail nein.responses.Trouble.Refused("el resumen llegó vacío") }
@@ -340,6 +353,7 @@ pub fn Engine.turn(mut e: Engine, p: nein.engine.Port, b: nein.jobs.Board, note:
     p.desk.with { d => d.busy = true }
     let end: End = .Done
     scope { end = e.guarded(p, b, note.clone(), std.tasks.scope_token()) }
+    if end != .Done { e.claude.reset() }
     if end == .Aborted {
         let blocks = std.mem.take(mut e.partial)
         e.keep(p, .Assistant { model: e.model().model, items: [], blocks: blocks.clone(), calls: [], usage: nein.responses.Usage {}, stop: "aborted", error: "", at: now() })

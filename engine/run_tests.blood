@@ -48,6 +48,18 @@ fn first(ev: nein.engine.Event, p: nein.engine.Port) { if ev is .Question(q) { l
 
 fn quiet(ev: nein.engine.Event, p: nein.engine.Port) { let _ = p.ui }
 
+test "Claude usa el motor de Blood sin cuenta GPT" {
+    provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.claude.fixture(t.path(), nein.claude.FAKE)?
+        std.sys.write_text(std.path.join(h.cwd, "a.txt"), "contenido777")?
+        let events = play(h, Opening { model: "claude/opus" }, false, ["uno", "dos"], quiet)?
+        assert results(events) == ["read: contenido777"]
+        assert said(events).contains("primero") && said(events).contains("segundo")
+    }
+}
+
 test "el motor entero" {
     provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
         let t = std.r#test.TempDir.with_prefix("nein")?

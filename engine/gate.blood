@@ -168,10 +168,12 @@ fn review(j: Judge, entries: Vec<nein.store.Entry>, action: str, why: str, plann
 
 fn consult(j: Judge, text: str) -> Option<(bool, str)> needs { nein.home.World, http.Client, std.tasks.Tasks } {
     for model in j.models {
-        let token = nein.auth.token(j.home, j.servers) ?? return .None
         let ask = nein.responses.Ask { model: nein.catalog.bare(model), effort: "low", instructions: "", input: [nein.responses.user_item(text)] }
         // Solo se pasa a otro si este no llegó a contestar: una respuesta que no se entiende es cosa de la persona.
-        let reply = nein.responses.respond(j.servers.api, token, ask, "${j.session}-r", { _ => () }) ?? continue
+        let reply = if nein.claude.selected(model) { nein.claude.once(j.home, ask) ?? return .None } else {
+            let token = nein.auth.token(j.home, j.servers) ?? return .None
+            nein.responses.respond(j.servers.api, token, ask, "${j.session}-r", { _ => () }) ?? continue
+        }
         let said = ""
         for b in reply.blocks { if !b.thinking { said.push(b.text) } }
         return opinion_in(said)

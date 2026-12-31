@@ -1,6 +1,6 @@
 # Arquitectura
 
-Un solo proceso y un solo binario. Lo que en n_ein son extensiones de Pi, un launcher en Go y un revisor en TypeScript, aquí son módulos compilados juntos. Cada fichero `.blood` empieza explicando qué hace y por qué; este documento dice cómo encajan.
+Un binario propio. GPT no necesita otro motor; el puente local opcional ejecuta Claude Code como proceso hijo. Lo que en n_ein son extensiones de Pi, un launcher en Go y un revisor en TypeScript, aquí son módulos compilados juntos. Cada fichero `.blood` empieza explicando qué hace y por qué; este documento dice cómo encajan.
 
 ## Un encargo, de punta a punta
 
@@ -8,13 +8,15 @@ Un solo proceso y un solo binario. Lo que en n_ein son extensiones de Pi, un lau
 main.blood          pone los servicios del sistema: disco, red, reloj, procesos, terminal
   → app/            entiende los argumentos y elige qué abrir
   → ui/  ⇄  engine/ la interfaz pinta y recoge teclas; el motor trabaja en su propia tarea
-              → model/   una petición a la Responses API, en streaming
+              → model/   Responses API o stream-json y MCP con Claude Code
               → guard/   cada herramienta que pide el modelo pasa por los permisos
               → tools/   lo que se deja pasar, se ejecuta
               → engine/store.blood   cada hecho se añade al fichero de la sesión
 ```
 
 Entre la interfaz y el motor solo cruzan órdenes y eventos (`engine/types.blood`). Por eso el mismo motor sirve a la sesión, a `nein-blood -p` y a `--demo`.
+
+`model/claude.blood` arranca el proceso fuera del proyecto, con entorno explícito y sin herramientas internas. `model/claude_events.blood` traduce las solicitudes de control MCP a llamadas del mismo bucle que GPT. Solo ofrece las herramientas de esa petición. Blood devuelve el resultado tras aplicar los permisos; si cambia el historial, reconstruye el contexto desde la sesión de Blood. El protocolo de control depende de la versión del ejecutable.
 
 ## Reglas que sostienen el resto
 

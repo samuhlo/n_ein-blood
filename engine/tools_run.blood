@@ -53,7 +53,9 @@ fn run_plain(p: nein.engine.Port, place: nein.tools.Place, r: Ready, top: u64) -
 /// Con qué se compara una llamada para darle permiso.
 pub fn Engine.judge(e: Engine) -> nein.gate.Judge {
     let models: Vec<str> = []
-    for slot in nein.router.CLASSES { let m = e.models.route(slot).model; if !models.contains(m) { models.push(m) } }
+    if nein.claude.selected(e.model().model) { models.push(e.model().model.clone()) } else {
+        for slot in nein.router.CLASSES { let m = e.models.route(slot).model; if !nein.claude.selected(m) && !models.contains(m) { models.push(m) } }
+    }
     let scratch: Vec<str> = [e.h.tmp.clone(), e.h.system_tmp.clone(), "/tmp"]
     nein.gate.Judge { home: e.h.clone(), servers: e.s.clone(), models, session: e.session.id.clone(), lang: e.lang.chat.clone(), context: nein.guard.Context { cwd: e.h.cwd.clone(), scratch, home: e.h.user.clone(), env: e.h.env.clone() } }
 }

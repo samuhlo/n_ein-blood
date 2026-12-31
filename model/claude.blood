@@ -7,6 +7,19 @@ namespace nein.claude
 
 pub fn selected(model: str) -> bool { model.starts_with("claude/") }
 
+pub fn catalog(h: nein.home.Home, move list: Vec<nein.catalog.Model>) -> Vec<nein.catalog.Model> {
+    if h.var("N_EIN_CLAUDE_BIN").starts_with("/") {
+        for name in ["opus", "sonnet", "haiku"] { list.push(nein.catalog.Model { id: "claude/$name", name: "Claude Code · $name", context: 200_000, levels: ["low", "medium", "high"] }) }
+    }
+    list
+}
+
+pub fn once(h: nein.home.Home, a: nein.responses.Ask) -> nein.responses.Reply needs { nein.home.World, std.tasks.Tasks } fails { nein.responses.Trouble } {
+    let link = Link.new()
+    defer link.close()
+    link.respond(h, a, { _ => () })?
+}
+
 pub struct Link {
     priv children: Vec<std.sys.IoChild>
     priv state: State
@@ -56,7 +69,16 @@ priv fn command(h: nein.home.Home, args: Vec<str>) -> std.sys.Command needs { st
     cmd
 }
 
+// [AUTH] La terminal pertenece al ejecutable oficial durante todo el inicio de sesión.
+pub fn account(h: nein.home.Home, args: Vec<str>) -> u8 needs { nein.home.World } {
+    if args.len() != 1 || !nein.guard.one_of(["login", "status", "logout"], args[0]) { std.sys.Stdio.eprintln("uso: nein-blood claude login | status | logout"); return 64 }
+    let cmd = command(h, ["auth", args[0].clone()]) catch { t => { std.sys.Stdio.eprintln(t.message()); return 1 } }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { _ => { std.sys.Stdio.eprintln("No se pudo abrir Claude Code. Comprueba N_EIN_CLAUDE_BIN."); return 1 } }
+    if (try child.wait()) is .Ok(.Code(0)) { 0 } else { 1 }
+}
+
 priv fn launch(h: nein.home.Home, a: nein.responses.Ask) -> std.sys.IoChild needs { nein.home.World } fails { nein.responses.Trouble } {
+    if !h.var("N_EIN_MOCK_URL").is_empty() { fail .Refused("El servidor simulado de GPT no admite Claude Code.") }
     let model = nein.text.after(a.model, "claude/")
     if !selected(a.model) || !nein.re.hits(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$", model) || !nein.guard.one_of(["low", "medium", "high", "xhigh", "max"], a.effort) { fail .Refused("Modelo o esfuerzo de Claude no válido.") }
     let status = command(h, ["auth", "status", "--json"])?
@@ -64,7 +86,7 @@ priv fn launch(h: nein.home.Home, a: nein.responses.Ask) -> std.sys.IoChild need
     let out = std.sys.Process.run_status(status) ?? fail .Auth("No se pudo consultar Claude Code. Comprueba N_EIN_CLAUDE_BIN.")
     let v = nein.js.parse(out.stdout)
     if !nein.home.ok(out) || !nein.js.flag(v, "loggedIn") || nein.js.text(v, "authMethod") != "claude.ai" || nein.js.text(v, "apiProvider") != "firstParty" || !nein.guard.one_of(["pro", "max", "ultra", "team", "enterprise"], nein.js.text(v, "subscriptionType")) {
-        fail .Auth("Claude Code: falta una sesión de suscripción en ${h.path("claude")}. Sigue el paso de inicio de sesión de docs/guia.md.")
+        fail .Auth("Claude Code: falta una sesión de suscripción en ${h.path("claude")}. Entra con «nein-blood claude login».")
     }
     let args: Vec<str> = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--model", model, "--effort", a.effort.clone()]
     if !a.tools.is_empty() && a.tools != "[]" {
@@ -127,12 +149,18 @@ pub fn Link.respond(mut l: Link, h: nein.home.Home, a: nein.responses.Ask, told:
     let key = std.json.encode(fields)
     let prefix = a.input.len() >= l.state.history.len()
     if prefix { for i in 0..l.state.history.len() { if l.state.history[i] != a.input[i] { prefix = false; break } } }
-    if key != l.state.key || (!prefix && l.state.pending.is_empty()) { l.reset() }
+    // Una nota en cola o una compactación cambia lo que ha visto el hijo. Reconstruir en vez de perderla.
+    if key != l.state.key || !prefix || (!l.state.pending.is_empty() && a.input.len() != l.state.history.len() + 1) { l.reset() }
     let opening = l.children.is_empty()
     let child = l.children.pop_linear() ?? launch(h, a)?
     let result = try exchange(mut child, mut l.state, a, opening, { d => told(d) })
     match result {
-        .Err(t) => { child.abort(); l.state = fresh(); fail t.clone() }
+        .Err(t) => {
+            child.abort()
+            l.state = fresh()
+            if std.tasks.scope_cancelled() { fail .Cancelled }
+            fail t.clone()
+        }
         .Ok(reply) => {
             l.children.push_linear(move child)
             l.state.history = a.input.clone()

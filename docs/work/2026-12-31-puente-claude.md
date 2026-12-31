@@ -3,7 +3,7 @@
 Estado: activo · Rama: feat/puente-claude · Tests: `./scripts/check.sh`
 Autorización: plan e implementación local. No incluye publicar, instalar ni gastar cuota de Samu.
 Objetivo: usar Claude Code desde Blood sin copiar credenciales, conservar GPT y cruzar las familias en p_reviewer.
-Siguiente: conectar el motor y probar el ejecutable oficial ante respuestas sintéticas.
+Siguiente: revisión cruzada y comprobación final.
 
 ## Pedidos
 
@@ -20,7 +20,7 @@ Siguiente: conectar el motor y probar el ejecutable oficial ante respuestas sint
 ## Tareas
 
 - [x] T1 · Transporte local — `./scripts/blood test model/claude_tests.blood --timeout 5` (3/3): proceso simulado, reutilización, cancelación y rechazo de API y herramientas no ofrecidas.
-- [ ] T2 · Sesión — elección, permisos, contexto, autenticación y continuidad sin alterar GPT. Pedidos: P1, P2. Blocked by: T1.
+- [x] T2 · Sesión — 7/7 pruebas de argumentos, transporte y motor; el binario de desarrollo y Claude Code 2.1.356 devolvieron la lectura sintética por MCP y la respuesta final. Estado de cuenta simulado.
 - [ ] T3 · Revisión cruzada — autor, aislamiento, errores e informe. Pedidos: P3. Blocked by: T2.
 - [ ] T4 · Guía y comprobación — suite, medidas y aviso para probar. Pedidos: P4. Blocked by: T3.
 - [ ] T5 · Prueba real de ambas cuentas y revisión — espera: Samu. Pedidos: P1, P2, P3. Blocked by: T4.
