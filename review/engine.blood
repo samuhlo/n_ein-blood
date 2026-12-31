@@ -189,7 +189,7 @@ fn Bench.keep_shots(b: Bench, run: str, asked: Vec<ShotAsk>, mut rejected: Vec<s
         let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { rejected.push("$label: no existe en la copia (${one.file})"); continue } }
         let kind = match nein.tools.image_kind(bytes) { "image/png" => "png", "image/jpeg" => "jpeg", "image/webp" => "webp", _ => "" }
         let why = if bytes.len() > SHOT_BYTES { "pesa más de 2 MB" } else if kind.is_empty() { "no es una imagen PNG, JPEG ni WebP" } else if out.len() >= MAX_SHOTS { "supera el máximo de $MAX_SHOTS capturas" }
-            else if b.git(["ls-files", "--", one.file.clone()]) != .Some("") && b.git(["status", "--porcelain", "--", one.file.clone()]) == .Some("") { "está versionada y sin cambios; no salió de esta revisión" } else { "" }
+            else if b.git(["ls-files", "--", one.file.clone()]) != .Some("") && (b.git(["status", "--porcelain", "--", one.file.clone()]) ?? "").is_empty() { "está versionada y no consta que haya cambiado; no se sabe si salió de esta revisión" } else { "" }
         if !why.is_empty() { rejected.push("$label: $why"); continue }
         let name = "${out.len() + 1}.$kind"
         let to = std.path.join(run_dir(b.h, run), "screenshots/$name")

@@ -154,7 +154,10 @@ fn hidden(rules: Vec<Rule>, path: str) -> bool {
 fn within(h: nein.home.Home, copy: str, file: str) -> Option<str> needs { std.sys.Fs } {
     if file.is_empty() { return .None }
     let target = nein.guard.landing(file, nein.guard.Context { cwd: copy.clone(), scratch: [], home: h.user.clone() })
-    if nein.home.inside(target, nein.home.real(copy)) { .Some(target) } else { .None }
+    let root = nein.home.real(copy)
+    // Su `.git` tampoco: el motor usa Git en ella, y una sonda guardada no puede cambiar cómo.
+    let git = std.path.join(root, ".git")
+    if nein.home.inside(target, root) && std.text.lower(target) != std.text.lower(git) && !nein.home.inside(std.text.lower(target), std.text.lower(git)) { .Some(target) } else { .None }
 }
 
 /// Por qué una llamada sale de la copia; vacío si no sale.
