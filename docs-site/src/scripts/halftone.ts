@@ -9,7 +9,7 @@ const PEACH = "#ff9160";
 const PALE = "#ffd0b5";
 const CONCRETE = "#e9e0dc";
 
-/** Luz de 0 a 1 en un punto; `hot` dice si va en melocotón. */
+/** Luz de 0 a 1 en un punto; por encima, los puntos se tocan y queda color liso. `hot` dice si va en melocotón. */
 export type Dot = { light: number; hot: boolean };
 export type Shade = (x: number, y: number, dot: Dot) => void;
 
@@ -40,8 +40,8 @@ export function halftone(canvas: HTMLCanvasElement, cell: number, shade: Shade):
 			dot.hot = false;
 			shade(x, y, dot);
 			if (dot.light < 0.03) continue;
-			const radius = cell * 0.56 * Math.sqrt(clamp(dot.light));
-			const path = !dot.hot ? cold : dot.light > 0.93 ? bright : hot;
+			const radius = cell * 0.56 * Math.sqrt(clamp(dot.light, 0, 1.3));
+			const path = !dot.hot ? cold : dot.light > 0.93 && dot.light <= 1 ? bright : hot;
 			path.moveTo(x + radius, y);
 			path.arc(x, y, radius, 0, Math.PI * 2);
 		}

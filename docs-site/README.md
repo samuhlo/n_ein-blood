@@ -16,7 +16,7 @@ bun run check && bun run build && bun test   # tipos, compilación, enlaces y da
 | `src/data/areas.ts` | El orden de las páginas; de ahí salen la barra lateral, el índice y las teclas |
 | `src/data/` | Las medidas y la tabla de permisos de la portada |
 | `src/components/home/` | Las secciones de la portada |
-| `src/scripts/` | El semitono, la gota y los grabados |
+| `src/scripts/` | El semitono, la gota, los grabados y las teclas |
 | `src/styles/theme.css` | Color, letra, sellos y pestañas |
 
 La versión sale de `package.blood` y el fragmento de Blood, de `guard/permission.blood`. La tabla de permisos está escrita a mano: si cambia `decide`, cambia también `src/data/permissions.ts` y `usar/permisos.md`.

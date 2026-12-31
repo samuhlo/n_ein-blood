@@ -15,6 +15,11 @@ const links = [
 	{ key: "d", label: "Documentación", href: page("empezar/que-es"), on: at !== "" && at !== "empezar/instalar" },
 	{ key: "g", label: "GitHub", href: repo, on: false },
 ];
+const groups: readonly (readonly [string, readonly (readonly [string, string])[]])[] = [
+	["Moverse", [["j k", "apartado siguiente y anterior"], ["← →", "otra pestaña; en la documentación, otra página"]]],
+	["Ir a", [["h", "Portada"], ...links.map((one) => [one.key, one.label] as const), ...areas.map((area) => [area.key, area.label] as const)]],
+	["Además", [["b /", "buscar"], ["?", "esta ayuda"]]],
+];
 const keys = Object.fromEntries([
 	["h", `${base}/`],
 	...links.map((one) => [one.key, one.href]),
@@ -29,18 +34,31 @@ const keys = Object.fromEntries([
 			<a class:list={{ wide: one.key !== "d" }} href={one.href} aria-current={one.on ? "page" : undefined}><kbd>{one.key}</kbd><span>{one.label}</span></a>
 		))}
 		<button type="button" data-search aria-label="Buscar"><kbd>b</kbd><span>Buscar</span></button>
+		<button type="button" class="wide" data-help aria-label="Teclas"><kbd>?</kbd><span>Teclas</span></button>
 	</nav>
 </div>
 {/* El buscador de Starlight se abre desde la barra o con su tecla; su botón no se enseña. */}
 <div class="host" inert><Search /></div>
 
+<dialog class="keys not-content" aria-labelledby="keys-title">
+	<p class="label" id="keys-title"><span class="slash">//</span> Teclas</p>
+	<dl>
+		{groups.map(([name, rows]) => (
+			<div>
+				<dt>{name}</dt>
+				{rows.map(([combo, what]) => <dd><span>{combo.split(" ").map((one) => <kbd>{one}</kbd>)}</span>{what}</dd>)}
+			</div>
+		))}
+	</dl>
+	<form method="dialog"><button><kbd>esc</kbd> cerrar</button></form>
+</dialog>
+
 <script>
-	const typing = (el: Element | null): boolean =>
-		el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement || (el instanceof HTMLElement && el.isContentEditable);
+	import { keys } from "../scripts/keys";
 
 	const bar = document.querySelector<HTMLElement>("[data-keys]");
 	const host = document.querySelector<HTMLElement>(".host");
-	const routes = new Map<string, string>(Object.entries(JSON.parse(bar?.dataset["keys"] ?? "{}")));
+	const help = document.querySelector<HTMLDialogElement>("dialog.keys");
 
 	const search = (): void => {
 		// Dentro de algo inerte, el diálogo tampoco recibiría el foco.
@@ -52,17 +70,8 @@ const keys = Object.fromEntries([
 		event.stopPropagation();
 		search();
 	});
-	document.addEventListener("keydown", (event) => {
-		if (event.metaKey || event.ctrlKey || event.altKey || typing(document.activeElement) || document.querySelector("dialog[open]")) return;
-		const key = event.key.toLowerCase();
-		if (key === "b") {
-			event.preventDefault();
-			search();
-			return;
-		}
-		const to = routes.get(key);
-		if (to) location.href = to;
-	});
+	document.querySelector("[data-help]")?.addEventListener("click", () => help?.showModal());
+	if (help) keys(new Map<string, string>(Object.entries(JSON.parse(bar?.dataset["keys"] ?? "{}"))), help, search);
 </script>
 
 <style>
@@ -88,6 +97,15 @@ const keys = Object.fromEntries([
 	nav a[aria-current] { box-shadow: 0 2px 0 var(--peach); }
 	kbd { font-family: var(--mono); color: var(--peach); }
 	.host { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+	.keys { margin: auto; width: min(34rem, 100% - 2rem); padding: 1.5rem 1.75rem; border: 1px solid var(--faint); background: var(--panel); color: var(--text); font-family: var(--mono); font-size: 0.88rem; }
+	.keys::backdrop { background: rgb(11 10 10 / 75%); }
+	.keys p { margin: 0 0 1.2rem; }
+	.keys dl { margin: 0; }
+	.keys dl div { display: grid; gap: 0.3rem; padding: 0.8rem 0; border-top: 1px solid var(--rule); }
+	.keys dt { color: var(--faint); }
+	.keys dd { display: grid; grid-template-columns: 5rem 1fr; margin: 0; line-height: 1.6; }
+	.keys dd kbd { margin-inline-end: 0.8rem; }
+	.keys button { padding: 0.4rem 0 0; border: 0; background: none; font: inherit; color: var(--muted); cursor: pointer; }
 	@media (max-width: 50rem) {
 		/* En el móvil no hay teclas: quedan los dos destinos que hacen falta, con su nombre. */
 		nav { gap: 1.1rem; }
