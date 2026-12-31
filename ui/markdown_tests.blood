@@ -1,0 +1,13 @@
+// [CHECK] Los rótulos de sección de una respuesta se ven como títulos.
+namespace nein.ui
+
+test "un rótulo // 00N destaca con guion bajo o sin él" {
+    let p = Painter { color: true }
+    let accent = "\u{1b}[38;2;${ACCENT}m"
+    for title in ["// 001 Qué cambia", "// 001_ Qué cambia", "**// 02_ Qué cambia**", "// 003_"] {
+        let lines = markdown(p, "$title\ntexto", 60, false)
+        assert lines.len() == 2 && lines[0].contains(accent) && !lines[1].contains(accent)
+    }
+    // Un comentario o un nombre no son un rótulo.
+    for plain in ["// 001_total", "// 2026 fue", "// nota", "    // 001_ código"] { assert !markdown(p, plain, 60, false)[0].contains(accent) }
+}
