@@ -79,8 +79,10 @@ fn rules_for(h: nein.home.Home, copy: str, origin: str, cache: str) -> Vec<Rule>
     let git = std.path.join(h.user, ".config/git")
     for name in names(git) { if std.text.lower(name).contains("credential") { closed.push(std.path.join(git, name)) } else { opened.push(std.path.join(git, name)) } }
     for one in PRIVATE_INSIDE { closed.push(std.path.join(h.user, one)) }
-    // Las claves en la raíz del propio proyecto: la copia no las lleva, el original sí.
-    for name in names(origin) { if nein.re.hits(r"^\.(env|dev\.vars)($|\.)", name) { closed.push(std.path.join(origin, name)) } }
+    // El original guarda lo que no está en commits y las claves del proyecto; la copia ya tiene lo que se revisa.
+    // Si contiene la carpeta personal, cerrarlo entero dejaría sin herramientas: solo sus claves.
+    let project = nein.home.real(origin)
+    if project == user || nein.home.inside(user, project) { for name in names(origin) { if nein.re.hits(r"^\.(env|dev\.vars)($|\.)", name) { closed.push(std.path.join(origin, name)) } } } else { closed.push(origin.clone()) }
     let out: Vec<Rule> = []
     for (list, open) in [(opened, true), (closed, false)] {
         for path in list {
@@ -147,6 +149,14 @@ fn hidden(rules: Vec<Rule>, path: str) -> bool {
     shut
 }
 
+/// [AUTH] La ruta de verdad de un archivo, con sus enlaces resueltos, si cae dentro de la copia. Quien la pide
+/// usa la que devuelve: comprobar un nombre y abrir otro es salir de la copia. Aquí `@` es una letra más.
+fn within(h: nein.home.Home, copy: str, file: str) -> Option<str> needs { std.sys.Fs } {
+    if file.is_empty() { return .None }
+    let target = nein.guard.landing(file, nein.guard.Context { cwd: copy.clone(), scratch: [], home: h.user.clone() })
+    if nein.home.inside(target, nein.home.real(copy)) { .Some(target) } else { .None }
+}
+
 /// Por qué una llamada sale de la copia; vacío si no sale.
 fn off_limits(h: nein.home.Home, box: Sandbox, copy: str, origin: str, tool: str, args: std.json.Value) -> str needs { std.sys.Fs } {
     if tool == "bash" {
@@ -167,7 +177,7 @@ fn off_limits(h: nein.home.Home, box: Sandbox, copy: str, origin: str, tool: str
     let target = nein.guard.landing(if path.is_empty() { "." } else { path }, nein.guard.Context { cwd: copy.clone(), scratch: [], home: h.user.clone() })
     let root = nein.home.real(copy)
     if tool == "write" || tool == "edit" { return if target == root || nein.home.inside(target, root) { "" } else { "Review probes are written only inside the review copy." } }
-    if hidden(box.rules, target) || target.starts_with("/proc") { return "That path holds the author's credentials; a review never needs it." }
+    if hidden(box.rules, target) || target.starts_with("/proc") { return "That path holds the author's credentials or uncommitted work; a review never needs it." }
     // GUARD -> Buscar en una carpeta lee lo que hay dentro, archivos ocultos incluidos.
     if (tool == "grep" || tool == "find") && box.rules.any({ r => !r.open && nein.home.inside(r.path, target) }) { return "That folder holds the author's credentials; search inside the review copy." }
     ""
@@ -187,6 +197,16 @@ fn tail_of(text: str, most: u64) -> str {
     let at = text.len() - most
     while !text.is_char_boundary(at) { at += 1 }
     "…${text[at..]}"
+}
+
+fn shell_word(s: str) -> str { "'${s.replace("'", "'\\''")}'" }
+
+/// [AUTH] Git sobre la copia, dentro del aislamiento: el código revisado puede haber cambiado su `.git/config`,
+/// y Git ejecuta lo que ese fichero diga. Sin aislamiento no se ha ejecutado nada que pudiera tocarlo.
+fn copy_git(h: nein.home.Home, box: Sandbox, origin: str, copy: str, args: Vec<str>) -> Option<str> needs { nein.home.World, std.tasks.Tasks } {
+    if box.kind == "none" { return .Some(nein.home.git(copy, args)) }
+    let ran = execute(h, box, origin, copy, "git ${std.text.join([shell_word(one) for one in args], " ")} 2>/dev/null", 60_000)
+    if ran.exit == .Some(0) { .Some(ran.output) } else { .None }
 }
 
 /// Una orden aislada, en su propio grupo de procesos. Nada de ella le sobrevive.
