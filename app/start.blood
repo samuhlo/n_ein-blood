@@ -75,6 +75,7 @@ pub fn start(h: nein.home.Home, o: Options) -> u8 needs { nein.home.World, http.
         .Doctor => nein.setup.doctor(h, o.rest, colors(h) && std.sys.Stdio.is_tty(1))
         .Restore => nein.setup.back(h, o.rest)
         .Uninstall => nein.setup.uninstall(h, o.rest)
+        .Claude => nein.claude.account(h, o.rest)
         .Login => login(h)
         .Logout => logout(h, o.forget)
         .Mock => mock(h, o.rest)?

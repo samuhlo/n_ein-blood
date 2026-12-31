@@ -8,7 +8,7 @@
 set -eu
 
 # La cambia scripts/version.sh, junto con las demás.
-version="0.1.0-alpha.1"
+version="0.1.0-alpha.2"
 
 fail() { printf '[ERR] :: %s :: reason: %s\n' "$2" "$3" >&2; exit "$1"; }
 

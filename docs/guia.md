@@ -19,6 +19,29 @@ Desde un checkout, `./scripts/check.sh` compila `dist/nein` y `./dist/nein setup
 
 El inicio de sesión abre el navegador y guarda una credencial propia en `~/.n_ein-blood/<canal>/auth.json`, que solo lee su dueño. No se copia ninguna de Pi, Codex ni Claude. El consumo va a tu plan de ChatGPT.
 
+## Claude Code opcional (prueba local)
+
+El puente está incluido desde `0.1.0-alpha.2`. Si instalaste desde el launcher, sustituye `./dist/nein` por `nein-blood` en los ejemplos. Indica la ruta absoluta de un ejecutable oficial de confianza que esté fuera del proyecto. Blood comprueba el destino de los enlaces, no la firma del ejecutable. Ejecuta las órdenes desde la carpeta del proyecto, no desde tu carpeta personal. No se instala ni se toma la cuenta de otra aplicación. Se ha probado el protocolo de Claude Code 2.1.356 y 2.1.358 con respuestas sintéticas; la cuenta real está pendiente de comprobación. Uso experimental bajo tu responsabilidad. No consta aprobación de Anthropic para distribuir esta integración por suscripción ([condiciones y límites](investigacion/2026-12-31-puente-claude.md)).
+
+```sh
+export N_EIN_CLAUDE_BIN="$HOME/.local/bin/claude"
+./dist/nein claude login
+./dist/nein claude status
+./dist/nein tui --model claude/opus --thinking medium
+```
+
+Entra con tu plan de Claude, no con Console. El propio Claude Code gestiona el acceso en `~/.n_ein-blood/<canal>/claude/`. Para salir usa `./dist/nein claude logout` después de cerrar las sesiones. Blood comprueba el tipo de cuenta al iniciar el proceso. No hereda claves de API ni pasarelas. Comprueba en tu cuenta si tienes habilitado uso extra de pago antes de probar.
+
+Usa `/modelos` para elegir GPT, `claude/opus`, `claude/sonnet`, `claude/haiku` o un identificador como `claude/claude-opus-5-6`. El catálogo de Claude es orientativo: depende del plan y la versión. Al cambiar de proveedor, el historial que sigue en contexto se envía al nuevo proveedor. Para no compartirlo abre otra sesión. El proceso de Claude se abre al usarlo, se reutiliza y se cierra al salir, cambiar de sesión o tras unos cinco minutos sin actividad. GPT sigue funcionando sin esa variable ni Claude instalado.
+
+Para una primera prueba, pide «lee `AGENTS.md` y dime el título, sin cambiar nada». Debes ver la lectura en la interfaz. Después pregunta por ese título sin volver a leer. Si no reconoce la suscripción, comprueba `./dist/nein claude status` en la misma terminal; no pegues su salida completa ni credenciales en el chat. La orden `./dist/nein login` corresponde solo a GPT.
+
+### Revisión cruzada
+
+Activa `export N_EIN_CROSS_REVIEW=1` antes de abrir la sesión solo si aceptas compartir el material de revisión con ambos proveedores. Al lanzar `previewer review` desde una herramienta de la sesión, GPT revisa lo que escribió Claude y Claude Opus revisa lo que escribió GPT, ambos en `high`. El autor es el modelo activo al lanzar la orden. En una terminal aparte se usa el último autor conocido de la rama y, si falta, el principal o la clase ordinaria. Puedes indicar el autor en esa terminal con `N_EIN_AUTHOR_MODEL=claude/opus ./dist/nein previewer review --no-open`.
+
+El ajuste explícito `reviewer` de `models.json` tiene prioridad. Si el primer modelo no llega a responder, la revisión cruzada prueba la otra familia y muestra el motivo del cambio. Sin esa variable no se cambia de proveedor como respaldo. `unset N_EIN_CROSS_REVIEW` desactiva el cruce en las sesiones nuevas.
+
 ## Órdenes
 
 | Orden | Qué hace |
@@ -49,7 +72,7 @@ El canal es `dev` desde un checkout, y `preview` o `stable` instalado.
 
 ## En qué se diferencia de n_ein
 
-- **Solo modelos de ChatGPT.** No hay relevo a Claude ni sus modelos. Por eso el revisor es de la misma familia que quien escribe, y lo dice.
+- **ChatGPT por defecto.** El puente local de Claude Code exige un ejecutable externo; no hace falta Pi.
 - **Sin extensiones de Pi ni conectores.** Las de n_ein están compiladas dentro; las del usuario no se cargan.
 - **No avisa de versiones nuevas.** La portada no consulta la red al abrir: `nein-blood update` mira y actualiza cuando se lo pides.
 - **CodeGraph es opcional.** Usa el del PATH o el que instala n_ein; sin él, ein trabaja con grep y read.
@@ -57,7 +80,7 @@ El canal es `dev` desde un checkout, y `preview` o `stable` instalado.
 
 ## Probar sin gastar
 
-`nein-blood mock 4599` levanta un OpenAI de mentira en esta máquina. Con `N_EIN_MOCK_URL=http://127.0.0.1:4599` y `N_EIN_BLOOD_HOME` en una carpeta temporal, `login` y todo lo demás van contra él. Un encargo puede llevar su guion: `tool: read {"path":"a.txt"}`, `think:`, `slow:`, `fail:`, `limit:` y `say:`.
+`nein-blood mock 4599` levanta un OpenAI de mentira en esta máquina. Con `N_EIN_MOCK_URL=http://127.0.0.1:4599` y `N_EIN_BLOOD_HOME` en una carpeta temporal, `login` y los modelos de ChatGPT van contra él. En este modo el puente rechaza las peticiones a Claude. Un encargo puede llevar su guion: `tool: read {"path":"a.txt"}`, `think:`, `slow:`, `fail:`, `limit:` y `say:`.
 
 ## Medir
 

@@ -71,7 +71,7 @@ fn put_profile(mut m: nein.settings.Models, name: str, table: nein.settings.Tabl
 
 fn Session.open_models(mut s: Session) {
     let list: Vec<nein.catalog.Model> = [nein.catalog.Model { id: nein.router.AUTO, name: s.l("n_ein · un modelo por encargo", "n_ein · one model per job"), context: 0, levels: ["medium"] }]
-    for one in s.catalog { let all = one.clone(); all.id = nein.catalog.full(one.id); list.push(all) }
+    for one in s.catalog { let all = one.clone(); if !nein.claude.selected(one.id) { all.id = nein.catalog.full(one.id) }; list.push(all) }
     let rows: Vec<str> = [SESSION_ROW]
     // Unos ajustes que no se entienden no impiden cambiar el modelo de la sesión.
     if s.broken.is_empty() { for slot in nein.settings.SLOTS { rows.push(slot.clone()) } }
@@ -189,8 +189,8 @@ fn ModelsView.options(v: ModelsView) -> Vec<Offer> {
         let text = std.text.lower("${one.id} ${one.name}")
         if words.all({ word => text.contains(word) }) { out.push(Offer { model: one.clone(), custom: false }) }
     }
-    // Un id de OpenAI que la cuenta no lista se puede usar tal cual.
-    if !exact && nein.re.hits(r"^openai/[A-Za-z0-9._:/+-]+$", id) { out.push(Offer { model: nein.catalog.Model { id, name: "", context: 0 }, custom: true }) }
+    // También se admite el identificador de una versión concreta del modelo.
+    if !exact && (nein.re.hits(r"^openai/[A-Za-z0-9._:/+-]+$", id) || nein.re.hits(r"^claude/[A-Za-z0-9][A-Za-z0-9._-]*$", id)) { out.push(Offer { model: nein.catalog.Model { id, name: "", context: 0 }, custom: true }) }
     out
 }
 

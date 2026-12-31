@@ -86,7 +86,8 @@ fn start(h: nein.home.Home, p: nein.engine.Port, o: Opening) -> Engine needs { n
     let graph = find_graph(h)
     let skills = nein.prompt.skills(h)
     let e = Engine {
-        s: nein.auth.servers(h), prompt: nein.prompt.build(h, lang, skills, !graph.is_empty()), tools: nein.specs.all(!graph.is_empty()), catalog: nein.auth.cached_models(h)
+        claude: nein.claude.Link.new()
+        s: nein.auth.servers(h), prompt: nein.prompt.build(h, lang, skills, !graph.is_empty()), tools: nein.specs.all(!graph.is_empty()), catalog: nein.claude.catalog(h, nein.auth.cached_models(h))
         place: nein.tools.Place { cwd: h.cwd.clone(), user: h.user.clone(), tmp: h.tmp.clone(), env: child_env(h, session.id) }, h: h.clone(), lang, session, models, skills, graph
     }
     e.recall()
@@ -120,13 +121,14 @@ pub fn serve(h: nein.home.Home, p: nein.engine.Port, b: nein.jobs.Board, o: Open
         let indexer = fork { let why = index(h, find_graph(h)); if !why.is_empty() { p.notice(.Warning, why) } }
         let catalog = fork {
             if (try nein.auth.token(h, s)) is .Ok(token) {
-                let list = nein.auth.models(h, s, token)
+                let list = nein.claude.catalog(h, nein.auth.models(h, s, token))
                 p.tell(.Models(list.clone()))
                 listed.with { l => l.append_move(list) }
             }
         }
         loop {
             let got = p.orders.recv_timeout(30_000_000_000)
+            e.claude.idle()
             let known = listed.with { l => l.clone() }
             if !known.is_empty() { e.catalog = known }
             match got {
@@ -153,6 +155,8 @@ pub fn serve(h: nein.home.Home, p: nein.engine.Port, b: nein.jobs.Board, o: Open
         std.tasks.Task.join_ok(move watcher)
     }
     let _ = nein.notes.publish(e.h, e.session.id, .Null, "closed")
+    let Engine { claude, .. } = move e
+    claude.close()
     p.tell(.Exited(""))
 }
 
@@ -175,7 +179,8 @@ fn Engine.compact_guarded(mut e: Engine, p: nein.engine.Port, extra: str, token:
 }
 
 /// Un modelo elegido a mano para esta conversación; vacío vuelve al que elige cada encargo.
-fn Engine.pick(mut e: Engine, p: nein.engine.Port, id: str, thinking: str) needs { std.sys.Fs, std.sys.Clock } {
+fn Engine.pick(mut e: Engine, p: nein.engine.Port, id: str, thinking: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
+    e.claude.reset()
     let auto = id.is_empty() || id == nein.router.AUTO
     e.picked = if auto { .None } else { .Some(nein.router.Route { model: id.clone(), thinking: thinking.clone() }) }
     let entry: nein.store.Entry = .Model { id: if auto { "" } else { id.clone() }, thinking: thinking.clone() }

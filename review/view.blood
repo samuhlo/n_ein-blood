@@ -89,8 +89,7 @@ pub fn build(h: nein.home.Home, d: Doc, run: str, lang: str) -> ViewModel needs 
         let dir = run_dir(h, r.id)
         v.run = .Some(RunView {
             id: r.id.clone(), base_sha: r.base_sha.clone(), head_sha: r.head_sha.clone(), since: r.since.clone(), summary: r.summary.clone(), spec: r.spec.clone(), risk: r.risk.clone(), suite: r.suite.clone(), tour: r.tour.clone()
-            // Solo hay modelos de OpenAI: quien revisa es de la misma familia que quien escribe, y se dice.
-            model: r.model.clone(), thinking: r.thinking.clone(), fallback: r.fallback.clone(), self_reviewed: true, gaps: r.gaps.clone(), skipped: r.skipped.clone(), rejected: r.rejected.clone()
+            model: r.model.clone(), thinking: r.thinking.clone(), fallback: r.fallback.clone(), self_reviewed: r.same_family(), gaps: r.gaps.clone(), skipped: r.skipped.clone(), rejected: r.rejected.clone()
             screenshots: [ShotView { name: s.name.clone(), caption: s.caption.clone(), command: s.command.clone(), source: s.source.clone(), path: std.path.join(dir, "screenshots/${s.name}"), exists: nein.home.exists(std.path.join(dir, "screenshots/${s.name}")) } for s in r.shots]
         })
         if historical { if stage_of(d, r) is .Some(s) { v.review_label = .Some(LabelView { name: s.name.clone(), revision: r.revision }) } }

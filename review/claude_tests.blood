@@ -1,0 +1,26 @@
+// [CHECK] El autor elige la otra familia; Claude solo ve lo que permite la copia.
+namespace nein.review
+
+test "revisión cruzada por autor, con respaldo visible" {
+    provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = nein.claude.FAKE.replace("primero", r#"{\"summary\":\"revisado\",\"findings\":[]}"#)
+        let h = nein.claude.fixture(t.path(), script)?
+        let models = nein.settings.Models {}
+        assert reviewers(h, models, "openai/gpt-6.2-sol").0.model == "openai/gpt-6.3-astra"
+        h.env = h.env.set("N_EIN_CROSS_REVIEW", "1")?
+        let (route, backup) = reviewers(h, models, "openai/gpt-6.2-sol")
+        assert route.model == "claude/opus" && backup.model == "openai/gpt-6.3-astra"
+        let (reverse, other) = reviewers(h, models, "claude/sonnet")
+        assert reverse.model == "openai/gpt-6.3-astra" && other.model == "claude/opus"
+        let copy = std.path.join(t.path(), "copy")
+        nein.home.make_dir(copy)?
+        std.sys.write_text(std.path.join(copy, "a.txt"), "contenido777")?
+        std.sys.write_text(std.path.join(h.cwd, "a.txt"), "secreto")?
+        let job = Job { h: h.clone(), servers: nein.auth.servers(h), copy, origin: h.cwd.clone(), box: Sandbox { kind: "none" }, run: "demo", route, catalog: [], graph: "" }
+        let answer = job.work("revisa")
+        assert answer.error.is_empty() && report_in(answer.text)?.summary == "revisado"
+        assert job.tool("read", nein.js.parse(r#"{"path":"../proyecto/a.txt"}"#)).failed
+    }
+}

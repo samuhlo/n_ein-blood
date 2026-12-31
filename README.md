@@ -2,7 +2,7 @@
   <br />
   <h1><code>./N_EIN-BLOOD.sh</code></h1>
 
-**n_ein entero en un solo programa de 7 MB, escrito en Blood: motor, herramientas, interfaz y revisor propios, sin Pi, Claude Code, Node ni Bun.**
+**n_ein entero en un solo programa de 7 MB, escrito en Blood: motor, herramientas, interfaz y revisor propios, sin Pi, Node ni Bun. GPT funciona sin Claude Code; el [puente local opcional](docs/guia.md#claude-code-opcional-prueba-local) usa el ejecutable oficial.**
 <br /><br />
 
   <img src="https://img.shields.io/badge/STATUS-ALPHA-FFCA40?style=for-the-badge&labelColor=000000" alt="Status" />
