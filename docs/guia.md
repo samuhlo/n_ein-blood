@@ -21,7 +21,7 @@ El inicio de sesión abre el navegador y guarda una credencial propia en `~/.n_e
 
 ## Claude Code opcional (prueba local)
 
-Desde este checkout compilado, indica la ruta absoluta de un ejecutable oficial de confianza que esté fuera del proyecto. Blood comprueba el destino de los enlaces, no la firma del ejecutable. Ejecuta las órdenes desde la carpeta del proyecto, no desde tu carpeta personal. No se instala ni se toma la cuenta de otra aplicación. Se ha probado el protocolo de Claude Code 2.1.356 y 2.1.358 con respuestas sintéticas; la cuenta real está pendiente de comprobación. No se ha autorizado distribuir esta integración por suscripción ([condiciones y límites](investigacion/2026-12-31-puente-claude.md)).
+El puente está incluido desde `0.1.0-alpha.2`. Si instalaste desde el launcher, sustituye `./dist/nein` por `nein-blood` en los ejemplos. Indica la ruta absoluta de un ejecutable oficial de confianza que esté fuera del proyecto. Blood comprueba el destino de los enlaces, no la firma del ejecutable. Ejecuta las órdenes desde la carpeta del proyecto, no desde tu carpeta personal. No se instala ni se toma la cuenta de otra aplicación. Se ha probado el protocolo de Claude Code 2.1.356 y 2.1.358 con respuestas sintéticas; la cuenta real está pendiente de comprobación. Uso experimental bajo tu responsabilidad. No consta aprobación de Anthropic para distribuir esta integración por suscripción ([condiciones y límites](investigacion/2026-12-31-puente-claude.md)).
 
 ```sh
 export N_EIN_CLAUDE_BIN="$HOME/.local/bin/claude"

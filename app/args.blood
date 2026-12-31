@@ -5,7 +5,7 @@
 // =============================================================================
 namespace nein.app
 
-pub const VERSION: str = "0.1.0-alpha.1"
+pub const VERSION: str = "0.1.0-alpha.2"
 
 pub struct Usage { pub why: str }
 
