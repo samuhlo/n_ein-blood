@@ -1,0 +1,24 @@
+// [FLOW] ACTUALIZAR -> Baja el instalador público y le pasa la versión que hay; lo demás lo hace el paquete nuevo con su `setup`.
+namespace nein.setup
+
+const SITE: str = "https://samuhlo.github.io/n_ein-blood"
+
+/// GUARD -> El sitio solo se cambia por esta máquina: de ahí sale un programa que se va a ejecutar.
+fn site(h: nein.home.Home) -> str {
+    let local = h.var("N_EIN_BLOOD_BASE_URL")
+    if nein.re.hits(r"^http://127\.0\.0\.1:\d{1,5}$", local) { local } else { SITE }
+}
+
+pub fn update(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
+    for one in rest { if one != "--dry-run" { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: no conozco «$one» | uso: nein-blood update [--dry-run]"); return 64 } }
+    if h.channel == "dev" { return told("NOT_INSTALLED", "esto es un checkout: actualízalo con git, o instala con curl -fsSL $SITE/install.sh | sh") }
+    let m = manifest(target(h, h.channel)) catch { Trouble { why } => return told("UPDATE_FAIL", why) }
+    let url = "${site(h)}/install.sh"
+    let got = nein.home.run_within("curl", ["-fsSL", "--proto", if url.starts_with("https:") { "=https" } else { "=http" }, "--connect-timeout", "15", url.clone()], "", 60_000)
+    if !nein.home.ok(got) || !got.stdout.starts_with("#!/bin/sh\n") { return told("UPDATE_FAIL", "no se pudo bajar $url") }
+    let cmd = std.sys.argv_command(["sh", "-c", got.stdout.clone(), "install.sh", "--channel", m.channel.clone(), "--current", m.version.clone()])
+    for one in rest { std.sys.arg(mut cmd, one) }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { e => return told("UPDATE_FAIL", e.kind.message()) }
+    let ended = child.wait() ?? .Unknown
+    if ended is .Code { code } { code } else { 1 }
+}

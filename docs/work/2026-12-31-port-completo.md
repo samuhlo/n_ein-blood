@@ -1,7 +1,7 @@
 # Port completo de n_ein a Blood
 
 Estado: activo · Rama: feat/port-completo · Tests: `./scripts/check.sh`
-Autorización: implementar el port en este repositorio, en local. No incluye publicar, crear el remoto, instalar nada en el sistema ni tocar el repositorio n_ein.
+Autorización: implementar el port en este repositorio, en local. No incluye instalar nada en el sistema ni tocar el repositorio n_ein. Publicar y crear el remoto se autorizó después, en [su propio encargo](2026-12-31-publicacion.md).
 Objetivo: un `nein` propio en Blood que haga lo que hace n_ein hoy (launcher, instalador, interfaz de sesión, motor, herramientas, permisos, skills y revisor), sin Pi ni Claude Code, y saber si se nota más rápido.
 Siguiente: T14, entrar con la cuenta de Samu y hacer un encargo real. Lo demás está hecho.
 
@@ -45,7 +45,7 @@ Rutas de `/Users/samu/Documents/01_Proyectos/n_ein`. Sus tests, en `tests/`, son
 - **El enlace instalado se llama `nein-blood`.** `nein` es el de n_ein y los dos conviven.
 - **El revisor guarda un JSON por sesión, no SQLite:** evita una dependencia y su volumen es pequeño. Se cambia con un cerrojo y se sustituye de una vez.
 - **La selección del revisor vuelve por un buzón de ficheros,** no por un socket: vale fuera de Herdr y por él no viaja texto libre.
-- **No portado, por no tener sentido aquí:** el relevo a Claude, los conectores de claude.ai, las extensiones de Pi del usuario y las actualizaciones desde GitHub, que no tiene versiones publicadas.
+- **No portado, por no tener sentido aquí:** el relevo a Claude, los conectores de claude.ai y las extensiones de Pi del usuario. Las actualizaciones desde GitHub llegaron con la [publicación](2026-12-31-publicacion.md).
 
 ## Tareas
 

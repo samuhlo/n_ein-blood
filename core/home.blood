@@ -61,7 +61,7 @@ pub fn inside(path: str, root: str) -> bool {
 /// Relativa a `cwd` si cae dentro; si no, con `~` para la carpeta personal.
 pub fn short(path: str, cwd: str, user: str) -> str {
     if !path.starts_with("/") { return path.clone() }
-    if inside(path, cwd) { return path[cwd.len() + 1..].clone() }
+    if cwd != "/" && inside(path, cwd) { return path[cwd.len() + 1..].clone() }
     if path == user { return "~" }
     if inside(path, user) { "~${path[user.len()..]}" } else { path.clone() }
 }

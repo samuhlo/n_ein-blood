@@ -1,0 +1,56 @@
+name: Comprobar
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # La publicación usa estos mismos trabajos: lo que se publica es lo que se ha probado.
+  workflow_call:
+permissions:
+  contents: read
+concurrency:
+  group: check-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  package:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Debian 12 fija la glibc más antigua que se admite (2.36). `--init` recoge los procesos huérfanos:
+        # sin él, los que matan las pruebas siguen figurando como vivos.
+        include:
+          - { platform: macos-arm64, os: macos-15 }
+          - { platform: linux-x86_64, os: ubuntu-24.04, container: { image: 'debian:12', options: '--init --privileged' } }
+          - { platform: linux-arm64, os: ubuntu-24.04-arm, container: { image: 'debian:12', options: '--init --privileged' } }
+    runs-on: ${{ matrix.os }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 30
+    env:
+      # El paquete corre en cualquier máquina de su arquitectura, no solo en las que tienen AVX2.
+      BLOOD_CPU: generic
+    steps:
+      - name: Herramientas de Linux
+        if: runner.os == 'Linux'
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq clang-16 lld-16 curl git ca-certificates perl python3 bubblewrap shellcheck
+          echo /usr/lib/llvm-16/bin >> "$GITHUB_PATH"
+      - uses: actions/checkout@v7
+      - name: Git acepta la carpeta del contenedor
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Guiones de shell
+        if: runner.os == 'Linux'
+        run: shellcheck install.sh scripts/blood scripts/*.sh
+      - name: Tipos, estilo, pruebas y programa
+        run: ./scripts/check.sh
+      - name: Paquete
+        run: ./scripts/package.sh
+      - name: Del enlace al programa instalado
+        run: ./scripts/installer-e2e.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/release/*
+          if-no-files-found: error
+          retention-days: 14

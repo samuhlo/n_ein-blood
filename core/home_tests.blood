@@ -18,6 +18,7 @@ test "rutas" {
     assert absolute("a/../b", "/p", "/u") == "/p/b" && absolute("~/x", "/p", "/u") == "/u/x"
     assert inside("/a/b", "/a/") && !inside("/ab", "/a") && !inside("/a", "/a")
     assert short("/p/src/a", "/p", "/u") == "src/a" && short("/u/x", "/p", "/u") == "~/x"
+    assert short("/opt/x", "/", "/u") == "/opt/x" && short("/u/x", "/", "/u") == "~/x"
     assert base("/a/b/") == "b"
 }
 

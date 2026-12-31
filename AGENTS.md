@@ -7,5 +7,6 @@ Port de investigación de n_ein a Blood. Lee el documento abierto de `docs/work/
 - **Lenguaje:** Blood es posterior a lo que conocen los modelos. No adivines sintaxis ni firmas. Lee `.toolchain/<versión>/share/skill/SKILL.md` y `references/language.md`; busca con `./scripts/blood guide <tema>`, `./scripts/blood map --sig '<paquete>.*'` y `./scripts/blood pkg search <palabra>`.
 - **Paquetes:** `./scripts/blood pkg add <nombre> --dry-run` dice qué permisos piden. Después, `./scripts/blood pkg lock`.
 - **Comprobar:** `./scripts/check.sh`.
+- **Versiones:** `./scripts/version.sh X.Y.Z` las cambia todas; publicar es un tag sobre `main` y lo pide Samu ([cómo](docs/versiones.md)).
 - **Idioma:** documentación, comentarios y commits en español; identificadores en inglés. Comentarios y logs con el estilo de n_ein.
 - **Credenciales:** no se copian de Pi, Codex ni Claude. Este programa hace su propio inicio de sesión.

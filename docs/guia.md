@@ -5,20 +5,17 @@ El mismo n_ein, en un solo programa escrito en Blood. Convive con el instalado e
 ## Empezar
 
 ```sh
-./scripts/check.sh              # tipos, lint, pruebas y dist/nein
-./dist/nein --demo              # la interfaz, sin cuenta ni modelo
-./dist/nein login               # entra con tu cuenta de ChatGPT
-./dist/nein                     # la portada
+curl -fsSL https://samuhlo.github.io/n_ein-blood/install.sh | sh
+nein-blood --demo               # la interfaz, sin cuenta ni modelo
+nein-blood login                # entra con tu cuenta de ChatGPT
+nein-blood                      # la portada
 ```
 
-Para tenerlo en el PATH:
+El instalador admite `--dry-run`, `--version X.Y.Z` y `--channel preview|stable`, detrás de `sh -s --`. Deja el programa en `~/.n_ein-blood/installations/<canal>` y un enlace en `~/.local/bin/nein-blood`. Si esa carpeta no está en tu PATH, te lo dice; en fish se añade con `fish_add_path ~/.local/bin`.
 
-```sh
-./dist/nein setup --dry-run     # enseña el plan sin tocar nada
-./dist/nein setup               # ~/.n_ein-blood/installations/preview y ~/.local/bin/nein-blood
-```
+`nein-blood update` instala la última versión publicada y guarda la que había; también está en la portada, en Sistema. Si la nueva no arranca, vuelve sola la anterior. `nein-blood restore` vuelve a mano; `nein-blood uninstall` quita el programa y conserva sesiones y ajustes.
 
-`setup` desde un programa más nuevo actualiza y guarda el anterior. Si el nuevo no arranca, vuelve solo. `nein-blood restore` vuelve a mano; `nein-blood uninstall` quita el programa y conserva sesiones y ajustes.
+Desde un checkout, `./scripts/check.sh` compila `dist/nein` y `./dist/nein setup` instala esa compilación.
 
 El inicio de sesión abre el navegador y guarda una credencial propia en `~/.n_ein-blood/<canal>/auth.json`, que solo lee su dueño. No se copia ninguna de Pi, Codex ni Claude. El consumo va a tu plan de ChatGPT.
 
@@ -31,7 +28,10 @@ El inicio de sesión abre el navegador y guarda una credencial propia en `~/.n_e
 | `nein-blood -p "encargo"` | Un encargo sin interfaz; `--json` para un guion |
 | `nein-blood previewer` | El revisor de la rama: `review`, `open`, `status`, `stop`, `handoff`, `chain` |
 | `nein-blood work` | El encargo: `status`, `sessions`, `check`, `publish`, `design`, `open` |
+| `nein-blood update` | Instala la última versión publicada; `--dry-run` enseña el plan |
 | `nein-blood doctor` | Comprueba la instalación |
+| `nein-blood restore` | Vuelve a la versión anterior |
+| `nein-blood uninstall` | Quita el programa y conserva tus datos |
 | `nein-blood --check` | Prueba que el motor abre, sin modelo |
 
 Las teclas de la sesión son las de `nein tui`: `?` las enseña todas y `alt+k` abre la lista de acciones.
@@ -51,7 +51,7 @@ El canal es `dev` desde un checkout, y `preview` o `stable` instalado.
 
 - **Solo modelos de ChatGPT.** No hay relevo a Claude ni sus modelos. Por eso el revisor es de la misma familia que quien escribe, y lo dice.
 - **Sin extensiones de Pi ni conectores.** Las de n_ein están compiladas dentro; las del usuario no se cargan.
-- **Sin actualizaciones de GitHub.** No hay versiones publicadas: se actualiza con `setup` desde otra compilación.
+- **No avisa de versiones nuevas.** La portada no consulta la red al abrir: `nein-blood update` mira y actualiza cuando se lo pides.
 - **CodeGraph es opcional.** Usa el del PATH o el que instala n_ein; sin él, ein trabaja con grep y read.
 - **El revisor guarda JSON, no SQLite,** y la selección vuelve a la sesión por un buzón privado en vez de por un socket: funciona también fuera de Herdr.
 

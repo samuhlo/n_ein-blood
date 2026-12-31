@@ -29,7 +29,7 @@ pub fn home(move env: std.sys.EnvMap, project: str) -> nein.home.Home needs { st
     let tree = nein.home.parent(nein.home.parent(program))
     let root = env.get("N_EIN_BLOOD_HOME") ?? std.path.join(user, ".n_ein-blood")
     let marked = (nein.home.read(std.path.join(tree, ".channel")) ?? "").trim()
-    let channel = env.get("N_EIN_CHANNEL") ?? (if marked.is_empty() { "dev" } else { marked })
+    let channel = env.get("N_EIN_BLOOD_CHANNEL") ?? (if marked.is_empty() { "dev" } else { marked })
     // GUARD -> El canal acaba en una ruta: solo valen los conocidos.
     if !nein.guard.one_of(["dev", "preview", "stable"], channel) { channel = "dev" }
     let tmp = nein.home.real(env.get("TMPDIR") ?? "/tmp")

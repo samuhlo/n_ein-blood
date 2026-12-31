@@ -1,34 +1,146 @@
-# n_ein-blood
+<div align="center">
+  <br />
+  <h1><code>./N_EIN-BLOOD.sh</code></h1>
 
-Port de investigación de [n_ein](https://github.com/samuhlo/n_ein) a [Blood](https://blood-lang.org/), con motor y herramientas propias: sin Pi, sin Claude Code, sin Node y sin Bun. Quiere responder si así se nota de verdad más rápido.
+**n_ein entero en un solo programa de 7 MB, escrito en Blood: motor, herramientas, interfaz y revisor propios, sin Pi, Claude Code, Node ni Bun.**
+<br /><br />
 
-Estado: el port está completo contra un servidor simulado. Falta usarlo con una cuenta real de ChatGPT.
+  <img src="https://img.shields.io/badge/STATUS-ALPHA-FFCA40?style=for-the-badge&labelColor=000000" alt="Status" />
+  <br/>
+  <img src="https://img.shields.io/badge/Blood_0.0.28-0C0011?style=for-the-badge&labelColor=000000" alt="Blood 0.0.28" />
+  <img src="https://img.shields.io/badge/ChatGPT-0C0011?style=for-the-badge&labelColor=000000" alt="ChatGPT" />
+  <br/>
+  <img src="https://img.shields.io/badge/macOS_arm64-0C0011?style=for-the-badge&logo=apple&logoColor=FFCA40&labelColor=000000" alt="macOS arm64" />
+  <img src="https://img.shields.io/badge/Linux_x86__64_·_arm64-0C0011?style=for-the-badge&logo=linux&logoColor=FFCA40&labelColor=000000" alt="Linux x86_64 y arm64" />
+  <br/><br/>
 
-```sh
-./scripts/check.sh        # tipos, lint, pruebas y dist/nein
-./dist/nein --demo        # la interfaz, sin cuenta ni modelo
-./dist/nein login         # entra con ChatGPT
-./dist/nein               # la portada
+[Releases](https://github.com/samuhlo/n_ein-blood/releases) ·
+[Guía](docs/guia.md) ·
+[Arquitectura](docs/arquitectura.md) ·
+[Medidas](docs/investigacion/2026-12-31-medidas-del-port.md) ·
+[n_ein](https://github.com/samuhlo/n_ein)
+
+  <code style="color:#737373;">// no hace falta tanto //</code>
+
+  <br /><br />
+  <img src="docs/assets/portada.png" alt="Portada de nein-blood: marca, proyecto y menú" width="720" />
+
+  <br />
+</div>
+
+---
+
+## // 00_ QUICK_START
+
+```bash
+curl -fsSL https://samuhlo.github.io/n_ein-blood/install.sh | sh
+nein-blood --demo     # la interfaz, sin cuenta ni modelo
+nein-blood login      # entra con tu plan de ChatGPT
+nein-blood            # la portada
 ```
 
-- [Guía](docs/guia.md): órdenes, instalación y en qué se diferencia de n_ein.
-- [Medidas](docs/investigacion/2026-12-31-medidas-del-port.md): frente a n_ein y a un cliente mínimo en Bun.
-- [Estudio previo](docs/investigacion/2026-12-31-n-ein-en-blood.md): riesgos y motivos.
-- [Encargo](docs/work/): qué está hecho y qué falta.
+macOS 15 o posterior en Apple Silicon, y Linux x86_64 o arm64 con glibc 2.36 o posterior (Ubuntu 24.04, Debian 12, Arch). Hacen falta curl, tar y Git. El instalador comprueba el SHA-256 antes de extraer nada e instala como usuario, sin sudo, en `~/.n_ein-blood`. Si `~/.local/bin` no está en el PATH, lo dice al terminar.
 
-## Dónde está cada parte
+> _note: `curl -fsSL https://samuhlo.github.io/n_ein-blood/install.sh | sh -s -- --dry-run` enseña el plan sin instalar nada._
 
-| Carpeta | Qué hay |
-|---|---|
-| `app/` | Argumentos y cada orden de `nein` |
-| `engine/` | El bucle del agente, sesiones, contexto y permisos en marcha |
-| `model/` | Inicio de sesión, Responses API, catálogo y enrutador |
-| `tools/`, `guard/` | Las herramientas y lo que se les deja hacer |
-| `ui/`, `front/` | La sesión y la portada |
-| `review/` | El revisor |
-| `work/` | Documento de trabajo, comprobaciones y diseños |
-| `setup/` | Instalar, volver atrás y doctor |
-| `mock/` | El OpenAI de mentira para las pruebas |
-| `tests/` | Pantallas grabadas por n_ein: el port tiene que pintar lo mismo |
+---
 
-El compilador se descarga en `.toolchain/`, con su suma comprobada. La caché de compilación vive en `~/.cache/n_ein-blood`: Blood no admite tenerla dentro del checkout.
+## // 01_ LA_PREGUNTA
+
+[n_ein](https://github.com/samuhlo/n_ein) trabaja sobre Pi y Claude Code. Este repositorio es un proyecto paralelo que pregunta qué pasa si todo eso es un solo programa nativo, y si se nota. Los dos conviven en el mismo ordenador: otra orden, otra carpeta y otra credencial.
+
+| MEDIANA DE 10 APERTURAS | NEIN-BLOOD | N_EIN |
+| :--- | ---: | ---: |
+| **Se puede escribir** | 4,8 ms | 107,3 ms |
+| **Cada tecla** | 0,2 ms | 11,5 ms |
+| **Memoria al abrir** | 7 MB | 278 MB |
+| **Encargo con una orden de bash** | 15,1 ms | 70,2 ms |
+
+Medido en un Apple M4 contra un servidor simulado que contesta al instante. Con un modelo de verdad, un turno dura segundos: abrir y escribir se nota; acabar antes el encargo, no. [Método y límites](docs/investigacion/2026-12-31-medidas-del-port.md).
+
+---
+
+## // 02_ ESTADO
+
+Alpha de investigación. Las pruebas pasan contra un servidor simulado; **todavía no se ha usado con una cuenta real de ChatGPT**. Blood se declara «early pre-alpha» y su criptografía no está auditada: el token de tu cuenta viaja por ahí. Para el trabajo diario está [n_ein](https://github.com/samuhlo/n_ein).
+
+---
+
+## // 03_ QUÉ_HACE
+
+<div align="center">
+  <img src="docs/assets/sesion.png" alt="Sesión de demostración: el encargo, las herramientas y el carril lateral" width="820" />
+</div>
+
+| PIEZA | QUÉ ES |
+| :--- | :--- |
+| **Portada** | Estado del proyecto, sesiones, configuración y sistema. |
+| **Sesión** | La interfaz de `nein tui`, con las mismas teclas y pantallas. |
+| **Motor** | Bucle del agente, compactación, sesiones guardadas y modelo por encargo. |
+| **Herramientas** | `read`, `write`, `edit`, `ls`, `grep`, `find` y `bash`, con seis modos de permisos. |
+| **Skills** | La persona, el flujo y las skills de n_ein. |
+| **Revisor** | Revisa la rama en una copia aislada, con tests y sondas. |
+
+En qué se diferencia de n_ein: [guía](docs/guia.md#en-qué-se-diferencia-de-n_ein).
+
+---
+
+## // 04_ COMMAND_DECK
+
+```bash
+nein-blood                    # portada
+nein-blood tui --continue     # sigue la última sesión
+nein-blood -p "encargo"       # un encargo sin interfaz; --json para guiones
+nein-blood previewer review   # revisa la rama actual
+nein-blood work open          # encargo, evidencia y diseños
+nein-blood update             # instala la última versión publicada
+nein-blood restore            # vuelve a la anterior
+nein-blood doctor             # comprueba lo instalado
+nein-blood uninstall          # quita el programa y conserva tus datos
+```
+
+---
+
+## // 05_ BLUEPRINT
+
+```text
+app/        argumentos y cada orden
+engine/     bucle del agente, sesiones, contexto y permisos en marcha
+model/      inicio de sesión, Responses API, catálogo y enrutador
+tools/      las herramientas
+guard/      lo que se les deja hacer
+ui/ front/  la sesión y la portada
+review/     el revisor
+work/       documento de trabajo, comprobaciones y diseños
+setup/      instalar, actualizar, volver atrás y doctor
+mock/       el OpenAI de mentira para las pruebas
+assets/     persona, flujo, skills y vista web
+scripts/    compilador fijado, comprobación, versión y paquete
+```
+
+---
+
+## // 06_ DESARROLLO
+
+```bash
+git clone https://github.com/samuhlo/n_ein-blood && cd n_ein-blood
+./scripts/check.sh            # tipos, estilo, pruebas y dist/nein
+./dist/nein --demo
+```
+
+Hace falta Clang 16 o posterior. El compilador de Blood se baja solo en `.toolchain/`, en la versión que fija `toolchain.lock` y con su suma comprobada. [Arquitectura](docs/arquitectura.md) explica por dónde pasa cada cosa y [versiones](docs/versiones.md), cómo se publica.
+
+---
+
+## // 07_ LICENCIA
+
+[MIT](LICENSE). El programa enlaza [AWS-LC](licencias/AWS-LC-LICENSE.txt) y código de [Blood](https://github.com/anomalyco/blood); sus avisos viajan en cada paquete, en `licencias/`.
+
+---
+
+<div align="center">
+<br />
+
+<code>DESIGNED & CODED BY <a href="https://github.com/samuhlo">samuhlo</a></code>
+
+</div>
