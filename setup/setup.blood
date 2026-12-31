@@ -1,0 +1,319 @@
+// =============================================================================
+// [FLOW] INSTALAR, ACTUALIZAR Y VOLVER ATRÁS
+// Una instalación es un árbol con el programa, sus textos y un registro con el
+// hash de cada fichero. Se prepara entera al lado y se pone de una vez; la
+// anterior queda en un backup. Los datos (sesiones, credenciales, ajustes) viven
+// aparte y no se tocan nunca.
+// =============================================================================
+namespace nein.setup
+
+pub struct Trouble { pub why: str }
+
+struct Piece { path: str, sha: str }
+
+struct Manifest { version: str, channel: str, files: Vec<Piece> }
+
+/// El enlace del PATH. No es `nein`: ese es el de n_ein, y las dos versiones conviven.
+pub const COMMAND: str = "nein-blood"
+const KEPT_BACKUPS: u64 = 3
+
+pub fn target(h: nein.home.Home, channel: str) -> str { std.path.join(h.root, "installations/$channel") }
+
+fn backups(at: str) -> str { "$at.backups" }
+
+fn trouble(e: std.sys.IoError) -> Trouble { Trouble { why: "${e.kind.message()} · ${e.path}" } }
+
+fn sha_of(path: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail trouble(e) }
+    std.text.to_hex(std.crypto.sha256(bytes).to_vec())
+}
+
+/// Los ficheros de una carpeta, con su ruta relativa, en orden.
+fn files_in(root: str, under: str) -> Vec<str> needs { std.sys.Fs } fails { Trouble } {
+    let out: Vec<str> = []
+    for one in std.sys.Fs.list(std.path.join(root, under)) catch { e => fail trouble(e) } {
+        let rel = if under.is_empty() { one.name.clone() } else { std.path.join(under, one.name) }
+        if one.kind is .Dir { out.append_move(files_in(root, rel)?) } else if one.kind is .File { if one.name != ".DS_Store" { out.push(rel) } } else { fail Trouble { why: "no es un fichero normal: $rel" } }
+    }
+    out.sort()
+    out
+}
+
+fn copy_to(from: str, to: str, mode: u32) needs { std.sys.Fs } fails { Trouble } {
+    try {
+        std.sys.Fs.make_dir_all(nein.home.parent(to))?
+        let bytes = std.sys.Fs.read(from)?
+        let f = std.sys.AtomicFile.create(to, mode)?
+        let done = try f.write_all(bytes)
+        if done is .Err(e) { f.abort(); fail e }
+        f.commit()?
+    } catch { std.sys.IoError { path, kind } => fail trouble(std.sys.IoError { path, kind }) }
+}
+
+fn manifest_text(m: Manifest) -> str {
+    let files = ["{\"path\":${nein.js.quoted(one.path)},\"sha256\":\"${one.sha}\"}" for one in m.files]
+    let o = nein.js.obj()
+    o.num("schema", 1)
+    o.str("version", m.version)
+    o.str("channel", m.channel)
+    o.raw("files", nein.js.array(files))
+    std.json.format_pretty(o.end()) ?? ""
+}
+
+fn manifest(at: str) -> Manifest needs { std.sys.Fs } fails { Trouble } {
+    let v = nein.js.parse(nein.home.read(std.path.join(at, "install.json")) ?? fail Trouble { why: "no hay ninguna instalación en $at" })
+    let m = Manifest { version: nein.js.text(v, "version"), channel: nein.js.text(v, "channel"), files: [Piece { path: nein.js.text(one, "path"), sha: nein.js.text(one, "sha256") } for one in nein.js.list(v, "files")] }
+    // FAIL CLOSED -> Reemplazar o borrar solo se aplica a una instalación identificada.
+    if m.version.is_empty() || m.files.is_empty() || !nein.guard.one_of(["preview", "stable"], m.channel) { fail Trouble { why: "el registro de la instalación no se entiende: $at/install.json" } }
+    if (nein.home.read(std.path.join(at, ".channel")) ?? "").trim() != m.channel { fail Trouble { why: "el canal y su marca no coinciden en $at" } }
+    m
+}
+
+/// Comprueba que cada fichero es el que se instaló. Devuelve cuántos son.
+fn verify(at: str) -> Manifest needs { std.sys.Fs } fails { Trouble } {
+    let m = manifest(at)?
+    for one in m.files {
+        if one.path.starts_with("/") || one.path.split("/").any({ part => part == ".." || part.is_empty() }) { fail Trouble { why: "ruta inválida en el registro: ${one.path}" } }
+        if sha_of(std.path.join(at, one.path))? != one.sha { fail Trouble { why: "ha cambiado: ${one.path}" } }
+    }
+    m
+}
+
+/// El programa responde y dice su versión.
+fn answers(at: str, version: str) needs { std.sys.Process } fails { Trouble } {
+    let out = nein.home.run_within(std.path.join(at, "bin/nein"), ["--version"], "", 10_000)
+    if !nein.home.ok(out) || !out.stdout.contains(version) { fail Trouble { why: "el programa instalado no arranca" } }
+}
+
+fn backup_names(at: str) -> Vec<str> needs { std.sys.Fs } {
+    let names = [one.name.clone() for one in std.sys.Fs.list(backups(at)) ?? [] if one.name.starts_with("backup-")]
+    names.sort()
+    names.reverse()
+    names
+}
+
+fn latest(at: str) -> str needs { std.sys.Fs } {
+    for name in backup_names(at) { let path = std.path.join(backups(at), name); if (try verify(path)).is_ok() { return path } }
+    ""
+}
+
+/// La versión a la que se volvería; vacía si no hay ninguna.
+pub fn previous(h: nein.home.Home) -> str needs { std.sys.Fs } {
+    if h.channel == "dev" { return "" }
+    // Al abrir la portada basta con leer el registro: los hashes se comprueban al volver.
+    for name in backup_names(target(h, h.channel)) { if (try manifest(std.path.join(backups(target(h, h.channel)), name))) is .Ok(m) { return m.version } }
+    ""
+}
+
+fn rename(from: str, to: str) needs { std.sys.Fs } fails { Trouble } { std.sys.Fs.rename(from, to) catch { e => fail trouble(e) } }
+
+/// Prepara el árbol nuevo al lado y lo pone en su sitio. Dice si había uno anterior.
+fn install(h: nein.home.Home, source: str, channel: str, version: str) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Trouble } {
+    let at = target(h, channel)
+    let exists = nein.home.exists(at)
+    if exists { let _ = manifest(at)? }
+    let stage = "$at.${nein.home.uuid()[0..8]}"
+    let placed = try {
+        let files: Vec<Piece> = []
+        copy_to(h.program, std.path.join(stage, "bin/nein"), 0o755)?
+        for rel in files_in(source, "assets")? { copy_to(std.path.join(source, rel), std.path.join(stage, rel), 0o644)? }
+        nein.home.write_private(std.path.join(stage, ".channel"), "$channel\n") catch { e => fail trouble(e) }
+        for rel in files_in(stage, "")? { files.push(Piece { sha: sha_of(std.path.join(stage, rel))?, path: rel.clone() }) }
+        nein.home.write_private(std.path.join(stage, "install.json"), manifest_text(Manifest { version: version.clone(), channel: channel.clone(), files })) catch { e => fail trouble(e) }
+        let _ = verify(stage)?
+        if exists { set_aside(at, "backup")? }
+        rename(stage, at)?
+    }
+    if placed is .Err(e) {
+        let _ = try std.sys.Fs.remove_tree(stage)
+        // Si la nueva no llegó a su sitio, vuelve la que había.
+        if exists && !nein.home.exists(at) { let old = latest(at); if !old.is_empty() { rename(old, at)? } }
+        fail Trouble { why: e.why.clone() }
+    }
+    exists
+}
+
+fn set_aside(at: str, kind: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    std.sys.Fs.make_dir_all(backups(at)) catch { e => fail trouble(e) }
+    rename(at, std.path.join(backups(at), "$kind-${nein.home.now_ms()}"))?
+}
+
+/// Vuelve a la última instalación guardada. Devuelve su versión.
+pub fn restore(h: nein.home.Home, channel: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    let at = target(h, channel)
+    let from = latest(at)
+    if from.is_empty() { fail Trouble { why: "no hay ninguna versión anterior a la que volver" } }
+    let m = manifest(from)?
+    // La que se deja también se guarda, con otro nombre: volver atrás no la borra ni la ofrece otra vez.
+    if nein.home.exists(at) { set_aside(at, "recovery")? }
+    rename(from, at)?
+    m.version
+}
+
+fn link_dir(h: nein.home.Home) -> str { let own = h.var("N_EIN_LINK_DIR"); if own.is_empty() { std.path.join(nein.home.parent(h.root), ".local/bin") } else { own } }
+
+fn link_path(h: nein.home.Home) -> str { std.path.join(link_dir(h), COMMAND) }
+
+fn activate(h: nein.home.Home, channel: str) -> str needs { std.sys.Fs } fails { Trouble } {
+    let link = link_path(h)
+    let to = std.path.join(target(h, channel), "bin/nein")
+    if (try std.sys.Fs.read_link(link)) is .Ok(now) {
+        if now == to { return link }
+        // GUARD -> Solo se cambia un enlace que ya era de esta versión.
+        if !nein.home.inside(now, h.root) { fail Trouble { why: "$link ya existe y apunta a otro sitio: $now" } }
+        std.sys.Fs.remove(link) catch { e => fail trouble(e) }
+    } else if nein.home.exists(link) { fail Trouble { why: "$link ya existe y no es un enlace de n_ein" } }
+    std.sys.Fs.make_dir_all(link_dir(h)) catch { e => fail trouble(e) }
+    std.sys.Fs.symlink(to, link) catch { e => fail trouble(e) }
+    link
+}
+
+fn prune(at: str) -> u64 needs { std.sys.Fs } {
+    let gone: u64 = 0
+    let names = backup_names(at)
+    for i in 0..names.len() { if i >= KEPT_BACKUPS { if (try std.sys.Fs.remove_tree(std.path.join(backups(at), names[i]))).is_ok() { gone += 1 } } }
+    gone
+}
+
+// -----------------------------------------------------------------------------
+// LO QUE SE ESCRIBE
+// -----------------------------------------------------------------------------
+
+struct Report { p: nein.ui.Painter, total: u64, done: u64 = 0, plan: bool }
+
+fn say(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out("$text\n") }
+
+fn Report.step(mut r: Report, label: str, detail: str) needs { std.sys.Stdio } {
+    r.done += 1
+    // En el plan nada está hecho: `·` es pendiente y `✓` queda para lo ejecutado.
+    say("  ${r.p.fg(nein.ui.STRUCTURE, if r.plan { "·" } else { "✓" })} ${r.p.fg(nein.ui.MUTED, nein.text.pad(label, 10))} ${r.p.fg(nein.ui.STRUCTURE, "${r.done}/${r.total}")}  ${r.p.fg(nein.ui.FAINT, detail)}")
+}
+
+fn Report.failed(mut r: Report, label: str, why: str) needs { std.sys.Stdio } { say("  ${r.p.fg(nein.ui.CONCRETE, "✗")} ${r.p.fg(nein.ui.CONCRETE, nein.text.pad(label, 10))} ${r.p.fg(nein.ui.STRUCTURE, "${r.done + 1}/${r.total}")}  ${r.p.fg(nein.ui.MUTED, why)}") }
+
+fn tilde(h: nein.home.Home, path: str) -> str { nein.home.short(path, h.cwd, h.user) }
+
+pub fn run(h: nein.home.Home, source: str, version: str, rest: Vec<str>, color: bool) -> u8 needs { nein.home.World } {
+    let channel = "preview"
+    let plan = false
+    for i in 0..rest.len() {
+        if rest[i] == "--dry-run" { plan = true } else if rest[i] == "--channel" && i + 1 < rest.len() { channel = rest[i + 1].clone() } else if i == 0 || rest[i - 1] != "--channel" { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: no conozco «${rest[i]}» | uso: nein setup [--channel preview|stable] [--dry-run]"); return 64 }
+    }
+    if !nein.guard.one_of(["preview", "stable"], channel) { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: el canal es preview o stable"); return 64 }
+    let at = target(h, channel)
+    let p = nein.ui.Painter { color }
+    let brand = nein.ui.panel_small(p, nein.ui.INTRO_SECONDS)
+    say("")
+    let side: Vec<str> = ["", p.fg(nein.ui.MUTED, "instalador · $channel · $version"), p.fg(nein.ui.FAINT, "hogar ${tilde(h, h.root)}")]
+    for i in 0..brand.len() { say("  ${brand[i]}    ${side[i]}".trim_end()) }
+    say("\n  ${nein.ui.heading(p, 0, if plan { "PLAN" } else { "INSTALAR" })}\n")
+    let r = Report { p, total: 4, plan }
+    if nein.home.real(source) == nein.home.real(at) { r.failed("código", "este programa ya es el instalado: ejecuta setup desde la versión nueva"); return 1 }
+    if !nein.home.exists(std.path.join(source, "assets/persona.md")) { r.failed("código", "faltan los textos al lado del programa: $source/assets"); return 1 }
+    let exists = nein.home.exists(at)
+    if plan {
+        r.step("código", "$version · $channel${if exists { " · backup del anterior" } else { "" }} · plan")
+        r.step("entrada", tilde(h, link_path(h)))
+        r.step("doctor", "se ejecutará al terminar")
+        r.step("limpieza", "se conservan $KEPT_BACKUPS backups")
+        say("\n  ${p.fg(nein.ui.FAINT, "--dry-run enseña el plan sin tocar nada")}")
+        return 0
+    }
+    let stage = "código"
+    let done = try {
+        let replaced = install(h, source, channel, version)?
+        r.step("código", "$version · $channel${if replaced { " · backup del anterior" } else { "" }}")
+        let checked = try {
+            stage = "entrada"
+            let link = activate(h, channel)?
+            r.step("entrada", tilde(h, link))
+            stage = "doctor"
+            let m = verify(at)?
+            answers(at, version)?
+            r.step("doctor", "${m.files.len()} archivos · arranca")
+        }
+        if checked is .Err(e) {
+            // BLINDAJE -> Una actualización que no pasa doctor no se queda: vuelve la instalación anterior.
+            if replaced { let back = restore(h, channel)?; fail Trouble { why: "${e.why} · restaurada la versión anterior, $back" } }
+            fail Trouble { why: e.why.clone() }
+        }
+        let gone = prune(at)
+        r.step("limpieza", if gone == 0 { "nada que limpiar" } else { nein.text.plural(gone, "backup antiguo", "backups antiguos") })
+    }
+    if done is .Err(e) { r.failed(stage, e.why); return 1 }
+    if !h.var("PATH").split(":").contains(link_dir(h)) { say("\n  Añade ${link_dir(h)} al PATH de tu shell para abrir con $COMMAND.") }
+    say("\n  ${p.fg(nein.ui.CONCRETE, "listo.")} ${p.fg(nein.ui.MUTED, "abre la portada con")} ${p.fg(nein.ui.CONCRETE, COMMAND)}")
+    0
+}
+
+fn told(code: str, why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("[ERR] :: $code :: reason: $why"); 1 }
+
+/// Lo que se puede hacer sobre el canal instalado.
+fn channel_in(h: nein.home.Home, rest: Vec<str>) -> str { for i in 1..rest.len() { if rest[i - 1] == "--channel" { return rest[i].clone() } }; if h.channel == "dev" { "preview" } else { h.channel.clone() } }
+
+pub fn doctor(h: nein.home.Home, rest: Vec<str>, color: bool) -> u8 needs { nein.home.World } {
+    let at = target(h, channel_in(h, rest))
+    let p = nein.ui.Painter { color }
+    let m = verify(at) catch { Trouble { why } => return told("DOCTOR_FAIL", why) }
+    answers(at, m.version) catch { Trouble { why } => return told("DOCTOR_FAIL", why) }
+    say("${nein.ui.heading(p, 0, "DOCTOR")}\n")
+    let r = Report { p, total: 5, plan: false }
+    r.step("código", "${m.version} · ${m.channel} · ${m.files.len()} archivos")
+    let link = link_path(h)
+    let there = (try std.sys.Fs.read_link(link)) is .Ok(_)
+    r.step("entrada", if there { tilde(h, link) } else { "sin enlace en ${tilde(h, link)}" })
+    r.step("ChatGPT", if nein.auth.load(h) is .Some(l) { l.email } else { "sin entrar: nein login" })
+    let graph = nein.run.find_graph(h)
+    r.step("CodeGraph", if graph.is_empty() { "no está: ein usará grep y read" } else { tilde(h, graph) })
+    let settings = try nein.settings.load(h)
+    r.step("ajustes", if settings is .Err(e) { e.why.clone() } else { "se entienden" })
+    0
+}
+
+pub fn back(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
+    let version = restore(h, channel_in(h, rest)) catch { Trouble { why } => return told("RESTORE_FAIL", why) }
+    say("// 000 RESTAURADO · $version")
+    0
+}
+
+/// Quita el programa y su enlace. Los datos se quedan y el programa, en un backup.
+pub fn uninstall(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
+    let channel = channel_in(h, rest)
+    let at = target(h, channel)
+    let _ = manifest(at) catch { Trouble { why } => return told("UNINSTALL_FAIL", why) }
+    if (try std.sys.Fs.read_link(link_path(h))) is .Ok(now) { if nein.home.inside(now, at) { let _ = try std.sys.Fs.remove(link_path(h)) } }
+    set_aside(at, "backup") catch { Trouble { why } => return told("UNINSTALL_FAIL", why) }
+    say("// 000 DESINSTALADO · $channel · tus sesiones y ajustes siguen en ${tilde(h, h.root)}\n   nein setup o nein restore lo vuelven a poner")
+    0
+}
+
+fn program(v: str) -> str { "#!/bin/sh\necho nein $v\n" }
+
+test "instalar, actualizar, estropear, volver y desinstalar" {
+    provide { nein.home.World, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(nein.home.real(t.path()))
+        let source = std.path.join(t.path(), "origen")
+        std.sys.Fs.make_dir_all("$source/assets/skills/x")?
+        std.sys.write_text("$source/assets/persona.md", "p")?
+        std.sys.write_text("$source/assets/skills/x/SKILL.md", "s")?
+        h.program = "$source/nein"
+        std.sys.write_text(h.program, program("1.0.0"))?
+        let at = target(h, "preview")
+        assert run(h, source, "1.0.0", [], false) == 0
+        assert manifest(at)?.version == "1.0.0" && verify(at)?.files.len() == 4
+        assert std.sys.Fs.read_link(link_path(h))? == "$at/bin/nein"
+        std.sys.write_text(h.program, program("1.1.0"))?
+        assert run(h, source, "1.1.0", ["--dry-run"], false) == 0 && manifest(at)?.version == "1.0.0"
+        assert run(h, source, "1.1.0", [], false) == 0 && manifest(at)?.version == "1.1.0"
+        // Una versión que no arranca no se queda.
+        std.sys.write_text(h.program, "#!/bin/sh\nexit 3\n")?
+        assert run(h, source, "1.2.0", [], false) == 1 && manifest(at)?.version == "1.1.0"
+        std.sys.write_text("$at/assets/persona.md", "otra cosa")?
+        assert doctor(h, [], false) == 1
+        assert restore(h, "preview")? == "1.0.0" && verify(at)?.version == "1.0.0"
+        assert uninstall(h, []) == 0 && !nein.home.exists(at) && (try std.sys.Fs.read_link(link_path(h))).is_err()
+        assert back(h, []) == 0 && nein.home.exists(at)
+    }
+}

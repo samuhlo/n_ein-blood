@@ -1,0 +1,183 @@
+// =============================================================================
+// [CORE] LA PORTADA
+// Qué vista se ve, qué fila está elegida y qué se va a abrir. Cambiar de vista,
+// filtrar o tocar el idioma se queda aquí; abrir algo termina la portada y lo
+// hace quien la llamó. No toca la terminal ni el disco.
+// =============================================================================
+namespace nein.front
+
+pub struct Row { pub label: str, pub value: str, pub source: str, pub action: str = "" }
+
+pub struct View { pub title: str, pub rows: Vec<Row> = [] }
+
+/// Una entrada de la portada: lo que se viene a hacer, con su atajo.
+pub struct Item { pub label: str, pub note: str = "", pub key: str, pub action: str = "" }
+
+/// `views[0]` es la portada, que se elige por su menú.
+pub struct State { pub name: str = "", pub branch: str = "", pub changes: str = "", pub channel: str = "", pub version: str = "", pub menu: Vec<Item> = [], pub views: Vec<View> = [] }
+
+pub struct Front {
+    pub state: State
+    pub view: u64 = 0
+    pub now: i64
+    pub width: u64 = 0
+    pub height: u64 = 0
+    row: u64 = 0
+    filter: str = ""
+    searching: bool = false
+    intro: bool = false
+    started: i64
+    /// Terminó, con lo que hay que abrir o vacío.
+    pub done: bool = false
+    pub action: str = ""
+    /// El eje del idioma que hay que pasar a su valor siguiente.
+    pub cycle: str = ""
+}
+
+/// Las que se miran desde la portada, en el orden de sus vistas.
+pub const VIEWS: [str; 5] = ["inicio", "estado", "configuracion", "sesiones", "sistema"]
+
+pub fn Front.elapsed(f: Front) -> f64 { if f.intro { (f.now - f.started).to_f64() / 1000.0 } else { nein.ui.INTRO_SECONDS } }
+
+pub fn Front.animated(f: Front) -> bool { f.intro }
+
+pub fn Front.tick(mut f: Front) { if f.intro && f.elapsed() >= nein.ui.INTRO_SECONDS { f.intro = false } }
+
+/// Las filas de la vista que pasan el filtro.
+pub fn Front.rows(f: Front) -> Vec<Row> {
+    let needle = std.text.lower(f.filter)
+    f.state.views[f.view].rows.filter { row => std.text.lower("${row.label} ${row.value}").contains(needle) }
+}
+
+fn Front.actions(f: Front) -> Vec<str> { if f.view == 0 { [one.action.clone() for one in f.state.menu] } else { [one.action.clone() for one in f.rows()] } }
+
+fn Front.leave(mut f: Front, action: str) {
+    f.done = true
+    f.action = action.clone()
+}
+
+fn Front.show(mut f: Front, view: u64) {
+    f.view = view
+    f.row = 0
+    f.filter = ""
+}
+
+fn Front.choose(mut f: Front, action: str) {
+    if action.is_empty() { return }
+    if action.starts_with("view:") { f.show(std.text.parse_u64(action[5..].clone()) ?? 0); return }
+    if action.starts_with("cycle:") { f.cycle = action[6..].clone(); return }
+    f.leave(action)
+}
+
+pub fn Front.key(mut f: Front, name: str) {
+    // Cualquier tecla asienta la marca.
+    f.intro = false
+    if name == "ctrl+c" { f.leave(""); return }
+    if f.searching { f.search_key(name); return }
+    if f.view == 0 { for one in f.state.menu { if one.key == name { f.choose(one.action.clone()); return } } }
+    let count = f.state.views.len()
+    let actions = f.actions()
+    let last = nein.text.less(actions.len(), 1)
+    match name {
+        "q" | "esc" => f.leave("")
+        "tab" => f.show((f.view + 1) % count)
+        "shift+tab" => f.show((f.view + count - 1) % count)
+        "j" | "down" => f.row = nein.text.least(f.row + 1, last)
+        "k" | "up" => f.row = nein.text.less(f.row, 1)
+        "g" => f.row = 0
+        "G" => f.row = last
+        "f" | "/" => if f.view != 0 { f.searching = true; f.filter = ""; f.row = 0 }
+        "enter" => if f.row < actions.len() { f.choose(actions[f.row]) }
+        _ => ()
+    }
+}
+
+fn Front.search_key(mut f: Front, name: str) {
+    match name {
+        "esc" => { f.filter = ""; f.searching = false; f.row = 0 }
+        "enter" => { f.searching = false; f.row = 0 }
+        "backspace" => f.filter = nein.text.drop_last(f.filter)
+        "space" => f.filter.push(" ")
+        _ => if std.text.next_grapheme(name, 0) == name.len() { f.filter.push(name) }
+    }
+}
+
+/// Repinta las filas que cambian al guardar un ajuste.
+pub fn Front.refresh(mut f: Front, fresh: Vec<Row>) {
+    for v in 0..f.state.views.len() { for i in 0..f.state.views[v].rows.len() { for one in fresh { if !one.action.is_empty() && one.action == f.state.views[v].rows[i].action { f.state.views[v].rows[i] = one.clone() } } } }
+}
+
+// -----------------------------------------------------------------------------
+// PINTAR
+// La portada abre con la marca y lo que se viene a hacer; las demás vistas
+// llevan cabecera y `// NNN  TÍTULO`. Sin recuadros: el aire separa.
+// -----------------------------------------------------------------------------
+
+// Sin terminal se pinta a este ancho; en una muy ancha la línea no se estira sin fin.
+const PLAIN_WIDTH: u64 = 64
+const LEAST_WIDTH: u64 = 40
+const MAX_WIDTH: u64 = 96
+// La marca cede por alto: una portada que no deja ver el menú no es portada.
+const BRAND_HEIGHT: u64 = 22
+const LABEL: u64 = 20
+const NOTE: u64 = 18
+const ROW_LABEL: u64 = 15
+
+fn Front.total(f: Front) -> u64 { if f.width == 0 { PLAIN_WIDTH } else { nein.text.most(LEAST_WIDTH, nein.text.least(nein.text.less(f.width, 2), MAX_WIDTH)) } }
+
+fn center(text: str, total: u64) -> str { "${nein.text.space(nein.text.less(total, nein.text.width(text)) / 2)}$text" }
+
+fn menu_line(one: Item, focus: bool, p: nein.ui.Painter) -> str {
+    let label = nein.text.pad(nein.text.truncate(one.label, LABEL - 1), LABEL)
+    let note = nein.text.pad(nein.text.truncate(one.note, NOTE - 1), NOTE)
+    let shown = if focus { p.bold(p.fg(nein.ui.CONCRETE, label)) } else { p.fg(if one.action.is_empty() { nein.ui.FAINT } else { nein.ui.MUTED }, label) }
+    let line = "${if focus { p.fg(nein.ui.YELLOW, "▸") } else { " " }} $shown${p.fg(nein.ui.FAINT, note)}${p.fg(nein.ui.FAINT, one.key)}"
+    if focus { p.bg(nein.ui.FOCUS_BAND, line) } else { line }
+}
+
+fn Front.home_lines(f: Front, p: nein.ui.Painter) -> Vec<str> {
+    let total = f.total()
+    let side = nein.text.less(total, nein.ui.LARGE_WIDTH) / 2
+    let s = f.state
+    // CORTE -> El menú se ve y responde desde el primer instante: solo la marca se anima.
+    let out: Vec<str> = [""]
+    if f.height == 0 || f.height >= BRAND_HEIGHT { for line in nein.ui.panel_large(p, f.elapsed()) { out.push(if line.is_empty() { "" } else { "${nein.text.space(side)}$line" }) } } else { out.push(center(nein.ui.wordmark(p), total)) }
+    out.push("")
+    out.push(center(p.fg(nein.ui.FAINT, "no hace falta tanto"), total))
+    out.push(center(p.fg(nein.ui.MUTED, nein.text.truncate("${s.name} · ${s.branch} · ${s.changes}", total - 4)), total))
+    out.push("")
+    for i in 0..s.menu.len() { out.push("${nein.text.space(nein.text.most(2, side))}${menu_line(s.menu[i], i == f.row, p)}") }
+    out.push("")
+    out.push(center(p.fg(nein.ui.FAINT, "tab vistas · j/k mover · enter abrir · q salir"), total))
+    if !s.version.is_empty() { out.push(center(p.fg(nein.ui.FAINT, nein.text.truncate("n_ein ${s.version} · ${s.channel}", total - 4)), total)) }
+    out
+}
+
+fn row_line(row: Row, focus: bool, p: nein.ui.Painter, total: u64) -> str {
+    let source = "[${row.source}]"
+    let label = nein.text.pad(nein.text.truncate(row.label, ROW_LABEL), ROW_LABEL)
+    let value = nein.text.truncate(row.value, nein.text.most(8, nein.text.less(total, 7 + ROW_LABEL + nein.text.width(source))))
+    let line = "${if focus { p.fg(nein.ui.YELLOW, "▸") } else { " " }} ${if focus { p.bold(p.fg(nein.ui.CONCRETE, label)) } else { p.fg(nein.ui.MUTED, label) }} ${p.fg(nein.ui.CONCRETE, value)}  ${p.fg(nein.ui.FAINT, source)}"
+    "  ${if focus && p.color { p.bg(nein.ui.FOCUS_BAND, "$line${nein.text.space(nein.text.less(total - 2, nein.text.width(line)))}") } else { line }}"
+}
+
+fn Front.view_lines(f: Front, p: nein.ui.Painter) -> Vec<str> {
+    let total = f.total()
+    let title = f.state.views[f.view].title
+    let left = "  ${nein.ui.wordmark(p)}   ${p.fg(nein.ui.MUTED, std.text.lower(title))}"
+    let used = nein.text.width(left)
+    let right = nein.text.truncate("${f.state.name} · ${f.state.branch} · ${f.state.channel}", nein.text.less(total, used + 4))
+    let gap = nein.text.most(1, nein.text.less(total, used + nein.text.width(right) + 2))
+    let out: Vec<str> = ["$left${nein.text.space(gap)}${p.fg(nein.ui.FAINT, right)}", "", "  ${nein.ui.heading(p, f.view, title)}", ""]
+    let rows = f.rows()
+    if rows.is_empty() { out.push("  ${p.fg(nein.ui.FAINT, "sin resultados")}") }
+    for i in 0..rows.len() { out.push(row_line(rows[i], i == f.row, p, total)) }
+    if f.searching || !f.filter.is_empty() { out.push(""); out.push("  ${p.fg(nein.ui.MUTED, "${if f.searching { "buscar" } else { "filtro" }}: ${f.filter}")}") }
+    out.push("")
+    out.push("  ${p.fg(nein.ui.FAINT, KEYS)}")
+    out
+}
+
+const KEYS: str = "tab vistas · j/k mover · g/G extremos · f buscar · enter abrir · q salir"
+
+pub fn Front.screen(f: Front, p: nein.ui.Painter) -> Vec<str> { if f.view == 0 { f.home_lines(p) } else { f.view_lines(p) } }

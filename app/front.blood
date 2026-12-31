@@ -1,0 +1,90 @@
+// =============================================================================
+// [FLOW] LA PORTADA EN LA TERMINAL
+// Se pinta y responde a teclas; al elegir algo devuelve la terminal y dice qué.
+// =============================================================================
+namespace nein.app
+
+const FRONT_ENTER: str = "\u{1b}[?1049h\u{1b}[?7l\u{1b}[?25l\u{1b}[2J"
+const FRONT_LEAVE: str = "\u{1b}[0m\u{1b}[?7h\u{1b}[?25h\u{1b}[?1049l"
+const BEAT_MS: u64 = 40
+
+fn view_named(name: str) -> Option<u64> {
+    let wanted = nein.text.fold(name)
+    for i in 0..nein.front.VIEWS.len() { if nein.front.VIEWS[i] == wanted { return .Some(i) } }
+    if wanted.is_empty() || wanted == "runtime" { .Some(0) } else { .None }
+}
+
+/// La acción elegida; vacía si se salió sin elegir.
+fn front(h: nein.home.Home, state: nein.front.State, view: u64, intro: bool) -> str needs { nein.home.World, std.sys.Poll, std.sys.Tty } fails { std.sys.IoError } {
+    let color = colors(h)
+    let p = nein.ui.Painter { color }
+    let started = nein.home.now_ms()
+    let f = nein.front.Front { state: state.clone(), view, now: started, started, intro }
+    let tty = std.sys.Fs.open("/dev/tty", .Read)?
+    defer std.sys.Fs.close_quiet(move tty)
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: KEYS_TOKEN }, std.sys.Interest.of(.Readable))?
+    let raw = std.sys.Tty.raw_mode(tty)?
+    nein.ui.send("$FRONT_ENTER${if color { "\u{1b}]11;rgb:0b/0b/0b\u{7}" } else { "" }}")
+    let d = nein.ui.Decoder {}
+    let painted: Vec<str> = []
+    let events: Vec<std.sys.PollEvent> = []
+    while !f.done {
+        let (w, tall) = size_of(tty)
+        if w != f.width || tall != f.height { f.width = w; f.height = tall; painted = []; nein.ui.send("\u{1b}[2J") }
+        // Una terminal muy baja no llega al pie: lo que no cabe no se escribe.
+        let lines = f.screen(p)
+        lines.truncate(tall)
+        let out = ""
+        for i in 0..nein.text.most(lines.len(), painted.len()) {
+            let line = lines.get_cloned(i) ?? ""
+            if i >= painted.len() || painted[i] != line { out.push("\u{1b}[${i + 1};1H$line\u{1b}[0m\u{1b}[K") }
+        }
+        painted = lines
+        if !out.is_empty() { nein.ui.send("\u{1b}[?2026h$out\u{1b}[?2026l") }
+        events.clear()
+        let rest = if f.animated() { BEAT_MS } else if d.waiting() { ESC_MS.to_u64() } else { LOOK_MS.to_u64() }
+        let got = std.sys.Poll.wait(mut poller, mut events, .Some(rest * 1_000_000)) ?? 0
+        f.now = nein.home.now_ms()
+        f.tick()
+        let all: Vec<nein.ui.Input> = []
+        if got > 0 {
+            let into = std.bytes.Bytes.new()
+            if (std.sys.Stdio.read_in_max(mut into, 4096) ?? 0) == 0 { break }
+            all = d.feed_bytes(into)
+        } else if d.waiting() { all = d.flush() }
+        for one in all { if one is .Key(k) { if !f.done { f.key(k.name) } } }
+        if !f.cycle.is_empty() {
+            let axis = std.mem.take(mut f.cycle)
+            let saved = try nein.front.cycle_lang(h, axis)
+            if saved is .Err(e) { f.refresh([nein.front.row(if axis == "chat" { "conversación" } else { "artefactos" }, "no se pudo guardar: ${e.kind.message()}", "lang.json", "cycle:$axis")]) } else { f.refresh(nein.front.lang_rows(h)) }
+        }
+    }
+    nein.ui.send("${if color { "\u{1b}]111\u{7}" } else { "" }}$FRONT_LEAVE")
+    let _ = try std.sys.Tty.restore(tty, raw)
+    f.action.clone()
+}
+
+fn interactive(h: nein.home.Home) -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && h.var("TERM") != "dumb" }
+
+/// La portada, sola o hasta que se elige algo. Devuelve lo que hay que abrir.
+pub fn home_page(h: nein.home.Home, o: Options) -> str needs { nein.home.World, std.sys.Poll, std.sys.Tty } fails { std.sys.IoError, Usage } {
+    let .Some(view) = view_named(o.view) else { fail Usage { why: "no conozco la vista «${o.view}»: ${std.text.join([one.clone() for one in nein.front.VIEWS], ", ")}" } }
+    let state = nein.front.load(h, reviewer_item(h))
+    if o.once || !interactive(h) {
+        let f = nein.front.Front { state, view, now: 0, started: 0 }
+        let p = nein.ui.Painter { color: std.sys.Stdio.is_tty(1) && colors(h) }
+        std.sys.Stdio.write_out("${std.text.join(f.screen(p), "\n")}\n")?
+        return ""
+    }
+    front(h, state, view, !o.no_intro)?
+}
+
+fn reviewer_item(h: nein.home.Home) -> nein.front.Item needs { nein.home.World } { nein.front.Item { label: "Revisor", note: "", key: "r", action: "previewer" } }
+
+fn yes() -> bool needs { std.sys.Stdio } {
+    let into = std.bytes.Bytes.new()
+    let _ = std.sys.Stdio.read_in_max(mut into, 256) ?? 0
+    nein.guard.one_of(["s", "si", "sí", "y", "yes"], std.text.lower(std.text.from_utf8_lossy(into).trim()))
+}

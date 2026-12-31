@@ -1,0 +1,50 @@
+// [CHECK] Los guiones de la portada de n_ein y lo que él mismo pinta con ellos (tests/portada).
+namespace nein.front
+
+fn state_in(v: std.json.Value) -> State {
+    let h = nein.js.child(v, "home")
+    State {
+        name: nein.js.text(h, "name"), branch: nein.js.text(h, "branch"), changes: nein.js.text(h, "changes"), channel: nein.js.text(h, "channel"), version: nein.js.text(h, "version")
+        menu: [Item { label: nein.js.text(one, "label"), note: nein.js.text(one, "note"), key: nein.js.text(one, "key"), action: nein.js.text(one, "action") } for one in nein.js.list(v, "menu")]
+        views: [View { title: nein.js.text(view, "title"), rows: [Row { label: nein.js.text(one, "label"), value: nein.js.text(one, "value"), source: nein.js.text(one, "source"), action: nein.js.text(one, "action") } for one in nein.js.list(view, "rows")] } for view in nein.js.list(v, "views")]
+    }
+}
+
+fn Front.act(mut f: Front, step: std.json.Value) {
+    let size = nein.js.list(step, "resize")
+    if size.len() == 2 { f.width = size[0].as_u64() ?? 0; f.height = size[1].as_u64() ?? 0 }
+    else if nein.js.has(step, "key") { f.key(nein.js.text(step, "key")) }
+    else if nein.js.has(step, "text") { let text = nein.js.text(step, "text"); for i in 0..text.len() { f.key(text[i..i + 1].clone()) } }
+    else { f.now += nein.js.whole(step, "wait") ?? 0; f.tick() }
+}
+
+test "la portada y las vistas son las de n_ein" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let wrong: u64 = 0
+        for file in std.sys.Fs.list("tests/portada")? {
+            if !file.name.ends_with(".json") { continue }
+            let v = nein.js.parse(std.sys.Fs.read_text("tests/portada/${file.name}")?)
+            let f = Front { state: state_in(nein.js.child(v, "state")), view: nein.js.count(v, "view"), now: 1000, started: 1000, intro: nein.js.flag(v, "intro") }
+            let p = nein.ui.Painter { color: nein.js.flag(v, "color") }
+            let want: Vec<str> = []
+            for line in std.sys.Fs.read_text("tests/portada/${file.name.replace(".json", ".txt")}")?.trim_end().split("\n") { if line.starts_with("── ") { want.push("") } else { let n = want.len() - 1; want[n].push("$line\n") } }
+            let steps = nein.js.list(v, "steps")
+            let before: Vec<str> = []
+            for i in 0..want.len() {
+                f.act(steps[i])
+                let lines = [nein.ui.written(line) for line in f.screen(p)]
+                let got = if lines.len() == before.len() { "" } else { "${lines.len()} filas\n" }
+                for k in 0..lines.len() { if k >= before.len() || lines[k] != before[k] { got.push("${nein.text.pad_left("$k", 2)}│${lines[k]}\n") } }
+                before = lines
+                if f.done { if !f.action.is_empty() { got.push("→ \"abre ${f.action}\"\n") }; got.push("sale\n") }
+                // Aquí no hay otro programa en el que seguir una sesión: esas dos teclas sobran.
+                let hoped = want[i].replace("f buscar · enter abrir · t en nein tui · p en Pi · q salir", "g/G extremos · f buscar · enter abrir · q salir")
+                if got == hoped { continue }
+                wrong += 1
+                std.sys.Stdio.eprintln("× ${file.name} paso ${i + 1}\n- $hoped+ $got")
+                break
+            }
+        }
+        assert wrong == 0
+    }
+}

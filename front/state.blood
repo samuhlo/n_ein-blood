@@ -1,0 +1,129 @@
+// =============================================================================
+// [DATA] LO QUE SE VE AL ABRIR
+// La portada y las cuatro vistas, leídas del proyecto, de lo instalado y del
+// canal. Cada fila dice de dónde sale su valor, y lo que no se sabe dice
+// «desconocido» en vez de inventarse.
+// =============================================================================
+namespace nein.front
+
+const UNKNOWN: str = "desconocido"
+const REQUEST_CHARS: u64 = 65
+
+/// [AUTH] Una carpeta, un fichero o la salida de un programa pueden traer órdenes para la terminal.
+fn row(label: str, value: str, source: str, action: str) -> Row {
+    let one = nein.text.one_line(nein.text.clean(value))
+    Row { label: label.clone(), value: if one.is_empty() { UNKNOWN } else { one }, source: nein.text.one_line(nein.text.clean(source)), action: action.clone() }
+}
+
+struct Work { objective: str, tasks: str, current: str, evidence: str, source: str }
+
+fn work_of(h: nein.home.Home) -> Work needs { std.sys.Fs, std.sys.Process } {
+    let path = nein.work.shown(h.cwd, "", h.var("N_EIN_WORK_DOC"))
+    let content = nein.home.read(path) ?? ""
+    if path.is_empty() || content.is_empty() { let none = "sin documento"; return Work { objective: none.clone(), tasks: none.clone(), current: none, evidence: "desconocida", source: "documento de trabajo" } }
+    let f = nein.work.focus(nein.work.tasks(content))
+    let head = nein.work.header(content)
+    let waiting = [nein.work.parts(one.text).0.clone() for one in f.waiting]
+    Work {
+        objective: nein.text.first_line(head.objective), tasks: if f.total == 0 { "sin tareas" } else { "${f.done}/${f.total} hechas" }
+        current: if nein.work.finished(path, head.status) { "encargo terminado" } else if f.total == 0 { "sin tareas" } else if f.current is .Some(t) { nein.work.label(t.text) } else if !waiting.is_empty() { "en espera: ${std.text.join(waiting, ", ")}" } else { "todo completado" }
+        evidence: nein.evidence.summary(h).replace("comprobaciones: ", ""), source: nein.home.short(path, h.cwd, h.user)
+    }
+}
+
+const USES: [(str, str); 5] = [("principal", "principal"), ("mecánico", "mecanico"), ("ordinario", "ordinario"), ("riesgo", "riesgo"), ("abierto", "abierto")]
+
+fn model_rows(h: nein.home.Home) -> Vec<Row> needs { std.sys.Fs } {
+    let m = nein.settings.load(h) catch { nein.settings.Invalid { why } => return [row(label, why, "models.json", "") for (label, _) in USES] }
+    let own = if m.profile.is_empty() { "models.json" } else { "perfil ${m.profile}" }
+    let out: Vec<Row> = []
+    for (label, slot) in USES { let r = m.route(slot); out.push(row(label, "${r.model} · ${r.thinking}", if m.agents.routes.contains(slot) { own } else { "por defecto" }, "")) }
+    let r = m.reviewer ?? nein.settings.default_reviewer()
+    out.push(row("revisor", "${r.model} · ${r.thinking}", if m.reviewer.is_some() { "models.json" } else { "por defecto" }, ""))
+    out
+}
+
+fn language(code: str) -> str { match code { "es" => "español", "en" => "inglés", _ => "el del proyecto" } }
+
+pub fn lang_rows(h: nein.home.Home) -> Vec<Row> needs { std.sys.Fs } {
+    let l = nein.settings.lang(h)
+    let source = if nein.home.exists(h.path("lang.json")) { "lang.json" } else { "por defecto" }
+    [row("conversación", "${language(l.chat)} · enter cambia", source, "cycle:chat"), row("artefactos", "${language(l.artifacts)} · enter cambia", source, "cycle:artifacts")]
+}
+
+/// Pasa un eje del idioma a su valor siguiente y lo guarda.
+pub fn cycle_lang(h: nein.home.Home, axis: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let l = nein.settings.lang(h)
+    if axis == "chat" { l.chat = if l.chat == "es" { "en" } else { "es" } } else { l.artifacts = match l.artifacts { "proyecto" => "es", "es" => "en", _ => "proyecto" } }
+    nein.settings.save_lang(h, l)?
+}
+
+fn session_rows(h: nein.home.Home) -> Vec<Row> needs { std.sys.Fs, std.sys.Clock } {
+    let zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
+    let out: Vec<Row> = []
+    for one in nein.store.list(h, h.cwd) {
+        // Lo que la sesión publicó dice más que lo último que se le pidió.
+        let value = if nein.text.runes(one.last) > REQUEST_CHARS { "${nein.text.limit_runes(one.last, REQUEST_CHARS - 1)}…" } else { one.last.clone() }
+        if nein.notes.read(h, one.id) is .Some(n) { if !n.objective.is_empty() { value = std.text.join([part.clone() for part in [n.objective, n.progress, n.next] if !part.is_empty()], " · ") } }
+        out.push(row(nein.ui.date_label(one.when, zone), value, "sesión", "resume:${one.path}"))
+    }
+    out
+}
+
+/// La versión instalada en este árbol; un checkout no lleva marca.
+pub fn version_of(h: nein.home.Home) -> str needs { std.sys.Fs } {
+    let v = nein.js.parse(nein.home.read(std.path.join(tree(h), "install.json")) ?? "")
+    let version = nein.js.text(v, "version")
+    if version.is_empty() { "checkout de desarrollo" } else { version }
+}
+
+pub fn tree(h: nein.home.Home) -> str { nein.home.parent(nein.home.parent(h.program)) }
+
+pub fn load(h: nein.home.Home, reviewer: Item) -> State needs { nein.home.World } {
+    let branch = nein.text.clean(nein.work.branch(nein.work.project_root(h.cwd)))
+    let top = nein.home.git(h.cwd, ["rev-parse", "--show-toplevel"])
+    let paths = nein.home.lines(nein.home.git(h.cwd, ["status", "--short"])).len()
+    let git = !top.is_empty()
+    let work = work_of(h)
+    let sessions = session_rows(h)
+    let login = nein.auth.load(h)
+    let graph = nein.run.find_graph(h)
+    let version = version_of(h)
+    let installed = version != "checkout de desarrollo"
+    let previous = nein.setup.previous(h)
+    let menu: Vec<Item> = []
+    // Sin cuenta no hay sesión que valga: es lo primero que hay que hacer.
+    if login.is_none() { menu.push(Item { label: "Entrar con ChatGPT", note: "tu suscripción", key: "l", action: "login" }) }
+    menu.push(Item { label: "Sesión nueva", key: "t", action: "tui" })
+    menu.push(Item { label: "Seguir la última", note: if sessions.is_empty() { "sin sesiones" } else { "" }, key: "c", action: if sessions.is_empty() { "" } else { sessions[0].action.clone() } })
+    menu.push(reviewer.clone())
+    menu.push(Item { label: "Elegir una sesión", note: if sessions.is_empty() { "sin sesiones" } else { nein.text.plural(sessions.len(), "reciente", "recientes") }, key: "s", action: "view:3" })
+    menu.push(Item { label: "Estado del proyecto", note: work.tasks.clone(), key: "e", action: "view:1" })
+    menu.push(Item { label: "Encargo y evidencia", note: "vista local", key: "w", action: "work" })
+    let account = if login is .Some(l) { row("ChatGPT", l.email, "auth.json", "") } else { row("ChatGPT", "sin entrar · enter entra", "auth.json", "login") }
+    let system: Vec<Row> = [
+        row("n_ein", "${if installed { version.clone() } else { "checkout de desarrollo" }} · Blood", if installed { "install.json" } else { "dist" }, ""), account
+        row("CodeGraph", if graph.is_empty() { "no está: ein usará grep y read" } else { nein.home.short(graph, h.cwd, h.user) }, "PATH", "")
+        if installed { row("doctor", "integridad de lo instalado", "nein doctor", "doctor") } else { row("doctor", "sin instalación", "nein doctor", "") }
+        row("actualizaciones", "sin versiones publicadas · nein setup instala otra", "sin remoto", "")
+    ]
+    if !previous.is_empty() { system.push(row("versión anterior", "$previous · enter para volver", "backup", "restore")) }
+    let settings = model_rows(h)
+    settings.append_move(lang_rows(h))
+    settings.push(row("editar", "los modelos se cambian dentro, con /modelos", "sesión", "tui"))
+    settings.push(row("canal", h.channel, ".channel", ""))
+    let index = if !git { "sin repositorio git" } else if graph.is_empty() { "sin CodeGraph" } else if nein.home.exists(std.path.join(top, ".codegraph")) { "presente · se sincroniza al consultar" } else { "se creará al abrir una sesión" }
+    State {
+        name: nein.text.clean(nein.home.base(h.cwd)), branch: if git { if branch.is_empty() { "HEAD suelto" } else { branch.clone() } } else { UNKNOWN }, changes: if !git { "sin Git" } else if paths > 0 { "$paths sin confirmar" } else { "limpio" }, channel: h.channel.clone(), version, menu
+        views: [
+            View { title: "INICIO" }
+            View { title: "ESTADO", rows: [
+                row("proyecto", h.cwd, "cwd", ""), row("rama", if git { branch } else { "" }, "Git", ""), row("cambios", if !git { "" } else if paths > 0 { "$paths rutas con cambios" } else { "limpio" }, "Git", "")
+                row("objetivo", work.objective, work.source, ""), row("tareas", work.tasks, work.source, ""), row("siguiente", work.current, work.source, ""), row("comprobación", work.evidence, "nein work", ""), row("índice", index, "CodeGraph", "")
+            ] }
+            View { title: "CONFIGURACIÓN", rows: settings }
+            View { title: "SESIONES", rows: if sessions.is_empty() { [row("recientes", "sin sesiones", "sesiones", "")] } else { sessions } }
+            View { title: "SISTEMA", rows: system }
+        ]
+    }
+}
