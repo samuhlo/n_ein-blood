@@ -39,13 +39,13 @@ Para cambiar la tabla, usa `/modelos` dentro de la sesión. Se guarda en `~/.n_e
 
 ## Claude Code, opcional
 
-Con el ejecutable oficial de Claude Code instalado, puedes usar también los modelos de tu plan de Claude. Elige «Conectar Claude» en la portada, o desde la terminal:
+Con el ejecutable oficial de Claude Code instalado, puedes usar también los modelos de tu plan de Claude:
 
-```sh
-nein-blood claude login
-```
+1. Abre `/modelos`. `claude/opus`, `claude/sonnet` y `claude/haiku` aparecen junto a los de GPT.
+2. Elige uno para la sesión o para una clase de encargo, y guarda con `s`.
+3. Si falta entrar, se abre el inicio de sesión. Usa tu plan de Claude, no Console. Al terminar vuelves a la misma conversación.
 
-Después, en `/modelos` aparecen `claude/opus`, `claude/sonnet` y `claude/haiku` junto a los de GPT. Elige el que quieras para la sesión o para cada clase de encargo; conectar Claude no cambia el modelo de serie.
+También puedes entrar con «Conectar Claude» en la portada o con `nein-blood claude login`. Conectar Claude no cambia el modelo de serie.
 
 Claude Code gestiona su propia sesión, aparte de la que uses fuera; nein-blood no lee ni copia su credencial. Lo busca en `~/.local/bin`, `/opt/homebrew/bin` y `/usr/local/bin`. Si está en otro sitio, pon su ruta absoluta en `N_EIN_CLAUDE_BIN`; siempre fuera del proyecto.
 

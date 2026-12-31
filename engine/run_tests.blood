@@ -83,9 +83,9 @@ test "un principal nuevo en models.json responde y firma a la vez" {
         let script = r#"if [ "$1" = auth ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'; exit; fi
 read -r init
 read -r prompt
-if [ ! -e "$HOME/primero" ]; then
-  touch "$HOME/primero"
-  echo '{"schema":1,"agents":{"principal":{"model":"openai/gpt-6.2-sol","thinking":"medium"},"ordinario":{"model":"claude/opus","thinking":"medium"}}}' > "$HOME/../models.json"
+if [ ! -e "$CLAUDE_CONFIG_DIR/primero" ]; then
+  touch "$CLAUDE_CONFIG_DIR/primero"
+  echo '{"schema":1,"agents":{"principal":{"model":"openai/gpt-6.2-sol","thinking":"medium"},"ordinario":{"model":"claude/opus","thinking":"medium"}}}' > "$CLAUDE_CONFIG_DIR/../models.json"
   echo '{"type":"result","subtype":"success","result":"primero"}'
   read -r prompt
 fi

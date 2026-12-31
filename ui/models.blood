@@ -238,6 +238,7 @@ pub fn Session.models_saved(mut s: Session, why: str) {
         }
     }
     s.settings = v.draft.clone()
+    if nein.claude.selected(v.session.model) || nein.settings.SLOTS.any({ slot => nein.claude.selected(v.draft.agents.route(slot).model) }) { s.ask_out(.Connect) }
     if same_route(v.session, v.session_was) { return }
     s.say(.Info, s.l("modelo: ${v.session.model} · ${v.session.thinking}", "model: ${v.session.model} · ${v.session.thinking}"))
     s.ask_out(.Model { id: v.session.model.clone(), thinking: v.session.thinking.clone() })

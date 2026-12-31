@@ -102,7 +102,7 @@ pub fn load(h: nein.home.Home, reviewer: Item) -> State needs { nein.home.World 
     menu.push(Item { label: "Estado del proyecto", note: work.tasks.clone(), key: "e", action: "view:1" })
     menu.push(Item { label: "Encargo y evidencia", note: "vista local", key: "w", action: "work" })
     // Una cuenta más, no otro modo. Al final: un enter por costumbre tiene que seguir abriendo la sesión.
-    if claude.why.is_empty() && claude.plan.is_empty() { menu.push(Item { label: "Conectar Claude", note: "junto a ChatGPT", key: "a", action: "claude-login" }) }
+    if nein.claude.pending(h) { menu.push(Item { label: "Conectar Claude", note: "junto a ChatGPT", key: "a", action: "claude-login" }) }
     let account = if login is .Some(l) { row("ChatGPT", l.email, "auth.json", "") } else { row("ChatGPT", "sin entrar · enter entra", "auth.json", "login") }
     let system: Vec<Row> = [
         row("n_ein", "${if installed { version.clone() } else { "checkout de desarrollo" }} · Blood", if installed { "install.json" } else { "dist" }, ""), account

@@ -3,7 +3,7 @@
 Estado: activo · Rama: fix/claude-visible · Tests: `./scripts/check.sh`
 Autorización: implementación y publicación en GitHub con el puente. Samu hará la actualización y prueba en vivo.
 Objetivo: usar Claude Code desde Blood sin copiar credenciales, conservar GPT y cruzar las familias en p_reviewer.
-Siguiente: Samu prueba el puente de Claude con su cuenta (T5).
+Siguiente: publicar 0.1.0-alpha.5 al acabar la revisión (T20); después, Samu prueba con su cuenta (T5).
 
 ## Pedidos
 
@@ -22,6 +22,7 @@ Siguiente: Samu prueba el puente de Claude con su cuenta (T5).
 ## Decisiones
 
 - Claude es una cuenta más, no un modo. Se busca en las rutas de su instalador y no en el `PATH`, que un proyecto puede alterar; `N_EIN_CLAUDE_BIN` manda si está. El plan se apunta en `claude-plan` al comprobarlo: preguntar a Claude Code en cada apertura la retrasaría.
+- El `HOME` del proceso es el de la persona; `CLAUDE_CONFIG_DIR` lo aísla. Con otro `HOME`, macOS no encuentra el llavero y el inicio de sesión se cuelga. Medido con 2.1.358 y un servidor local: ni `~/.claude/CLAUDE.md` ni sus ajustes llegan a la petición.
 - El naranja es el melocotón `#ff9160` que Samu eligió para la web. La skill `readme` conserva el amarillo: describe los README de n_ein, no este programa.
 
 - [Investigación y medidas](../investigacion/2026-12-31-puente-claude.md). El proceso oficial es opcional; sin Pi, Bun ni Node. Blood conserva el control de herramientas, historial e interfaz. No leer tokens ni sustituir la suscripción por API.
@@ -49,8 +50,12 @@ Siguiente: Samu prueba el puente de Claude con su cuenta (T5).
 - [x] T15 · Revisión terminada y sin hallazgos abiertos — instalación, aislamiento y proveedor revisados hasta f89df8a; T18 solo cambia lo que se muestra y cierra los dos últimos.
 - [x] T13 · Publicar 0.1.0-alpha.4 — PR 6 y etiqueta; SHA-256, atestaciones, Pages y salto real de la alpha.3 con `u`.
 - [x] T19 · Claude visible sin configurar (P9) — `./scripts/check.sh` y recorrido de portada y `/modelos` en terminal
+- [x] T21 · Entrar desde `/modelos` y llavero de macOS (P9) — recorrido en terminal con un Claude Code de mentira: guardar, cancelar, entrar y responder
+- [ ] T20 · Publicar 0.1.0-alpha.5. Blocked by: revisión.
 
 ## Registro
+
+31-12-2026, corrección de P9: «Quiero que me saques la alpha.4 en condiciones […] poder entrar al nein, poner /modelos y poder elegirlo, si falta login, hago el login y poder usarlo». Sale como alpha.5: un tag publicado no se mueve.
 
 31-12-2026: «Soluciona todo lo pendiente […] Saca la nueva alpha y avisame». Aplica los siete hallazgos de p_reviewer sobre 76e0371.
 

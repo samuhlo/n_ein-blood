@@ -20,12 +20,15 @@ pub fn access(h: nein.home.Home) -> Access needs { std.sys.Fs } {
     Access { plan: (nein.home.read(h.path(PLAN)) ?? "").trim() }
 }
 
+/// Si se puede usar pero falta entrar.
+pub fn pending(h: nein.home.Home) -> bool needs { std.sys.Fs } { let a = access(h); a.why.is_empty() && a.plan.is_empty() }
+
 pub fn catalog(h: nein.home.Home, move list: Vec<nein.catalog.Model>) -> Vec<nein.catalog.Model> needs { std.sys.Fs } {
     let a = access(h)
     if a.why.is_empty() {
-        // Sin sesión se ofrecen igual: callarlos no deja saber que existen ni cómo entrar.
-        let pending = if a.plan.is_empty() { " · nein-blood claude login" } else { "" }
-        for name in ["opus", "sonnet", "haiku"] { list.push(nein.catalog.Model { id: "claude/$name", name: "Claude Code · $name$pending", context: 200_000, levels: ["low", "medium", "high"] }) }
+        // Sin sesión se ofrecen igual: callarlos no deja saber que existen, y elegir uno abre el inicio de sesión.
+        let note = if a.plan.is_empty() { " · login" } else { "" }
+        for name in ["opus", "sonnet", "haiku"] { list.push(nein.catalog.Model { id: "claude/$name", name: "Claude Code · $name$note", context: 200_000, levels: ["low", "medium", "high"] }) }
     }
     list
 }
@@ -101,7 +104,9 @@ priv fn command(h: nein.home.Home, args: Vec<str>) -> std.sys.Command needs { st
     std.sys.in_dir(mut cmd, work)
     for arg in args { std.sys.arg(mut cmd, arg) }
     // [AUTH] Lista cerrada: no heredar claves, endpoints, proveedores cloud ni opciones del intérprete.
-    cmd.env = .Some(["HOME=$dir", "CLAUDE_CONFIG_DIR=$dir", "PATH=/usr/bin:/bin", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "ENABLE_CLAUDEAI_MCP_SERVERS=0", "DISABLE_AUTO_COMPACT=1", "ENABLE_TOOL_SEARCH=false", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"])
+    // HOME es el de la persona: con otro, macOS no encuentra su llavero y el inicio de sesión se cuelga. Lo que
+    // Claude Code guarda sigue aparte por CLAUDE_CONFIG_DIR, que también le da su propia entrada en el llavero.
+    cmd.env = .Some(["HOME=${h.user}", "USER=${h.var("USER")}", "CLAUDE_CONFIG_DIR=$dir", "PATH=/usr/bin:/bin", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1", "ENABLE_CLAUDEAI_MCP_SERVERS=0", "DISABLE_AUTO_COMPACT=1", "ENABLE_TOOL_SEARCH=false", "CLAUDE_CODE_DISABLE_AUTO_MEMORY=1"])
     cmd
 }
 
@@ -135,7 +140,7 @@ priv fn launch(h: nein.home.Home, a: nein.responses.Ask) -> std.sys.IoChild need
     // Unos ajustes guardados con un esfuerzo que Claude no tiene usan el más cercano.
     let effort = nein.catalog.nearest([one.clone() for one in LEVELS], a.effort)
     if subscription(h)?.is_empty() {
-        fail .Auth("Claude Code: falta una sesión de suscripción en ${h.path("claude")}. Entra con «nein-blood claude login».")
+        fail .Auth("falta entrar con tu plan de Claude: guarda un modelo de Claude en /modelos y se abre el inicio de sesión")
     }
     let args: Vec<str> = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--model", model, "--effort", effort]
     if !a.tools.is_empty() && a.tools != "[]" {
