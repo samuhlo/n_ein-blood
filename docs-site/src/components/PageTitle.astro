@@ -1,0 +1,32 @@
+---
+import { areas } from "../data/areas";
+
+const { entry } = Astro.locals.starlightRoute;
+// La portada trae su propio h1: el de Starlight lo duplicaría.
+const home = entry.data.template === "splash" && entry.id !== "404";
+const area = areas.find((one) => one.pages.includes(entry.id));
+---
+
+{!home && (
+	<div class="title">
+		{area && <p class="label"><span class="slash">//</span> <span class="num">{area.key.padStart(3, "0")}</span> {area.label}</p>}
+		<h1 id="_top">{entry.data.title}</h1>
+		{entry.data.description && <p class="lead">{entry.data.description}</p>}
+	</div>
+)}
+
+<style>
+	.title { padding-top: 0.5rem; }
+	.label { margin: 0 0 0.9rem; font-size: 0.8rem; color: var(--muted); }
+	h1 {
+		margin: 0;
+		font-family: var(--display);
+		font-stretch: 75%;
+		font-weight: 600;
+		font-size: clamp(1.6rem, 4vw, 2.3rem);
+		letter-spacing: -0.02em;
+		line-height: 1.15;
+		color: var(--concrete);
+	}
+	.lead { max-width: 38rem; margin: 0.9rem 0 0; font-size: 1.08rem; line-height: 1.55; color: var(--muted); }
+</style>

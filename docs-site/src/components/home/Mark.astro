@@ -1,0 +1,72 @@
+---
+// =============================================================================
+// [UI] LA MARCA
+// Las palas de la portada del programa, píxel a píxel: las letras son las de
+// ui/paint.blood y giran con los mismos tiempos hasta componer n_ein.
+// =============================================================================
+type Props = { still?: boolean };
+const { still = false } = Astro.props;
+const WORD = ["n", "_", "e", "i", "n"];
+const FONT: Record<string, string> = {
+	n: "..... ..... ####. #...# #...# #...# #...#",
+	e: "..... ..... .###. #...# ##### #.... .###.",
+	i: ".#. ... ##. .#. .#. .#. ###",
+	_: "..... ..... ..... ..... ..... ..... #####",
+	o: "..... ..... .###. #...# #...# #...# .###.",
+	a: "..... ..... .###. ....# .#### #...# .####",
+	s: "..... ..... .#### #.... .###. ....# ####.",
+	t: ".#... .#... ####. .#... .#... .#... ..##.",
+	r: "..... ..... #.##. ##..# #.... #.... #....",
+	u: "..... ..... #...# #...# #...# #...# .####",
+};
+
+/** Un trazo SVG con los píxeles encendidos; la letra empieza dos por debajo del borde. */
+const strokes = Object.fromEntries(Object.entries(FONT).map(([letter, art]) => {
+	const rows = art.split(" ");
+	const offset = Math.floor((7 - (rows[0]?.length ?? 5)) / 2);
+	const path = rows.flatMap((row, y) => [...row.matchAll(/#+/g)].map((run) => `M${run.index + offset} ${y + 2}h${run[0].length}v1h-${run[0].length}z`));
+	return [letter, path.join("")];
+}));
+---
+
+<svg class="mark" viewBox="0 0 39 12" role="img" aria-label="n_ein" shape-rendering="crispEdges">
+	{WORD.map((letter, i) => (
+		<g transform={`translate(${i * 8} 0)`}>
+			<rect class="high" width="7" height="6" />
+			<rect class="low" y="6" width="7" height="6" />
+			<path d={strokes[letter]} class:list={{ line: letter === "_" }} />
+		</g>
+	))}
+</svg>
+{/* En línea y justo detrás: si esperase al resto, se vería la marca acabada antes de girar. */}
+{!still && <script is:inline define:vars={{ strokes, WORD }}>
+	(() => {
+		if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+		const flaps = [...document.querySelectorAll(".mark g")];
+		const pool = Object.keys(strokes);
+		const from = performance.now();
+		const turn = () => {
+			const t = (performance.now() - from) / 1000;
+			let moving = false;
+			flaps.forEach((flap, k) => {
+				const path = flap.querySelector("path");
+				const done = t >= 0.55 + 0.3 * k;
+				flap.style.visibility = t <= 0.1 + 0.06 * k ? "hidden" : "visible";
+				path.classList.toggle("turning", !done);
+				path.setAttribute("d", strokes[done ? WORD[k] : pool[Math.floor(Math.random() * pool.length)]]);
+				moving ||= !done;
+			});
+			if (moving) setTimeout(turn, 62);
+		};
+		turn();
+	})();
+</script>}
+
+<style>
+	.mark { display: block; width: 100%; height: auto; }
+	.high { fill: var(--tile-high); }
+	.low { fill: var(--tile-low); }
+	path { fill: var(--concrete); }
+	.line { fill: var(--peach); }
+	.turning { fill: var(--faint); }
+</style>

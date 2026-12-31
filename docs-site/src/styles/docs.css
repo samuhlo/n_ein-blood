@@ -1,0 +1,58 @@
+/* [UI] LAS PÁGINAS DE DOCUMENTACIÓN -> Starlight con la letra, las reglas y los rótulos de la portada.
+   `:not(:where(.not-content *))` deja fuera los componentes de la portada, que también van dentro de Markdown. */
+
+.header { border-bottom: 1px solid var(--rule); }
+#starlight__sidebar { border-inline-end: 1px solid var(--rule); }
+
+.sidebar-content summary .large,
+.sidebar-content .group-label .large {
+	font-family: var(--display);
+	font-stretch: 75%;
+	font-size: 0.8rem;
+	font-weight: 500;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+.sidebar-content a { border-radius: 0; border-inline-start: 2px solid transparent; font-size: 0.9rem; color: var(--text); }
+.sidebar-content a:hover { color: var(--concrete); border-inline-start-color: var(--faint); }
+.sidebar-content a[aria-current="page"],
+.sidebar-content a[aria-current="page"]:hover {
+	background: var(--peach-wash);
+	color: var(--peach);
+	border-inline-start-color: var(--peach);
+	font-weight: 500;
+}
+
+starlight-toc h2 { font-family: var(--display); font-stretch: 75%; font-size: 0.78rem; letter-spacing: 0.05em; text-transform: uppercase; color: var(--muted); }
+starlight-toc a[aria-current="true"] { color: var(--peach); }
+
+.content-panel + .content-panel { border-top: 0; padding-top: 0; }
+
+.sl-markdown-content :is(h2, h3):not(:where(.not-content *)) { font-family: var(--display); font-stretch: 75%; font-weight: 500; }
+.sl-markdown-content h2:not(:where(.not-content *)) { text-transform: uppercase; letter-spacing: 0.03em; }
+.sl-markdown-content .sl-heading-wrapper.level-h2:not(:where(.not-content *)) { margin-top: 3.25rem; padding-top: 1.4rem; border-top: 1px solid var(--rule); }
+.sl-markdown-content h2:not(:where(.not-content *))::before { content: "// "; color: var(--peach); }
+.sl-markdown-content strong:not(:where(.not-content *)) { color: var(--concrete); font-weight: 600; }
+.sl-markdown-content a:not(.sl-anchor-link):not(:where(.not-content *)) { color: var(--peach); text-decoration-color: var(--peach-deep); text-underline-offset: 3px; }
+.sl-markdown-content a:not(.sl-anchor-link):hover:not(:where(.not-content *)) { color: var(--peach-pale); }
+.sl-markdown-content code:not(pre code):not(:where(.not-content *)) { color: var(--concrete); overflow-wrap: anywhere; }
+.sl-markdown-content :is(td, th) code:not(pre code):not(:where(.not-content *)) { overflow-wrap: normal; }
+
+.sl-markdown-content table:not(:where(.not-content *)) { width: 100%; font-size: 0.92rem; }
+.sl-markdown-content th:not(:where(.not-content *)) {
+	font-family: var(--display);
+	font-stretch: 75%;
+	font-size: 0.78rem;
+	font-weight: 500;
+	letter-spacing: 0.04em;
+	text-transform: uppercase;
+	color: var(--muted);
+}
+
+.sl-markdown-content .starlight-aside:not(:where(.not-content *)) { border: 1px solid var(--rule); border-inline-start: 3px solid var(--faint); background: var(--panel); }
+.sl-markdown-content .starlight-aside:is(.starlight-aside--caution, .starlight-aside--danger):not(:where(.not-content *)) { border-inline-start-color: var(--peach); }
+.sl-markdown-content .starlight-aside__title:not(:where(.not-content *)) { font-family: var(--display); font-stretch: 75%; font-size: 0.85rem; text-transform: uppercase; color: var(--concrete); }
+
+.sl-markdown-content th code:not(:where(.not-content *)) { text-transform: none; white-space: nowrap; }
+.sl-markdown-content kbd:not(:where(.not-content *)) { padding: 0.05em 0.4em; border: 1px solid var(--faint); font-family: var(--mono); font-size: 0.85em; color: var(--concrete); }
