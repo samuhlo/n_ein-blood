@@ -1,9 +1,9 @@
 # Publicar nein-blood
 
-Estado: activo · Rama: feat/publicacion · Tests: `./scripts/check.sh`
+Estado: cerrado · Rama: feat/publicacion · Tests: `./scripts/check.sh`
 Autorización: crear el repositorio público en GitHub, subirlo, publicar una versión y el enlace de instalación. No incluye instalarlo en el ordenador de Samu ni tocar el repositorio n_ein.
 Objetivo: que nein-blood sea un proyecto paralelo a n_ein, público, con versiones, que se instala desde un enlace y se abre con `nein-blood`.
-Siguiente: T3, subirlo y publicar 0.1.0-alpha.1.
+Siguiente: nada; el encargo real con ChatGPT sigue en el [port](../2026-12-31-port-completo.md).
 
 ## Pedidos
 
@@ -26,8 +26,11 @@ Siguiente: T3, subirlo y publicar 0.1.0-alpha.1.
 
 - [x] T1 · Instalar, versionar y actualizar — `check.sh` e `installer-e2e.sh` en macOS arm64 y Linux arm64
 - [x] T2 · README y documentación — enlaces y órdenes comprobados
-- [ ] T3 · Repositorio, CI y primera versión — el enlace público instala. Blocked by: T1, T2.
+- [x] T3 · Repositorio, CI y primera versión — el enlace público instala en un hogar vacío de macOS arm64 y en Ubuntu 24.04 arm64
 
 ## Registro
 
 - 31 de diciembre. Petición: «Publica el respositorio, subelo, crea el README y la doc, asi como el control de versiones y poder instalarlo desde un link. Que sea totalmente como un proyecto paralelo de nein y que lo pueda arracar al instalar en el ordenador con nein-blood»
+- Resultado: v0.1.0-alpha.1 publicada con tres paquetes y su atestación; n_ein, intacto. Commits: 9988644 (T1 y T2) y bf6fd6c (plazo de la prueba de pantallas en macOS).
+- La prueba de pantallas pasa de 30 s en el macOS de GitHub: tiene su propio plazo en `check.sh`.
+- Tras publicar, la CI de `main` falló una vez en Linux arm64: dos copias apartadas en el mismo milisegundo tomaban el mismo nombre. Arreglado en 90bf131; llegará con la siguiente versión.
