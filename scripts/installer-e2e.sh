@@ -113,6 +113,22 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 ' "$version") || die "la portada no actualiza"
 grep -q "\"$version\"" "$root/installations/preview/install.json" || die "u no ha instalado la nueva"
 
+step "una instalación espera a la que está en marcha"
+cat "$area/json" > "$root/installations/preview/install.json"
+python3 -c '
+import fcntl, sys, time
+with open(sys.argv[1], "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    open(sys.argv[2], "w").close()
+    time.sleep(3)
+    open(sys.argv[3], "w").close()
+' "$root/installations/.preview.lock" "$area/busy" "$area/free" &
+tries=0
+while [ ! -e "$area/busy" ]; do tries=$((tries + 1)); [ "$tries" -lt 100 ] || die "no se pudo ocupar el turno"; sleep 0.1; done
+nein update > /dev/null
+[ -e "$area/free" ] || die "instaló sin esperar su turno"
+grep -q "\"$version\"" "$root/installations/preview/install.json" || die "tras esperar no ha instalado"
+
 step "volver atrás y desinstalar"
 nein restore | grep -q "$older" || die "no vuelve a la anterior"
 echo hola > "$root/preview/mio"

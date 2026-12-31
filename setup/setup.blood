@@ -105,6 +105,15 @@ pub fn previous(h: nein.home.Home) -> str needs { std.sys.Fs } {
     ""
 }
 
+const TURN_S: i64 = 60
+
+/// Solo una instalación, vuelta atrás o desinstalación a la vez en cada canal, de principio a fin: a medias, otra
+/// tomaría por suyo lo que hay. El cerrojo es del sistema: si el proceso muere, se suelta.
+fn in_turn(at: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    std.sys.Fs.make_dir_all(nein.home.parent(at)) catch { e => fail trouble(e) }
+    std.sys.Fs.lock_path_within(at, std.time.seconds(TURN_S)) catch { e => if e.kind is .TimedOut { fail Trouble { why: "otra instalación sigue en marcha; repite cuando termine" } } else { fail trouble(e) } }
+}
+
 fn rename(from: str, to: str) needs { std.sys.Fs } fails { Trouble } { std.sys.Fs.rename(from, to) catch { e => fail trouble(e) } }
 
 /// Qué pasó al instalar: si había una anterior, o si se dejó la que está por ser igual o más reciente.
@@ -126,7 +135,7 @@ fn install(h: nein.home.Home, source: str, channel: str, version: str, forward: 
         for rel in files_in(stage, "")? { files.push(Piece { sha: sha_of(std.path.join(stage, rel))?, path: rel.clone() }) }
         nein.home.write_private(std.path.join(stage, "install.json"), manifest_text(Manifest { version: version.clone(), channel: channel.clone(), files })) catch { e => fail trouble(e) }
         let _ = verify(stage)?
-        // GUARD -> Se mira al ponerla, no al pedirla: otra actualización pudo acabar durante la descarga.
+        // GUARD -> Se mira con el turno cogido, no al pedirla: otra actualización pudo acabar durante la descarga.
         if forward && exists && !newer(version, manifest(at)?.version) { kept = true } else {
             if exists { set_aside(at, "backup")? }
             rename(stage, at)?
@@ -235,6 +244,8 @@ pub fn run(h: nein.home.Home, source: str, version: str, rest: Vec<str>, color: 
         return 0
     }
     let stage = "código"
+    let turn = in_turn(at) catch { Trouble { why } => { r.failed(stage, why); return 1 } }
+    defer turn.release()
     let done = try {
         let placed = install(h, source, channel, version, forward)?
         if placed == .Kept { say("// 000 AL DÍA · ${manifest(at)?.version}"); return 0 }
@@ -288,7 +299,10 @@ pub fn doctor(h: nein.home.Home, rest: Vec<str>, color: bool) -> u8 needs { nein
 }
 
 pub fn back(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
-    let version = restore(h, channel_in(h, rest)) catch { Trouble { why } => return told("RESTORE_FAIL", why) }
+    let channel = channel_in(h, rest)
+    let turn = in_turn(target(h, channel)) catch { Trouble { why } => return told("RESTORE_FAIL", why) }
+    defer turn.release()
+    let version = restore(h, channel) catch { Trouble { why } => return told("RESTORE_FAIL", why) }
     say("// 000 RESTAURADO · $version")
     0
 }
@@ -297,6 +311,8 @@ pub fn back(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
 pub fn uninstall(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
     let channel = channel_in(h, rest)
     let at = target(h, channel)
+    let turn = in_turn(at) catch { Trouble { why } => return told("UNINSTALL_FAIL", why) }
+    defer turn.release()
     let _ = manifest(at) catch { Trouble { why } => return told("UNINSTALL_FAIL", why) }
     if (try std.sys.Fs.read_link(link_path(h))) is .Ok(now) { if nein.home.inside(now, at) { let _ = try std.sys.Fs.remove(link_path(h)) } }
     set_aside(at, "backup") catch { Trouble { why } => return told("UNINSTALL_FAIL", why) }
