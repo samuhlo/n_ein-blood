@@ -3,7 +3,7 @@
 Estado: activo · Rama: feat/puente-claude · Tests: `./scripts/check.sh`
 Autorización: implementación y publicación en GitHub con el puente. Samu hará la actualización y prueba en vivo.
 Objetivo: usar Claude Code desde Blood sin copiar credenciales, conservar GPT y cruzar las familias en p_reviewer.
-Siguiente: publicar 0.1.0-alpha.2 por PR y etiqueta en main; comprobar la release y el instalador de Pages.
+Siguiente: Samu actualiza desde el launcher y prueba ambas cuentas; pasar p_reviewer cuando se renueve el límite de ChatGPT (T5).
 
 ## Pedidos
 
@@ -27,7 +27,7 @@ Siguiente: publicar 0.1.0-alpha.2 por PR y etiqueta en main; comprobar la releas
 - [x] T4 · Guía y comprobación — `./scripts/check.sh` (83/83 y binario); pseudo-terminal con lectura MCP, respuesta y `/modelos`; tres revisiones sintéticas (ambas direcciones y respaldo).
 - [ ] T5 · Prueba real de ambas cuentas y revisión — espera: Samu. Pedidos: P1, P2, P3. Blocked by: T4.
 
-- [ ] T6 · Publicar en preview — PR, etiqueta y verificación del canal público. Pedidos: P5. Blocked by: T4.
+- [x] T6 · Publicar en preview — PR 3 y v0.1.0-alpha.2: tres plataformas, SHA-256, atestaciones, Pages y `update --dry-run` correctos.
 
 ## Registro
 
