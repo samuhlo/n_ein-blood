@@ -13,7 +13,7 @@ nein-blood                      # la portada
 
 El instalador admite `--dry-run`, `--version X.Y.Z` y `--channel preview|stable`, detrás de `sh -s --`. Deja el programa en `~/.n_ein-blood/installations/<canal>` y un enlace en `~/.local/bin/nein-blood`. Si esa carpeta no está en tu PATH, te lo dice; en fish se añade con `fish_add_path ~/.local/bin`.
 
-`nein-blood update` instala la última versión publicada y guarda la que había; también está en la portada, en Sistema. Si la nueva no arranca, vuelve sola la anterior. `nein-blood restore` vuelve a mano; `nein-blood uninstall` quita el programa y conserva sesiones y ajustes.
+`nein-blood update` instala la última versión publicada y guarda la que había. Si la nueva no arranca, vuelve sola la anterior. La portada pregunta al abrir, sin esperar a la red: cuando hay una versión nueva lo avisa, `u` la instala y vuelve a abrir la portada, y `n` enseña qué trae. En Sistema, `enter` sobre «actualizaciones» pregunta otra vez. `nein-blood restore` vuelve a mano; `nein-blood uninstall` quita el programa y conserva sesiones y ajustes.
 
 Desde un checkout, `./scripts/check.sh` compila `dist/nein` y `./dist/nein setup` instala esa compilación.
 
@@ -72,9 +72,9 @@ El canal es `dev` desde un checkout, y `preview` o `stable` instalado.
 
 ## En qué se diferencia de n_ein
 
+- **El acento es melocotón (`#ff9160`), no amarillo,** el mismo de la web.
 - **ChatGPT por defecto.** El puente local de Claude Code exige un ejecutable externo; no hace falta Pi.
 - **Sin extensiones de Pi ni conectores.** Las de n_ein están compiladas dentro; las del usuario no se cargan.
-- **No avisa de versiones nuevas.** La portada no consulta la red al abrir: `nein-blood update` mira y actualiza cuando se lo pides.
 - **CodeGraph es opcional.** Usa el del PATH o el que instala n_ein; sin él, ein trabaja con grep y read.
 - **El revisor guarda JSON, no SQLite,** y la selección vuelve a la sesión por un buzón privado en vez de por un socket: funciona también fuera de Herdr.
 

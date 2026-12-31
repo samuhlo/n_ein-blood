@@ -35,7 +35,7 @@ fn Session.settle_step(s: Session, since: i64) -> u64 {
 /// La marca de algo que se asienta: `▸`, `▪` y la final en el tono de lo vivo; después, `final` tal cual.
 fn Session.settling(s: Session, since: i64, glyph: str, done: str) -> str {
     match s.settle_step(since) {
-        0 => s.p.fg(YELLOW, "▸")
+        0 => s.p.fg(ACCENT, "▸")
         1 => s.p.fg(CONCRETE, "▪")
         2 => s.p.fg(CONCRETE, glyph)
         _ => done.clone()
@@ -131,7 +131,7 @@ fn Session.toast_line(s: Session) -> str {
     let warning = s.toast.level == .Warning
     let line = "${if warning { "?" } else { "·" }} ${nein.text.truncate(s.toast.text, TOAST_CELLS - 2)}"
     let left = s.toast.lasts - (s.now - s.toast.at)
-    let color = if warning { YELLOW } else { MUTED }
+    let color = if warning { ACCENT } else { MUTED }
     // Antes de irse se apaga por la escala de grises, si es corto.
     if s.motion == .Full && nein.text.width(line) <= FADE_CELLS && left < FADE_MS { color = if left < FADE_MS / 2 { STRUCTURE } else { FAINT } }
     s.p.fg(color, line)

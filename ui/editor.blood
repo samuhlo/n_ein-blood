@@ -279,7 +279,7 @@ fn Session.editor_lines(mut s: Session, width: u64) -> Vec<str> {
     let editing = s.editing()
     s.editor.area.resize(width - 2)
     // Con ein trabajando la marca cede el acento: lo vivo es el recibo en marcha y la pala.
-    let mark = p.fg(if !editing { STRUCTURE } else if s.working() { CONCRETE } else { YELLOW }, "▸")
+    let mark = p.fg(if !editing { STRUCTURE } else if s.working() { CONCRETE } else { ACCENT }, "▸")
     if s.editor.value().is_empty() {
         let hint = if s.working() { s.l("escribe para redirigir a ein · enter lo encola", "type to redirect ein · enter queues it") } else if s.entries.is_empty() { s.l("cuéntame qué necesitas", "tell me what you need") } else { "" }
         return [if hint.is_empty() { mark } else { "$mark ${p.fg(FAINT, nein.text.wrap(hint, width - 2)[0].trim_end())}" }]
@@ -309,7 +309,7 @@ fn Session.menu_lines(s: Session, width: u64, room: u64) -> Vec<str> {
         let one = m.items[i]
         let label = if one.note.is_empty() { nein.text.truncate(one.label, labels) } else { nein.text.pad(one.label, labels) }
         let note = if one.note.is_empty() { "" } else { "  ${nein.text.truncate(nein.text.one_line(one.note), nein.text.less(width, 4 + labels))}" }
-        out.push(if i == m.cursor { s.band("${p.fg(YELLOW, "▸")} ${p.bold(p.fg(CONCRETE, label))}${p.fg(FAINT, note)}", width) } else { "  ${p.fg(MUTED, label)}${p.fg(FAINT, note)}" })
+        out.push(if i == m.cursor { s.band("${p.fg(ACCENT, "▸")} ${p.bold(p.fg(CONCRETE, label))}${p.fg(FAINT, note)}", width) } else { "  ${p.fg(MUTED, label)}${p.fg(FAINT, note)}" })
     }
     out
 }

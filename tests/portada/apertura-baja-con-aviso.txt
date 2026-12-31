@@ -1,0 +1,82 @@
+── 1 {"resize":[100,18]}
+16 filas
+ 0│
+ 1│                                             «concrete»n«yellow»_«concrete»ein
+ 2│
+ 3│                                      «faint»no hace falta tanto
+ 4│  «muted»proyecto-de-nombre-largo · feat/una-rama-que-no-cabe-en-pantallas-estrechas · 12 sin confir…
+ 5│
+ 6│                            «yellow/focusBand»▸«/focusBand» «concrete/focusBand+»Pi«/focusBand»                                    «faint/focusBand»p
+ 7│                              «faint»Claude Code         no disponible     c
+ 8│                              «muted»n_ein-tui           «faint»sobre Pi          t
+ 9│                              «muted»Revisor             «faint»volver a revisar… r
+10│                              «muted»Elegir una sesión   «faint»3 recientes       s
+11│                              «muted»Estado del proyect… «faint»1/3 hechas        e
+12│                              «muted»Encargo y evidencia «faint»vista local       w
+13│
+14│                         «faint»tab vistas · j/k mover · enter abrir · q salir
+15│                                 «faint»n_ein 0.13.0-alpha.5 · preview
+── 2 {"wait":80}
+── 3 {"wait":80}
+── 4 {"wait":80}
+── 5 {"wait":80}
+── 6 {"found":{"version":"0.14.0-alpha.1","runtimes":{},"pending":{},"maintenance":false,"versions":["0.14.0-alpha.1","0.13.0"]}}
+20 filas
+ 6│                  «yellow+»▲ nueva versión 0.14.0-alpha.1 «faint»· u actualizar · n novedades
+ 7│
+ 8│                              «muted»Actualizar          «faint»→ 0.14.0-alpha.1  u
+ 9│                              «muted»Novedades           «faint»qué trae          n
+10│                            «yellow/focusBand»▸«/focusBand» «concrete/focusBand+»Pi«/focusBand»                                    «faint/focusBand»p
+11│                              «faint»Claude Code         no disponible     c
+12│                              «muted»n_ein-tui           «faint»sobre Pi          t
+13│                              «muted»Revisor             «faint»volver a revisar… r
+14│                              «muted»Elegir una sesión   «faint»3 recientes       s
+15│                              «muted»Estado del proyect… «faint»1/3 hechas        e
+16│                              «muted»Encargo y evidencia «faint»vista local       w
+17│
+18│                         «faint»tab vistas · j/k mover · enter abrir · q salir
+19│                                 «faint»n_ein 0.13.0-alpha.5 · preview
+── 7 {"wait":80}
+── 8 {"wait":80}
+── 9 {"wait":80}
+── 10 {"wait":80}
+ 6│
+── 11 {"wait":80}
+── 12 {"wait":80}
+── 13 {"wait":80}
+── 14 {"wait":80}
+ 6│                  «yellow+»▲ nueva versión 0.14.0-alpha.1 «faint»· u actualizar · n novedades
+── 15 {"wait":80}
+── 16 {"wait":80}
+── 17 {"wait":80}
+── 18 {"wait":80}
+ 6│
+── 19 {"wait":80}
+── 20 {"wait":80}
+── 21 {"wait":80}
+ 6│                  «yellow+»▲ nueva versión 0.14.0-alpha.1 «faint»· u actualizar · n novedades
+── 22 {"wait":80}
+── 23 {"wait":80}
+── 24 {"wait":80}
+── 25 {"wait":80}
+── 26 {"wait":80}
+── 27 {"wait":80}
+── 28 {"wait":80}
+── 29 {"wait":80}
+── 30 {"wait":80}
+── 31 {"wait":80}
+── 32 {"wait":80}
+── 33 {"wait":80}
+── 34 {"wait":80}
+── 35 {"wait":80}
+── 36 {"wait":80}
+── 37 {"wait":80}
+── 38 {"wait":80}
+── 39 {"wait":80}
+── 40 {"wait":80}
+── 41 {"wait":80}
+── 42 {"wait":80}
+── 43 {"wait":80}
+── 44 {"wait":80}
+── 45 {"wait":80}
+── 46 {"wait":80}

@@ -31,9 +31,17 @@ El tag pone en marcha [`release.yml`](../.github/workflows/release.yml):
 1. Comprueba que el tag es la versión del código y que sale de `main`.
 2. En macOS arm64, Linux x86_64 y Linux arm64: pruebas, paquete e instalación completa desde ese paquete.
 3. Publica los tres paquetes con su SHA-256 y su atestación de origen.
-4. Cambia `https://samuhlo.github.io/n_ein-blood/install.sh`, que lleva dentro la versión que instala.
+4. Despliega la web de `main` con el `install.sh` de esa versión: `https://samuhlo.github.io/n_ein-blood/install.sh` lleva dentro la que instala.
 
 El enlace cambia al final: si algo falla antes, sigue instalando la versión anterior. Un tag publicado no se mueve; un error se arregla con otra versión.
+
+## La web
+
+La documentación está en [`docs-site/`](../docs-site) y comparte sitio con el instalador. [`web.yml`](../.github/workflows/web.yml) la publica en cada cambio que llega a `main`, siempre con el `install.sh` de la última versión publicada, y no con el de `main`. Cada despliegue sustituye el sitio entero: `install.sh` no se puede desplegar aparte.
+
+```sh
+./scripts/site.sh v0.1.0-alpha.1   # monta en docs-site/dist lo mismo que se publica
+```
 
 ## Comprobar un paquete
 

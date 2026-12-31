@@ -46,7 +46,7 @@ fn Session.receipt_line(s: Session, e: Entry, width: u64) -> str {
     let p = s.p
     // El recibo del comando por el que pregunta la guarda: el único en marcha.
     let awaiting = !e.done && s.tools.len() == 1 && !s.asks.is_empty() && s.asks[0].method == .Confirm
-    let glyph = p.fg(YELLOW, if awaiting { "?" } else { "▸" })
+    let glyph = p.fg(ACCENT, if awaiting { "?" } else { "▸" })
     let live = true
     let meta = ""
     if e.done {
@@ -134,7 +134,7 @@ fn Session.block(s: Session, i: u64, width: u64) -> Vec<str> {
             }
         }
         .Note => {
-            let (glyph, color) = match e.level { .Info => ("·", FAINT), .Warning => ("?", YELLOW), .Error => ("×", REMOVED) }
+            let (glyph, color) = match e.level { .Info => ("·", FAINT), .Warning => ("?", ACCENT), .Error => ("×", REMOVED) }
             let first = true
             for line in nein.text.wrap(rtrim_newlines(e.text), width - 2) { out.push(p.fg(color, "${if first { glyph } else { " " }} $line")); first = false }
         }

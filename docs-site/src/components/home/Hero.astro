@@ -1,0 +1,99 @@
+---
+import { installUrl, page, repo, version } from "../../data/site";
+import Mark from "./Mark.astro";
+import Tabs from "./Tabs.astro";
+
+const ways = [
+	{ name: "Instalar", lines: [`curl -fsSL ${installUrl} | sh`, "nein-blood --demo"], note: "macOS 15 en Apple Silicon, o Linux x86_64 y arm64. Sin sudo; se comprueba el SHA-256 antes de extraer nada." },
+	{ name: "Ver el plan", lines: [`curl -fsSL ${installUrl} | sh -s -- --dry-run`], note: "Descarga y comprueba el paquete, enseña qué haría y no instala nada." },
+	{ name: "Desde el código", lines: [`git clone ${repo}`, "cd n_ein-blood && ./scripts/check.sh", "./dist/nein --demo"], note: "Pide Clang 16 o posterior. El compilador de Blood se baja solo, en la versión fijada." },
+];
+---
+
+<header class="hero">
+	<canvas class="drip" aria-hidden="true"></canvas>
+	<div class="mark-box"><Mark /></div>
+	<div class="text">
+		<h1 id="_top">
+			Un agente de programación entero en <a class="stamp" href="#programa">un solo programa</a> de 7&nbsp;MB.
+			Se abre en <a class="stamp" href="#medidas">5 milisegundos</a>, <a class="stamp" href="#permisos">pide permiso</a>{" "}
+			y está escrito en <a class="stamp" href="https://blood-lang.org/">Blood</a>.
+		</h1>
+		<p class="warn"><strong>Alpha de investigación, {version}.</strong> Las pruebas automáticas van contra un servidor simulado, y la criptografía de Blood no está auditada.</p>
+
+		<div class="install">
+			<Tabs label="Formas de empezar" names={ways.map((way) => way.name)} />
+			{ways.map((way, i) => (
+				<div class="way" role="tabpanel" hidden={i > 0}>
+					<div class="command">
+						<pre><code>{way.lines.map((line) => <span>{line}</span>)}</code></pre>
+						<button type="button" data-copy={way.lines.join("\n")}>copiar</button>
+					</div>
+					<p>{way.note}</p>
+				</div>
+			))}
+		</div>
+
+		<p class="go">
+			<a href={page("empezar/que-es")} class="main">Leer la documentación</a>
+			<a href={repo}>Código en GitHub</a>
+		</p>
+	</div>
+</header>
+
+<script>
+	import { drip } from "../../scripts/drip";
+	import { show, tabs } from "../../scripts/tabs";
+
+	const hero = document.querySelector<HTMLElement>(".hero");
+	const canvas = hero?.querySelector<HTMLCanvasElement>(".drip");
+	const line = hero?.querySelector(".mark g:nth-of-type(2)");
+	const box = hero?.querySelector(".mark-box");
+	if (canvas && line && box) {
+		// El trazo del _ gira al abrir: se mide sobre su pala, que no se mueve.
+		const bar = document.createElement("i");
+		bar.className = "bar-of-line";
+		box.append(bar);
+		drip(canvas, bar);
+	}
+	tabs(hero?.querySelector("[role=tablist]") ?? null, (index) => show(hero?.querySelectorAll<HTMLElement>(".way") ?? [], index));
+
+	for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy]")) {
+		button.addEventListener("click", async () => {
+			const done = await navigator.clipboard.writeText(button.dataset["copy"] ?? "").then(() => true, () => false);
+			button.textContent = done ? "copiado" : "no se pudo";
+			setTimeout(() => { button.textContent = "copiar"; }, 1600);
+		});
+	}
+</script>
+
+<style>
+	.hero { position: relative; padding-block: 3.25rem 4rem; }
+	.mark-box { position: relative; width: min(100%, 47rem); }
+	/* El _ ocupa de la columna 9 a la 14 de 39, y acaba en la fila 9 de 12. */
+	.mark-box :global(.bar-of-line) { position: absolute; left: 23.08%; width: 12.82%; top: 66.67%; height: 8.33%; }
+	.drip { position: absolute; left: 0; top: 0; width: 20rem; height: 100%; z-index: 1; pointer-events: none; animation: appear 0.5s 0.9s both; }
+	@keyframes appear { from { opacity: 0; } }
+	.text { position: relative; margin: 2.75rem 0 0 20rem; max-width: 46rem; }
+	h1 { margin: 0; font-family: var(--mono); font-weight: 400; font-size: clamp(1.02rem, 1.7vw, 1.22rem); line-height: 1.95; color: var(--concrete); text-wrap: pretty; }
+	.warn { margin: 1.3rem 0 0; font-family: var(--mono); font-size: 0.86rem; line-height: 1.65; color: var(--muted); }
+	.warn strong { font-weight: 500; color: var(--peach); }
+	.install { margin-top: 2rem; }
+	.command { display: flex; align-items: flex-start; gap: 1rem; margin-top: 1.1rem; padding: 1rem 1.15rem; background: var(--panel); border: 1px solid var(--rule); }
+	pre { flex: 1; min-width: 0; margin: 0; overflow-x: auto; }
+	pre code { font-family: var(--mono); font-size: 0.86rem; line-height: 1.75; color: var(--concrete); }
+	pre span { display: block; white-space: pre; }
+	pre span::before { content: "$ "; color: var(--faint); }
+	.command button { border: 0; background: none; padding: 0.2rem 0; font-family: var(--mono); font-size: 0.82rem; color: var(--peach); cursor: pointer; }
+	.command button:hover { color: var(--peach-pale); }
+	.way p { margin: 0.7rem 0 0; font-size: 0.9rem; line-height: 1.5; color: var(--muted); }
+	.go { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1.75rem; margin: 1.9rem 0 0; font-family: var(--mono); font-size: 0.9rem; }
+	.go a { color: var(--peach); text-underline-offset: 4px; }
+	.go .main { padding: 0.65rem 1.1rem; background: var(--peach); color: var(--ground); font-weight: 600; text-decoration: none; }
+	.go .main:hover { background: var(--peach-pale); }
+	@media (max-width: 62rem) {
+		.hero { padding-block: 2rem 2.5rem; }
+		.drip { width: 100%; height: calc(2rem + (100vw - 3rem) * 0.31 + 9.5rem); max-height: 25rem; }
+		.text { margin: 10.5rem 0 0; }
+	}
+</style>

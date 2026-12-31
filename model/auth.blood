@@ -250,7 +250,7 @@ fn query(target: str) -> Map<str, str> {
 }
 
 fn page(status: str, title: str, text: str) -> str {
-    let body = "<!doctype html><meta charset=\"utf-8\"><title>n_ein</title><body style=\"font:16px ui-monospace,monospace;background:#0b0b0b;color:#e8e8e8;padding:4rem\"><p style=\"color:#ffca40\">// 004 N_EIN</p><h1>$title</h1><p>$text</p></body>"
+    let body = "<!doctype html><meta charset=\"utf-8\"><title>n_ein</title><body style=\"font:16px ui-monospace,monospace;background:#0b0b0b;color:#e8e8e8;padding:4rem\"><p style=\"color:#ff9160\">// 004 N_EIN</p><h1>$title</h1><p>$text</p></body>"
     "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${body.len()}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n$body"
 }
 

@@ -15,6 +15,8 @@ fn Front.act(mut f: Front, step: std.json.Value) {
     if size.len() == 2 { f.width = size[0].as_u64() ?? 0; f.height = size[1].as_u64() ?? 0 }
     else if nein.js.has(step, "key") { f.key(nein.js.text(step, "key")) }
     else if nein.js.has(step, "text") { let text = nein.js.text(step, "text"); for i in 0..text.len() { f.key(text[i..i + 1].clone()) } }
+    else if nein.js.has(step, "found") { f.found(nein.js.text(nein.js.child(step, "found"), "version")) }
+    else if nein.js.has(step, "checked") { f.answered(if nein.js.text(step, "checked") == "nada" { .None } else { .Some(nein.js.text(nein.js.child(step, "checked"), "version")) }) }
     else { f.now += nein.js.whole(step, "wait") ?? 0; f.tick() }
 }
 
@@ -36,6 +38,7 @@ test "la portada y las vistas son las de n_ein" {
                 let got = if lines.len() == before.len() { "" } else { "${lines.len()} filas\n" }
                 for k in 0..lines.len() { if k >= before.len() || lines[k] != before[k] { got.push("${nein.text.pad_left("$k", 2)}│${lines[k]}\n") } }
                 before = lines
+                if f.asking { got.push("→ \"comprueba\"\n"); f.asking = false }
                 if f.done { if !f.action.is_empty() { got.push("→ \"abre ${f.action}\"\n") }; got.push("sale\n") }
                 // Aquí no hay otro programa en el que seguir una sesión: esas dos teclas sobran.
                 let hoped = want[i].replace("f buscar · enter abrir · t en nein tui · p en Pi · q salir", "g/G extremos · f buscar · enter abrir · q salir")

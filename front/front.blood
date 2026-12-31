@@ -32,14 +32,30 @@ pub struct Front {
     pub action: str = ""
     /// El eje del idioma que hay que pasar a su valor siguiente.
     pub cycle: str = ""
+    /// La versión nueva del canal, vacía si no la hay, y cuándo se vio por primera vez.
+    pub update: str = ""
+    noticed: i64 = 0
+    /// Se ha pedido comprobar ahora si la hay.
+    pub asking: bool = false
 }
+
+/// Lo que dura el parpadeo; después el aviso queda fijo y la portada deja de redibujarse.
+const BLINK_SECONDS: f64 = 1.2
 
 /// Las que se miran desde la portada, en el orden de sus vistas.
 pub const VIEWS: [str; 5] = ["inicio", "estado", "configuracion", "sesiones", "sistema"]
 
 pub fn Front.elapsed(f: Front) -> f64 { if f.intro { (f.now - f.started).to_f64() / 1000.0 } else { nein.ui.INTRO_SECONDS } }
 
-pub fn Front.animated(f: Front) -> bool { f.intro }
+fn Front.notice_seconds(f: Front) -> f64 { if f.update.is_empty() { BLINK_SECONDS } else { (f.now - f.noticed).to_f64() / 1000.0 } }
+
+pub fn Front.animated(f: Front) -> bool { f.intro || f.notice_seconds() < BLINK_SECONDS }
+
+/// El aviso aparece, se apaga y vuelve dos veces, y se queda.
+fn Front.notice_on(f: Front) -> bool {
+    let ms = f.now - f.noticed
+    f.notice_seconds() >= BLINK_SECONDS || ms / 300 % 2 == 0
+}
 
 pub fn Front.tick(mut f: Front) { if f.intro && f.elapsed() >= nein.ui.INTRO_SECONDS { f.intro = false } }
 
@@ -47,6 +63,31 @@ pub fn Front.tick(mut f: Front) { if f.intro && f.elapsed() >= nein.ui.INTRO_SEC
 pub fn Front.rows(f: Front) -> Vec<Row> {
     let needle = std.text.lower(f.filter)
     f.state.views[f.view].rows.filter { row => std.text.lower("${row.label} ${row.value}").contains(needle) }
+}
+
+/// Hay una versión nueva: se ofrece en cabeza del menú y se anota en Sistema.
+pub fn Front.found(mut f: Front, version: str) {
+    if version.is_empty() || !f.update.is_empty() { return }
+    f.update = version.clone()
+    f.noticed = f.now
+    let menu: Vec<Item> = [Item { label: "Actualizar", note: "→ $version", key: "u", action: "update" }, Item { label: "Novedades", note: "qué trae", key: "n", action: "notes" }]
+    menu.append_cloned(f.state.menu)
+    f.state.menu = menu
+    // El foco sigue en lo que estaba: un enter por costumbre no debe actualizar.
+    if f.view == 0 { f.row += 2 }
+    f.say("$version disponible · u en la portada", "update")
+}
+
+/// Lo que contesta el canal a «comprobar ahora»; sin respuesta, nada.
+pub fn Front.answered(mut f: Front, version: Option<str>) {
+    let .Some(v) = version else { f.say("sin respuesta de GitHub · enter reintenta", "check-update"); return }
+    f.say("al día · ${f.state.version} es la última", "check-update")
+    f.found(v)
+}
+
+/// Cambia la fila de actualizaciones mientras siga ofreciendo comprobar.
+fn Front.say(mut f: Front, value: str, action: str) {
+    for v in 0..f.state.views.len() { for i in 0..f.state.views[v].rows.len() { if f.state.views[v].rows[i].action == "check-update" { f.state.views[v].rows[i].value = value.clone(); f.state.views[v].rows[i].action = action.clone() } } }
 }
 
 fn Front.actions(f: Front) -> Vec<str> { if f.view == 0 { [one.action.clone() for one in f.state.menu] } else { [one.action.clone() for one in f.rows()] } }
@@ -66,6 +107,7 @@ fn Front.choose(mut f: Front, action: str) {
     if action.is_empty() { return }
     if action.starts_with("view:") { f.show(std.text.parse_u64(action[5..].clone()) ?? 0); return }
     if action.starts_with("cycle:") { f.cycle = action[6..].clone(); return }
+    if action == "check-update" { f.say("comprobando…", action); f.asking = true; return }
     f.leave(action)
 }
 
@@ -127,11 +169,24 @@ fn Front.total(f: Front) -> u64 { if f.width == 0 { PLAIN_WIDTH } else { nein.te
 
 fn center(text: str, total: u64) -> str { "${nein.text.space(nein.text.less(total, nein.text.width(text)) / 2)}$text" }
 
+/// El aviso de versión nueva. Tiene su fila: al apagarse en el parpadeo deja el hueco y el menú no se mueve.
+fn Front.notice(f: Front, p: nein.ui.Painter, total: u64) -> Vec<str> {
+    if f.update.is_empty() { return [] }
+    let keys = "u actualizar · n novedades"
+    let title = "▲ nueva versión ${f.update}"
+    let inline = nein.text.width("$title · $keys") <= total - 4
+    let head = "${p.bold(p.fg(nein.ui.ACCENT, title))}${if inline { p.fg(nein.ui.FAINT, " · $keys") } else { "" }}"
+    let out: Vec<str> = [if f.notice_on() { center(head, total) } else { "" }]
+    if !inline { out.push(center(p.fg(nein.ui.FAINT, keys), total)) }
+    out.push("")
+    out
+}
+
 fn menu_line(one: Item, focus: bool, p: nein.ui.Painter) -> str {
     let label = nein.text.pad(nein.text.truncate(one.label, LABEL - 1), LABEL)
     let note = nein.text.pad(nein.text.truncate(one.note, NOTE - 1), NOTE)
     let shown = if focus { p.bold(p.fg(nein.ui.CONCRETE, label)) } else { p.fg(if one.action.is_empty() { nein.ui.FAINT } else { nein.ui.MUTED }, label) }
-    let line = "${if focus { p.fg(nein.ui.YELLOW, "▸") } else { " " }} $shown${p.fg(nein.ui.FAINT, note)}${p.fg(nein.ui.FAINT, one.key)}"
+    let line = "${if focus { p.fg(nein.ui.ACCENT, "▸") } else { " " }} $shown${p.fg(nein.ui.FAINT, note)}${p.fg(nein.ui.FAINT, one.key)}"
     if focus { p.bg(nein.ui.FOCUS_BAND, line) } else { line }
 }
 
@@ -146,6 +201,7 @@ fn Front.home_lines(f: Front, p: nein.ui.Painter) -> Vec<str> {
     out.push(center(p.fg(nein.ui.FAINT, "no hace falta tanto"), total))
     out.push(center(p.fg(nein.ui.MUTED, nein.text.truncate("${s.name} · ${s.branch} · ${s.changes}", total - 4)), total))
     out.push("")
+    out.append_move(f.notice(p, total))
     for i in 0..s.menu.len() { out.push("${nein.text.space(nein.text.most(2, side))}${menu_line(s.menu[i], i == f.row, p)}") }
     out.push("")
     out.push(center(p.fg(nein.ui.FAINT, "tab vistas · j/k mover · enter abrir · q salir"), total))
@@ -157,7 +213,7 @@ fn row_line(row: Row, focus: bool, p: nein.ui.Painter, total: u64) -> str {
     let source = "[${row.source}]"
     let label = nein.text.pad(nein.text.truncate(row.label, ROW_LABEL), ROW_LABEL)
     let value = nein.text.truncate(row.value, nein.text.most(8, nein.text.less(total, 7 + ROW_LABEL + nein.text.width(source))))
-    let line = "${if focus { p.fg(nein.ui.YELLOW, "▸") } else { " " }} ${if focus { p.bold(p.fg(nein.ui.CONCRETE, label)) } else { p.fg(nein.ui.MUTED, label) }} ${p.fg(nein.ui.CONCRETE, value)}  ${p.fg(nein.ui.FAINT, source)}"
+    let line = "${if focus { p.fg(nein.ui.ACCENT, "▸") } else { " " }} ${if focus { p.bold(p.fg(nein.ui.CONCRETE, label)) } else { p.fg(nein.ui.MUTED, label) }} ${p.fg(nein.ui.CONCRETE, value)}  ${p.fg(nein.ui.FAINT, source)}"
     "  ${if focus && p.color { p.bg(nein.ui.FOCUS_BAND, "$line${nein.text.space(nein.text.less(total - 2, nein.text.width(line)))}") } else { line }}"
 }
 

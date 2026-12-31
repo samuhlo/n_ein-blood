@@ -1,0 +1,31 @@
+// [CHECK] Qué versión se ofrece y qué se cuenta de ella, sin red.
+namespace nein.setup
+
+fn script(version: str) -> str { "#!/bin/sh\n# version=\"9.9.9\"\nversion=\"$version\"\n" }
+
+test "solo se ofrece una versión posterior del canal" {
+    assert offered(script("0.1.0-alpha.3"), "preview", "0.1.0-alpha.2") == .Some("0.1.0-alpha.3")
+    assert offered(script("0.1.0-alpha.10"), "preview", "0.1.0-alpha.9") == .Some("0.1.0-alpha.10")
+    assert offered(script("0.1.0-beta.1"), "preview", "0.1.0-alpha.9") == .Some("0.1.0-beta.1")
+    assert offered(script("0.1.0"), "preview", "0.1.0-alpha.9") == .Some("0.1.0")
+    // Al día, o por delante de lo publicado.
+    assert offered(script("0.1.0-alpha.2"), "preview", "0.1.0-alpha.2") == .Some("")
+    assert offered(script("0.1.0-alpha.9"), "preview", "0.1.0-alpha.10") == .Some("")
+    assert offered(script("0.1.0-alpha.9"), "preview", "0.1.0") == .Some("")
+    // Una estable no se cambia por una preview.
+    assert offered(script("0.2.0-alpha.1"), "stable", "0.1.0") == .Some("")
+    // Una página de error o de un portal no es una respuesta.
+    assert offered("<html>version=\"9.0.0\"</html>", "preview", "0.1.0") == .None
+    assert offered(script("$(rm -rf x)"), "preview", "0.1.0") == .None
+}
+
+test "las novedades son las de cada versión publicada desde la instalada" {
+    let p = nein.ui.Painter { color: false }
+    let list = """
+        [{"tag_name":"v0.1.0-alpha.3","prerelease":true,"draft":false,"body":"# tres\\n\\n## Qué trae\\n- uno\\u001b[2J\\n"},{"tag_name":"v0.1.0-alpha.4","prerelease":true,"draft":true,"body":"borrador"},{"tag_name":"v0.1.0-alpha.2","prerelease":true,"draft":false,"body":""},{"tag_name":"v0.1.0-alpha.1","prerelease":true,"draft":false,"body":"vieja"}]
+        """
+    let text = news_text(p, list, "preview", "0.1.0-alpha.1")
+    assert text.contains("tres") && text.contains("- uno") && text.contains("0.1.0-alpha.2") && text.contains("sin notas")
+    assert !text.contains("borrador") && !text.contains("vieja") && !text.contains("\u{1b}")
+    assert news_text(p, "", "preview", "0.1.0-alpha.1").contains("no disponibles")
+}

@@ -83,8 +83,8 @@ fn spans(p: Painter, text: str) -> Vec<Span> {
 fn tone(style: Style) -> str {
     match style {
         .Bold | .Plain => CONCRETE
-        .Code | .Head => YELLOW
-        .Link => YELLOW_DIM
+        .Code | .Head => ACCENT
+        .Link => ACCENT_DIM
         .Url => FAINT
         .Quote => MUTED
     }
@@ -247,13 +247,13 @@ pub fn markdown(p: Painter, text: str, width: u64, dim: bool) -> Vec<str> {
             w.lines.append_move(flow(p, [Span { text: title, style: .Head }], width, "", "", dim))
         } else if trimmed.starts_with(">") {
             w.close(p, width, dim)
-            let bar = "${p.fg(if dim { STRUCTURE } else { YELLOW }, "▏")} "
+            let bar = "${p.fg(if dim { STRUCTURE } else { ACCENT }, "▏")} "
             w.lines.append_move(flow(p, [Span { text: trimmed[1..].clone().trim(), style: .Quote }], width, bar, bar, dim))
         } else if list_item(raw) is .Some((lead, sign, body)) {
             w.close(p, width, dim)
             let indent = nein.text.space(nein.text.least(lead, 8))
             let marker = if sign.len() == 1 { "·" } else { sign.clone() }
-            w.first = "$indent${p.fg(if dim { FAINT } else { YELLOW }, marker)} "
+            w.first = "$indent${p.fg(if dim { FAINT } else { ACCENT }, marker)} "
             w.rest = "$indent${nein.text.space(nein.text.width(marker) + 1)}"
             w.paragraph = [body.clone()]
         } else { w.paragraph.push(trimmed) }

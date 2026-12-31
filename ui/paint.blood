@@ -1,25 +1,27 @@
 // =============================================================================
 // [UI] COLORES Y MARCA
 // La escala de n_ein y las palas 004 Panel, que giran hasta asentarse en su
-// nombre con el `_` como único amarillo. Un color es su `r;g;b`.
+// nombre con el `_` como único acento. Donde n_ein es amarillo, aquí es el
+// melocotón de la web (#ff9160), y el rojo se aparta de él para que un error no
+// parezca un aviso. Un color es su `r;g;b`.
 // =============================================================================
 namespace nein.ui
 
 pub const CARBON: str = "11;11;11"
 pub const CONCRETE: str = "250;243;240"
-pub const YELLOW: str = "255;202;64"
+pub const ACCENT: str = "255;145;96"
 pub const MUTED: str = "154;154;154"
 pub const FAINT: str = "90;90;90"
 pub const STRUCTURE: str = "58;58;58"
-pub const FOCUS_BAND: str = "31;26;15"
+pub const FOCUS_BAND: str = "34;23;17"
 const TILE_HIGH: str = "26;26;26"
 const TILE_LOW: str = "20;20;20"
 const TILE_CARD: str = "22;22;22"
 pub const ADDED: str = "163;184;108"
-pub const REMOVED: str = "217;108;95"
-const YELLOW_DIM: str = "217;177;92"
+pub const REMOVED: str = "224;86;96"
+const ACCENT_DIM: str = "214;150;118"
 const SYNTAX_COMMENT: str = "110;104;96"
-const SYNTAX_TYPE: str = "201;185;143"
+const SYNTAX_TYPE: str = "207;176;155"
 const SYNTAX_PUNCT: str = "142;135;136"
 
 @derive(Copy)
@@ -33,9 +35,9 @@ pub fn Painter.bold(p: Painter, text: str) -> str { if p.color && !text.is_empty
 
 fn three(n: u64) -> str { nein.text.pad_left("$n", 3).replace(" ", "0") }
 
-pub fn heading(p: Painter, number: u64, title: str) -> str { "${p.fg(YELLOW, "//")} ${p.fg(STRUCTURE, three(number))}  ${p.fg(CONCRETE, title)}" }
+pub fn heading(p: Painter, number: u64, title: str) -> str { "${p.fg(ACCENT, "//")} ${p.fg(STRUCTURE, three(number))}  ${p.fg(CONCRETE, title)}" }
 
-pub fn wordmark(p: Painter) -> str { "${p.fg(CONCRETE, "n")}${p.fg(YELLOW, "_")}${p.fg(CONCRETE, "ein")}" }
+pub fn wordmark(p: Painter) -> str { "${p.fg(CONCRETE, "n")}${p.fg(ACCENT, "_")}${p.fg(CONCRETE, "ein")}" }
 
 /// Un título de sección escrito sin su marca de Markdown («// 001 Qué cambia»), limpio; vacío si no lo es.
 fn section_heading(raw: str) -> str {
@@ -55,6 +57,8 @@ fn section_heading(raw: str) -> str {
     if i < b.len() && b[i] == ' ' { i += 1 }
     let digits: u64 = 0
     while i < b.len() && std.text.is_ascii_digit(b[i]) { i += 1; digits += 1 }
+    // Los modelos escriben también «// 001_ Título», como en los README de n_ein.
+    if i < b.len() && b[i] == '_' && (i + 1 == b.len() || b[i + 1] == ' ') { i += 1 }
     if digits < 2 || digits > 3 || (i < b.len() && (std.text.is_ascii_alnum(b[i]) || b[i] == '_')) { "" } else { line }
 }
 
@@ -104,7 +108,7 @@ fn flap(k: u64, t: f64) -> Flap {
     Flap { visible: true, letter: POOL[pick].clone(), settled: false }
 }
 
-fn flap_tone(f: Flap) -> str { if !f.settled { MUTED } else if f.letter == "_" { YELLOW } else { CONCRETE } }
+fn flap_tone(f: Flap) -> str { if !f.settled { MUTED } else if f.letter == "_" { ACCENT } else { CONCRETE } }
 
 /// Las seis filas del Panel grande en el instante `t`, en segundos desde la apertura.
 pub fn panel_large(p: Painter, t: f64) -> Vec<str> {
@@ -158,5 +162,5 @@ pub fn panel_small(p: Painter, t: f64) -> Vec<str> {
 fn flap_indicator(p: Painter, seconds: f64) -> str {
     let at = (seconds * 12.0).to_u64() % 26
     let letter = ALPHABET[at..at + 1].clone()
-    if p.color { p.bg(TILE_CARD, p.fg(YELLOW, letter)) } else { letter }
+    if p.color { p.bg(TILE_CARD, p.fg(ACCENT, letter)) } else { letter }
 }

@@ -5,15 +5,16 @@
 **n_ein entero en un solo programa de 7 MB, escrito en Blood: motor, herramientas, interfaz y revisor propios, sin Pi, Node ni Bun. GPT funciona sin Claude Code; el [puente local opcional](docs/guia.md#claude-code-opcional-prueba-local) usa el ejecutable oficial.**
 <br /><br />
 
-  <img src="https://img.shields.io/badge/STATUS-ALPHA-FFCA40?style=for-the-badge&labelColor=000000" alt="Status" />
+  <img src="https://img.shields.io/badge/STATUS-ALPHA-FF9160?style=for-the-badge&labelColor=000000" alt="Status" />
   <br/>
   <img src="https://img.shields.io/badge/Blood_0.0.28-0C0011?style=for-the-badge&labelColor=000000" alt="Blood 0.0.28" />
   <img src="https://img.shields.io/badge/ChatGPT-0C0011?style=for-the-badge&labelColor=000000" alt="ChatGPT" />
   <br/>
-  <img src="https://img.shields.io/badge/macOS_arm64-0C0011?style=for-the-badge&logo=apple&logoColor=FFCA40&labelColor=000000" alt="macOS arm64" />
-  <img src="https://img.shields.io/badge/Linux_x86__64_·_arm64-0C0011?style=for-the-badge&logo=linux&logoColor=FFCA40&labelColor=000000" alt="Linux x86_64 y arm64" />
+  <img src="https://img.shields.io/badge/macOS_arm64-0C0011?style=for-the-badge&logo=apple&logoColor=FF9160&labelColor=000000" alt="macOS arm64" />
+  <img src="https://img.shields.io/badge/Linux_x86__64_·_arm64-0C0011?style=for-the-badge&logo=linux&logoColor=FF9160&labelColor=000000" alt="Linux x86_64 y arm64" />
   <br/><br/>
 
+**[Documentación](https://samuhlo.github.io/n_ein-blood/)** ·
 [Releases](https://github.com/samuhlo/n_ein-blood/releases) ·
 [Guía](docs/guia.md) ·
 [Arquitectura](docs/arquitectura.md) ·
@@ -39,6 +40,8 @@ nein-blood login      # entra con tu plan de ChatGPT
 nein-blood            # la portada
 ```
 
+Paso a paso en la web: [instalar](https://samuhlo.github.io/n_ein-blood/empezar/instalar/), [primera sesión](https://samuhlo.github.io/n_ein-blood/empezar/primera-sesion/) y [si algo falla](https://samuhlo.github.io/n_ein-blood/ayuda/problemas/).
+
 macOS 15 o posterior en Apple Silicon, y Linux x86_64 o arm64 con glibc 2.36 o posterior (Ubuntu 24.04, Debian 12, Arch). Hacen falta curl, tar y Git. El instalador comprueba el SHA-256 antes de extraer nada e instala como usuario, sin sudo, en `~/.n_ein-blood`. Si `~/.local/bin` no está en el PATH, lo dice al terminar.
 
 > _note: `curl -fsSL https://samuhlo.github.io/n_ein-blood/install.sh | sh -s -- --dry-run` enseña el plan sin instalar nada._
@@ -62,7 +65,7 @@ Medido en un Apple M4 contra un servidor simulado que contesta al instante. Con 
 
 ## // 02_ ESTADO
 
-Alpha de investigación. Las pruebas pasan contra un servidor simulado; **todavía no se ha usado con una cuenta real de ChatGPT**. Blood se declara «early pre-alpha» y su criptografía no está auditada: el token de tu cuenta viaja por ahí. Para el trabajo diario está [n_ein](https://github.com/samuhlo/n_ein).
+Alpha de investigación. Ya funciona con una cuenta de ChatGPT, pero las pruebas automáticas van contra un servidor simulado y **el puente de Claude Code no se ha comprobado con una suscripción real**. Blood se declara «early pre-alpha» y su criptografía no está auditada: el token de tu cuenta viaja por ahí. Para el trabajo diario está [n_ein](https://github.com/samuhlo/n_ein).
 
 ---
 
@@ -74,14 +77,15 @@ Alpha de investigación. Las pruebas pasan contra un servidor simulado; **todav�
 
 | PIEZA | QUÉ ES |
 | :--- | :--- |
-| **Portada** | Estado del proyecto, sesiones, configuración y sistema. |
+| **Portada** | Estado del proyecto, sesiones, configuración y sistema. Avisa de la versión nueva: `u` la instala y `n` enseña qué trae. |
 | **Sesión** | La interfaz de `nein tui`, con las mismas teclas y pantallas. |
 | **Motor** | Bucle del agente, compactación, sesiones guardadas y modelo por encargo. |
 | **Herramientas** | `read`, `write`, `edit`, `ls`, `grep`, `find` y `bash`, con seis modos de permisos. |
 | **Skills** | La persona, el flujo y las skills de n_ein. |
+| **Claude Code** | Opcional y experimental: sus modelos junto a los de GPT, y revisión cruzada entre los dos. |
 | **Revisor** | Revisa la rama en una copia aislada, con tests y sondas. |
 
-En qué se diferencia de n_ein: [guía](docs/guia.md#en-qué-se-diferencia-de-n_ein).
+Cada pieza está en la [documentación](https://samuhlo.github.io/n_ein-blood/): [permisos](https://samuhlo.github.io/n_ein-blood/usar/permisos/), [modelos](https://samuhlo.github.io/n_ein-blood/usar/modelos/), [skills](https://samuhlo.github.io/n_ein-blood/usar/skills/), [revisor](https://samuhlo.github.io/n_ein-blood/usar/revisor/) y [diferencias con n_ein](https://samuhlo.github.io/n_ein-blood/entender/diferencias/).
 
 ---
 
@@ -95,6 +99,7 @@ nein-blood previewer review   # revisa la rama actual
 nein-blood work open          # encargo, evidencia y diseños
 nein-blood update             # instala la última versión publicada
 nein-blood restore            # vuelve a la anterior
+nein-blood claude login       # opcional: entra en tu Claude Code local
 nein-blood doctor             # comprueba lo instalado
 nein-blood uninstall          # quita el programa y conserva tus datos
 ```
@@ -116,6 +121,7 @@ setup/      instalar, actualizar, volver atrás y doctor
 mock/       el OpenAI de mentira para las pruebas
 assets/     persona, flujo, skills y vista web
 scripts/    compilador fijado, comprobación, versión y paquete
+docs-site/  la web de documentación, en Astro
 ```
 
 ---

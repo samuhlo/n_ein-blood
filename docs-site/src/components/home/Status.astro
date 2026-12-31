@@ -1,0 +1,31 @@
+---
+import { page } from "../../data/site";
+import Section from "./Section.astro";
+
+const facts = [
+	["Cuenta real", "Ya funciona con una de ChatGPT. Las pruebas automáticas van contra un servidor simulado."],
+	["Criptografía", "Blood se declara «early pre-alpha» y no la ha auditado nadie. El token de tu cuenta viaja por ahí."],
+	["Modelos", "Los de ChatGPT, con tu plan. Los de Claude son opcionales y no se han comprobado con una suscripción real."],
+	["Extensiones", "Las de n_ein van compiladas dentro. Las tuyas de Pi no se cargan."],
+] as const;
+---
+
+<Section id="estado" num="005" title="Antes de usarlo">
+	<Fragment slot="rail">
+		<p>Es un proyecto paralelo que pregunta qué pasa si n_ein es un solo programa nativo. Para el trabajo diario está <a href="https://github.com/samuhlo/n_ein">n_ein</a>; los dos conviven en el mismo ordenador.</p>
+	</Fragment>
+	<dl>
+		{facts.map(([name, text]) => <div><dt>{name}</dt><dd>{text}</dd></div>)}
+	</dl>
+	<p class="more"><a href={page("entender/seguridad")}>Seguridad y límites</a></p>
+</Section>
+
+<style>
+	dl { margin: 0; border-top: 1px solid var(--rule); }
+	dl div { display: grid; grid-template-columns: 11rem 1fr; gap: 0.3rem 2rem; padding: 1rem 0; border-bottom: 1px solid var(--rule); }
+	dt { font-family: var(--display); font-stretch: 75%; font-size: 0.86rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--peach); }
+	dd { margin: 0; line-height: 1.6; color: var(--text); }
+	.more { margin: 1.4rem 0 0; font-family: var(--mono); font-size: 0.9rem; }
+	.more a { color: var(--peach); text-underline-offset: 4px; }
+	@media (max-width: 40rem) { dl div { grid-template-columns: 1fr; } }
+</style>

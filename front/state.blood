@@ -105,7 +105,7 @@ pub fn load(h: nein.home.Home, reviewer: Item) -> State needs { nein.home.World 
         row("n_ein", "${if installed { version.clone() } else { "checkout de desarrollo" }} · Blood", if installed { "install.json" } else { "dist" }, ""), account
         row("CodeGraph", if graph.is_empty() { "no está: ein usará grep y read" } else { nein.home.short(graph, h.cwd, h.user) }, "PATH", "")
         if installed { row("doctor", "integridad de lo instalado", "nein-blood doctor", "doctor") } else { row("doctor", "sin instalación", "nein-blood doctor", "") }
-        if installed { row("actualizaciones", "enter busca e instala la última", "nein-blood update", "update") } else { row("actualizaciones", "con git, en este checkout", "Git", "") }
+        if installed { row("actualizaciones", "enter comprueba ahora", "releases ${h.channel}", "check-update") } else { row("actualizaciones", "con git, en este checkout", "Git", "") }
     ]
     if !previous.is_empty() { system.push(row("versión anterior", "$previous · enter para volver", "backup", "restore")) }
     let settings = model_rows(h)

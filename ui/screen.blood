@@ -47,7 +47,7 @@ fn Session.cursor_mark(s: Session) -> str { if s.p.color { s.p.bg(CONCRETE, " ")
 /// La entrada de una línea de un panel: `▸`, lo escrito y el cursor, o su texto de ayuda.
 fn Session.field(s: Session, value: str, placeholder: str, width: u64) -> str {
     let span = nein.text.most(1, nein.text.less(width, 3))
-    let prompt = "${s.p.fg(YELLOW, "▸")} "
+    let prompt = "${s.p.fg(ACCENT, "▸")} "
     if value.is_empty() && !placeholder.is_empty() { return "$prompt${s.p.fg(FAINT, nein.text.truncate(placeholder, span))}" }
     // De un texto largo se ve el final, que es donde se escribe.
     let size = nein.text.width(value)
@@ -69,7 +69,7 @@ fn short_count(n: u64) -> str {
 fn Session.flap_line(s: Session, word: str, elapsed: f64, rest: str) -> str {
     let p = s.p
     // Sin movimiento la pala se queda en la marca: se reconoce el estado y no gira nada.
-    let flap = if s.motion == .Off { if p.color { p.bg(TILE_CARD, p.fg(YELLOW, "_")) } else { "_" } } else { flap_indicator(p, elapsed) }
+    let flap = if s.motion == .Off { if p.color { p.bg(TILE_CARD, p.fg(ACCENT, "_")) } else { "_" } } else { flap_indicator(p, elapsed) }
     let edge = if p.color { p.bg(TILE_CARD, " ") } else { " " }
     "$edge$flap$edge  ${s.shimmer("$word…", elapsed)}${if rest.is_empty() { "" } else { "  ${p.fg(FAINT, rest)}" }}"
 }
@@ -119,7 +119,7 @@ fn Session.mode_and_keys(s: Session, keys: str, width: u64) -> str {
     let label = s.told("mode")
     if label.is_empty() { return p.fg(FAINT, fit_keys(keys, width)) }
     // Lo que avanza solo se ve más que lo que se detiene.
-    let (bar, color) = if label.contains("PLAN") || label.contains("MANUAL") { (FAINT, MUTED) } else if label.contains("SIN PERMISOS") || label.contains("BYPASS") { (REMOVED, REMOVED) } else { (YELLOW, CONCRETE) }
+    let (bar, color) = if label.contains("PLAN") || label.contains("MANUAL") { (FAINT, MUTED) } else if label.contains("SIN PERMISOS") || label.contains("BYPASS") { (REMOVED, REMOVED) } else { (ACCENT, CONCRETE) }
     let mode = nein.text.truncate(label, width)
     let hint = " ${s.l("(mayús+tab)", "(shift+tab)")}"
     let used = nein.text.width(mode) + nein.text.width(hint)
@@ -307,7 +307,7 @@ pub fn Session.screen(mut s: Session) -> Screen {
     let lines: Vec<str> = [s.header(across), ""]
     for i in 0..nein.text.least(rows, v.lines.len()) {
         let line = s.highlighted(v.lines[i], v.top + i)
-        if v.marked == .Some(v.top + i) { lines.push(s.band("${p.fg(YELLOW, "▸")} ${without_bands(line)}", width + 2)) } else { lines.push(if line.is_empty() { "" } else { "  $line" }) }
+        if v.marked == .Some(v.top + i) { lines.push(s.band("${p.fg(ACCENT, "▸")} ${without_bands(line)}", width + 2)) } else { lines.push(if line.is_empty() { "" } else { "  $line" }) }
     }
     while lines.len() < 2 + rows { lines.push("") }
     let foot_at = lines.len()
@@ -338,6 +338,6 @@ fn Session.beside_rail(s: Session, mut lines: Vec<str>, width: u64, first: u64, 
         let own = if row < r.lines.len() { r.lines[row].text.clone() } else { "" }
         let gap = nein.text.less(edge, nein.text.width(lines[i]))
         lines[i].push("${nein.text.space(gap)}${if row >= first && row < last { p.fg(MUTED, "┃") } else { p.fg(STRUCTURE, "│") }}")
-        if r.marked == .Some(row) && row < r.lines.len() { lines[i].push(s.band("${p.fg(YELLOW, "▸")} $own", s.rail_width() + 2)) } else if !own.is_empty() { lines[i].push("  $own") }
+        if r.marked == .Some(row) && row < r.lines.len() { lines[i].push(s.band("${p.fg(ACCENT, "▸")} $own", s.rail_width() + 2)) } else if !own.is_empty() { lines[i].push("  $own") }
     }
 }

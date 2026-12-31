@@ -1,0 +1,167 @@
+---
+import { figure, measures } from "../../data/measures";
+import { page } from "../../data/site";
+import Section from "./Section.astro";
+import Tabs from "./Tabs.astro";
+
+const names = [["blood", "nein-blood"], ["bun", "Bun mínimo"], ["nein", "n_ein"]] as const;
+const first = measures[0];
+---
+
+<Section id="medidas" num="001" title="Se nota al abrir">
+	<Fragment slot="rail">
+		<p class="claim"><span class="stamp">{first.stamp}</span> <span class="words">{first.claim}</span></p>
+		<p><a href={page("entender/medidas")}>Método y límites</a></p>
+	</Fragment>
+
+	<div class="measures" data-measures={JSON.stringify(measures)}>
+		<Tabs label="Qué se mide" names={measures.map((one) => one.tab)} />
+		<p class="what">{first.what}</p>
+		<div class="chart">
+			{names.map(([key, name]) => (
+				<div class:list={["row", key]} data-row={key}>
+					<span class="name">{name}</span>
+					<span class="track"><span class="fill" style={`--part:${first[key] / first.nein}`}></span></span>
+					<span class="figure">{figure(first[key], first.unit)}</span>
+				</div>
+			))}
+		</div>
+
+		<div class="art">
+			<div class="race">
+				{(["blood", "nein"] as const).map((key) => (
+					<figure data-watch={key}>
+						<div class="face">
+							<canvas aria-hidden="true"></canvas>
+							<svg viewBox="0 0 100 100" aria-hidden="true"><g class="hand"><path d="M49.1 60 50 23.5 50.9 60z" /><circle cx="50" cy="54.5" r="2.6" /></g></svg>
+						</div>
+						<figcaption>{key === "blood" ? "nein-blood" : "n_ein"} <output>{figure(first[key], first.unit)}</output></figcaption>
+					</figure>
+				))}
+				<p class="again"><button type="button" data-race>Repetir la carrera</button> <span class="slow"></span></p>
+			</div>
+			<div class="weights" hidden>
+				<canvas role="img" aria-label="Dos esferas con el área de cada memoria: 278 MB la de n_ein y 7 MB la de nein-blood"></canvas>
+				<p>El área de cada esfera es su memoria.</p>
+			</div>
+		</div>
+		<p class="foot">Mediana de 10 aperturas en un Apple M4, contra un servidor que contesta al instante. «Bun mínimo» es un cliente sin interfaz, permisos ni sesiones: el suelo, no un rival.</p>
+	</div>
+</Section>
+
+<script>
+	import { type Measure, figure } from "../../data/measures";
+	import { sphere, stopwatch } from "../../scripts/engravings";
+	import { halftone, onView, still } from "../../scripts/halftone";
+	import { tabs } from "../../scripts/tabs";
+
+	const RACE_MS = 2400;
+	const root = document.querySelector<HTMLElement>("[data-measures]");
+	const section = root?.closest("section");
+	const all: Measure[] = JSON.parse(root?.dataset["measures"] ?? "[]");
+	const race = root?.querySelector<HTMLElement>(".race");
+	const weights = root?.querySelector<HTMLElement>(".weights");
+	let now = all[0];
+	let frame = 0;
+
+	const watches = (["blood", "nein"] as const).map((key) => {
+		const box = root?.querySelector<HTMLElement>(`[data-watch=${key}]`);
+		return { key, hand: box?.querySelector<SVGGElement>(".hand"), out: box?.querySelector("output"), canvas: box?.querySelector("canvas") };
+	});
+	const put = (at: number): void => {
+		if (!now) return;
+		const { nein, unit } = now;
+		for (const { key, hand, out } of watches) {
+			const value = Math.min(at, now[key]);
+			// Una vuelta entera es lo que tarda n_ein.
+			hand?.setAttribute("transform", `rotate(${(value / nein) * 360} 50 54.5)`);
+			if (out) out.textContent = figure(value, unit);
+		}
+	};
+	const run = (): void => {
+		cancelAnimationFrame(frame);
+		if (!now || now.unit !== "ms") return;
+		const { nein } = now;
+		const slow = root?.querySelector(".slow");
+		if (slow) slow.textContent = `a cámara lenta, ×${Math.round(RACE_MS / nein)}`;
+		if (still()) return put(nein);
+		const from = performance.now();
+		const tick = (time: number): void => {
+			const part = Math.min(1, Math.max(0, time - from) / RACE_MS);
+			put(part * nein);
+			if (part < 1) frame = requestAnimationFrame(tick);
+		};
+		frame = requestAnimationFrame(tick);
+	};
+
+	for (const { key, canvas } of watches) if (canvas) onView(canvas, () => halftone(canvas, 3, stopwatch(canvas.clientWidth, key === "blood")));
+	const scale = weights?.querySelector("canvas");
+	if (scale) onView(scale, () => {
+		const h = scale.clientHeight;
+		const big = h * 0.47;
+		// Radios por raíz: lo que se compara es el área.
+		const small = big * Math.sqrt(7 / 278);
+		const moon = sphere(h * 0.5, h * 0.5, big, false, [[-0.3, -0.35, 0.2], [0.25, -0.1, 0.28], [-0.1, 0.35, 0.22], [0.45, 0.45, 0.16], [-0.6, 0.1, 0.14], [0.1, -0.65, 0.12]]);
+		const drop = sphere(h * 1.06 + small, h * 0.5 + big - small, small, true);
+		halftone(scale, 3, (x, y, dot) => { moon(x, y, dot); drop(x, y, dot); });
+	});
+
+	tabs(root?.querySelector("[role=tablist]") ?? null, (index) => {
+		now = all[index];
+		if (!now || !root || !section) return;
+		const text = (query: string, value: string): void => { const at = section.querySelector(query); if (at) at.textContent = value; };
+		text(".claim .stamp", now.stamp);
+		text(".claim .words", now.claim);
+		text(".what", now.what);
+		for (const key of ["blood", "bun", "nein"] as const) {
+			const row = root.querySelector(`[data-row=${key}]`);
+			row?.querySelector<HTMLElement>(".fill")?.style.setProperty("--part", String(now[key] / now.nein));
+			const out = row?.querySelector(".figure");
+			if (out) out.textContent = figure(now[key], now.unit);
+		}
+		if (race) race.hidden = now.unit !== "ms";
+		if (weights) weights.hidden = now.unit === "ms";
+		run();
+	});
+	root?.querySelector("[data-race]")?.addEventListener("click", run);
+	if (race) new IntersectionObserver((entries, watch) => {
+		if (!entries.some((one) => one.isIntersecting)) return;
+		watch.disconnect();
+		run();
+	}, { threshold: 0.6 }).observe(race);
+</script>
+
+<style>
+	.claim .stamp { margin-inline-end: 0.35em; font-size: 1.05em; }
+	.what { margin: 1.5rem 0 1rem; font-family: var(--mono); font-size: 0.88rem; color: var(--muted); }
+	.chart { display: grid; gap: 0.9rem; font-family: var(--mono); font-size: 0.88rem; }
+	.row { display: grid; grid-template-columns: 7rem 1fr 5.5rem; align-items: center; gap: 1rem; color: var(--muted); }
+	.row.blood { color: var(--concrete); }
+	.track { height: 13px; background: var(--hatch); }
+	.fill { display: block; width: calc(var(--part) * 100%); min-width: 2px; height: 100%; background: var(--faint); transition: width 0.5s cubic-bezier(0.2, 0.8, 0.2, 1); }
+	.blood .fill { background: var(--peach); }
+	.figure { text-align: end; font-variant-numeric: tabular-nums; }
+	.blood .figure { color: var(--peach); }
+	.art { margin-top: 2.5rem; min-height: 19.5rem; }
+	.race { display: grid; grid-template-columns: repeat(2, minmax(0, 15rem)); gap: 0.5rem 4rem; }
+	.race[hidden] { display: none; }
+	figure { margin: 0; }
+	.face { position: relative; aspect-ratio: 1; }
+	.face :is(canvas, svg) { position: absolute; inset: 0; width: 100%; height: 100%; }
+	.hand { fill: var(--ground); }
+	[data-watch="blood"] .hand { fill: var(--peach-deep); }
+	figcaption { margin-top: 0.4rem; text-align: center; font-family: var(--mono); font-size: 0.88rem; color: var(--muted); }
+	output { color: var(--concrete); font-variant-numeric: tabular-nums; }
+	[data-watch="blood"] output { color: var(--peach); }
+	.again { grid-column: 1 / -1; margin: 0.6rem 0 0; font-family: var(--mono); font-size: 0.85rem; color: var(--faint); }
+	.again button { border: 0; padding: 0; background: none; font: inherit; color: var(--peach); text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+	.weights canvas { display: block; width: min(100%, 24rem); height: 17rem; }
+	.weights p { margin: 0.8rem 0 0; font-family: var(--mono); font-size: 0.85rem; color: var(--faint); }
+	.foot { max-width: 42rem; margin: 2rem 0 0; font-size: 0.88rem; line-height: 1.55; color: var(--muted); }
+	@media (max-width: 40rem) {
+		.row { grid-template-columns: 1fr auto; gap: 0.35rem 1rem; }
+		.track { grid-row: 2; grid-column: 1 / -1; }
+		.race { gap: 0.5rem 1.25rem; }
+		.art { min-height: 15rem; }
+	}
+</style>

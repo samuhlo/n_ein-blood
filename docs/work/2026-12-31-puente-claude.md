@@ -1,9 +1,9 @@
 # Claude Code opcional en Blood
 
-Estado: activo · Rama: feat/puente-claude · Tests: `./scripts/check.sh`
+Estado: activo · Rama: feat/aviso-version · Tests: `./scripts/check.sh`
 Autorización: implementación y publicación en GitHub con el puente. Samu hará la actualización y prueba en vivo.
 Objetivo: usar Claude Code desde Blood sin copiar credenciales, conservar GPT y cruzar las familias en p_reviewer.
-Siguiente: publicar 0.1.0-alpha.2 por PR y etiqueta en main; comprobar la release y el instalador de Pages.
+Siguiente: publicar 0.1.0-alpha.3 con la web; Samu prueba ambas cuentas; pasar p_reviewer cuando se renueve el límite de ChatGPT (T5).
 
 ## Pedidos
 
@@ -14,7 +14,13 @@ Siguiente: publicar 0.1.0-alpha.2 por PR y etiqueta en main; comprobar la releas
 
 - P5 «que lo publiques con el puente» y «Asi tambien pruebo el updater del launcher» → GitHub y Pages; comprobar los tres paquetes, la versión ofrecida al launcher y la actualización en seco.
 
+- P6 «que publiques la web de documentacion que hice con otro agente. Para que quede algo como en ein, y actualizar el readme» → `docs-site/`, `web.yml`, README y la página del repositorio. Sonda: la web y `install.sh` responden en Pages.
+- P7 «los colores de amarillo a naranja en todo nein-blood» → sesión, portada, revisor, vista web, acceso, README y capturas. Sonda: no queda el amarillo en el programa.
+- P8 «en las divisiones de las respuestas cuando marca // 00N no mete ningun color» → `ui/markdown_tests.blood`.
+
 ## Decisiones
+
+- El naranja es el melocotón `#ff9160` que Samu eligió para la web. La skill `readme` conserva el amarillo: describe los README de n_ein, no este programa.
 
 - [Investigación y medidas](../investigacion/2026-12-31-puente-claude.md). El proceso oficial es opcional; sin Pi, Bun ni Node. Blood conserva el control de herramientas, historial e interfaz. No leer tokens ni sustituir la suscripción por API.
 - Publicar en preview con el puente opcional y el aviso de uso experimental. No consta aprobación de Anthropic. El port en main conserva su T14 independiente.
@@ -27,9 +33,16 @@ Siguiente: publicar 0.1.0-alpha.2 por PR y etiqueta en main; comprobar la releas
 - [x] T4 · Guía y comprobación — `./scripts/check.sh` (83/83 y binario); pseudo-terminal con lectura MCP, respuesta y `/modelos`; tres revisiones sintéticas (ambas direcciones y respaldo).
 - [ ] T5 · Prueba real de ambas cuentas y revisión — espera: Samu. Pedidos: P1, P2, P3. Blocked by: T4.
 
-- [ ] T6 · Publicar en preview — PR, etiqueta y verificación del canal público. Pedidos: P5. Blocked by: T4.
+- [x] T6 · Publicar en preview — PR 3 y v0.1.0-alpha.2: tres plataformas, SHA-256, atestaciones, Pages y `update --dry-run` correctos.
+- [x] T7 · Aviso y actualización desde la portada — cinco guiones grabados de n_ein en `tests/portada`, `setup/update_tests.blood` y `installer-e2e.sh` en pseudo-terminal con `n` y `u`. Pedidos: P5.
+- [x] T8 · Color, rótulos y documentación — `check.sh`, `installer-e2e.sh`, y `check`, `build` y `test` de `docs-site`. Pedidos: P6, P7, P8.
+- [ ] T9 · Publicar 0.1.0-alpha.3 con la web. Pedidos: P5, P6. Blocked by: T8.
 
 ## Registro
+
+31-12-2026, corrección de P5: «No aparece el aviso del update como en nein, ni le puedo dar a u desde el launcher ni nada». La alpha.1 y la alpha.2 no llevan el aviso: el primer salto a una versión que lo tenga se hace a mano.
+
+31-12-2026: «Si quiero que lo publiques ya, pero ademas que publiques la web de documentacion»; sale sin esperar a p_reviewer.
 
 31-12-2026: «Saca nueva version directamente, actualizo y pruebo en vivo». «Tu publica igual, con normalidad, en github». «No, que lo publiques con el puente». Sustituye el límite inicial de trabajo local.
 

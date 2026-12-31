@@ -177,7 +177,7 @@ fn Session.choice_lines(s: Session, a: Ask, width: u64) -> (Vec<str>, u64, u64) 
             shown = nein.text.pad(shown, labels)
             aside = "  ${p.fg(FAINT, nein.text.truncate(note, beside))}"
         }
-        let line = if i == a.cursor { s.band("${p.fg(YELLOW, "▸")} ${p.bold(p.fg(CONCRETE, shown))}$aside", width) } else { "  ${p.fg(MUTED, shown)}$aside" }
+        let line = if i == a.cursor { s.band("${p.fg(ACCENT, "▸")} ${p.bold(p.fg(CONCRETE, shown))}$aside", width) } else { "  ${p.fg(MUTED, shown)}$aside" }
         lines.push(line.trim_end())
         if stacked && !note.is_empty() { for part in nein.text.wrap(note, nein.text.most(1, nein.text.less(width, 4))) { lines.push("    ${p.fg(FAINT, part)}") } }
         if i == a.cursor { at = start; size = lines.len() - start }
@@ -192,7 +192,7 @@ fn Session.ask_panel(s: Session, width: u64, rows: u64) -> Foot {
     let left = if a.deadline > 0 { " · ${s.seconds(if a.deadline > s.now { (a.deadline - s.now + 999).to_u64() / 1000 } else { 0 })}" } else { "" }
     if a.folded {
         let label = "${s.l("tab abrir", "tab open")}$left · ${nein.text.one_line(a.title)}"
-        return Foot { lines: [p.fg(YELLOW, nein.text.truncate(label, width))], offset: 1 }
+        return Foot { lines: [p.fg(ACCENT, nein.text.truncate(label, width))], offset: 1 }
     }
     let (head, question) = s.heading_of(a.title)
     let place = if a.step is .Some((number, total)) {

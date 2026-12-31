@@ -21,7 +21,11 @@ fn follow(h: nein.home.Home, action: str) -> u8 needs { nein.home.World, http.Cl
         "previewer:review" => previewer(h.clone(), ["review"])
         "work" => work(h, ["open"])
         "doctor" => nein.setup.doctor(h, [], color)
-        "update" => nein.setup.update(h, [])
+        "update" => {
+            let code = nein.setup.update(h, [])
+            // La portada vuelve ya con la versión nueva.
+            if code == 0 { again(h) } else { code }
+        }
         "restore" => {
             let _ = try std.sys.Stdio.write_out("\n  Volver de ${nein.front.version_of(h)} a ${nein.setup.previous(h)}.\n  ¿Seguir? [s/N] ")
             // Volver atrás exige un sí explícito.
@@ -29,6 +33,14 @@ fn follow(h: nein.home.Home, action: str) -> u8 needs { nein.home.World, http.Cl
         }
         _ => 0
     }
+}
+
+/// Abre otra vez la portada con el programa instalado, que puede no ser ya este.
+fn again(h: nein.home.Home) -> u8 needs { std.sys.Process } {
+    let cmd = std.sys.argv_command([h.program.clone(), "--project", h.cwd.clone()])
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) ?? return 1
+    let ended = child.wait() ?? .Unknown
+    if ended is .Code { code } { code } else { 1 }
 }
 
 fn opening(h: nein.home.Home, o: Options) -> nein.run.Opening needs { std.sys.Fs } fails { Usage } {
@@ -65,8 +77,14 @@ fn ready(h: nein.home.Home) -> u8 needs { nein.home.World, http.Client, std.task
 pub fn start(h: nein.home.Home, o: Options) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Tty, std.sys.Signals } fails { std.sys.IoError } {
     match o.verb {
         .Home => {
-            let action = home_page(h, o) catch { Usage { why } => { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: $why"); return 64 }, _ => ? }
-            follow(h, action)?
+            loop {
+                let action = home_page(h, o) catch { Usage { why } => { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: $why"); return 64 }, _ => ? }
+                if action != "notes" { return follow(h, action)? }
+                // Las notas quedan en la terminal; la portada vuelve cuando se han leído.
+                nein.setup.news(h, nein.front.version_of(h), colors(h))
+                std.sys.Stdio.write_out("  enter vuelve a la portada ")?
+                let _ = yes()
+            }
         }
         .Setup => nein.setup.run(h, nein.front.tree(h), VERSION, o.rest, colors(h) && std.sys.Stdio.is_tty(1))
         .Work => work(h, o.rest)

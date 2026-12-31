@@ -58,7 +58,7 @@ fn quotas(status: str) -> Vec<Quota> {
     out
 }
 
-fn quota_tone(percent: u64) -> str { if percent >= 90 { REMOVED } else if percent >= 75 { YELLOW } else { MUTED } }
+fn quota_tone(percent: u64) -> str { if percent >= 90 { REMOVED } else if percent >= 75 { ACCENT } else { MUTED } }
 
 fn Session.meter(s: Session, label: str, percent: i64, note: str) -> str {
     let p = s.p
@@ -99,7 +99,7 @@ fn Session.told(s: Session, key: str) -> str { s.status.lookup(key) ?? "" }
 fn Session.status_line(s: Session, width: u64) -> str {
     let p = s.p
     let out: Vec<(str, str)> = []
-    for (key, color) in [("resume", YELLOW), ("reviewer", CONCRETE), ("jobs", MUTED)] {
+    for (key, color) in [("resume", ACCENT), ("reviewer", CONCRETE), ("jobs", MUTED)] {
         let text = nein.text.truncate(s.told(key), width)
         if !text.is_empty() { out.push((text.clone(), p.fg(color, text))) }
     }
@@ -114,7 +114,7 @@ fn Session.status_line(s: Session, width: u64) -> str {
                 let (key, title) = nein.work.parts(task.text)
                 let label = nein.text.truncate("$key $title".trim(), nein.text.most(8, nein.text.less(width, nein.text.width(tally) + 3)))
                 plain.push(" ▸ $label")
-                painted.push(" ${p.fg(YELLOW, "▸")} ${p.fg(MUTED, label)}")
+                painted.push(" ${p.fg(ACCENT, "▸")} ${p.fg(MUTED, label)}")
             }
         }
         out.push((plain, painted))
@@ -165,7 +165,7 @@ fn Session.session_lines(s: Session, width: u64) -> Vec<str> {
     lines.push(s.meter(s.l("contexto", "context"), s.context_shown(), ""))
     for q in quotas(s.told("usage")) { lines.push(s.meter(q.label, q.percent.to_i64(), q.note)) }
     let resume = s.told("resume")
-    if !resume.is_empty() { lines.push(p.fg(YELLOW, nein.text.truncate(resume, width))) }
+    if !resume.is_empty() { lines.push(p.fg(ACCENT, nein.text.truncate(resume, width))) }
     // Lo que sigue por su cuenta: la revisión de la rama y los procesos de la sesión.
     let alone = [p.fg(color, nein.text.truncate(s.told(key), width)) for (key, color) in [("reviewer", CONCRETE), ("jobs", MUTED)] if !s.told(key).is_empty()]
     if !alone.is_empty() { lines.push(""); lines.append_move(alone) }
@@ -193,7 +193,7 @@ fn Session.task_lines(s: Session, width: u64) -> (Vec<str>, Option<u64>) {
         else if task.index == focus {
             color = CONCRETE
             current = .Some(lines.len())
-            lines.push("${p.fg(YELLOW, "▸")} ${p.fg(color, rows[0])}")
+            lines.push("${p.fg(ACCENT, "▸")} ${p.fg(color, rows[0])}")
         } else {
             if task.state == .Waiting { color = FAINT }
             lines.push(p.fg(color, "  ${rows[0]}"))

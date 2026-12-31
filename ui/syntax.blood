@@ -80,14 +80,14 @@ fn highlight(p: Painter, lang: Family, line: str, mut inside: bool) -> str {
         } else if std.text.is_ascii_digit(c) {
             end = at + 1
             while end < n && (is_wordy(b[end]) || b[end] == '.') { end += 1 }
-            color = YELLOW_DIM
+            color = ACCENT_DIM
         } else {
             end = word_end(line, b, at)
             if end > at {
                 let word = if lang == .Dashed { std.text.lower(line[at..end].clone()) } else { line[at..end].clone() }
                 let keys: view str = if lang == .Curly { CURLY_KEYS } else if lang == .Hash { HASH_KEYS } else { DASHED_KEYS }
                 let types: view str = if lang == .Curly { CURLY_TYPES } else if lang == .Hash { HASH_TYPES } else { DASHED_TYPES }
-                if listed(keys, word) { color = YELLOW } else if listed(types, word) { color = SYNTAX_TYPE }
+                if listed(keys, word) { color = ACCENT } else if listed(types, word) { color = SYNTAX_TYPE }
             } else {
                 end = if c < 0x80 { at + 1 } else { at + std.text.decode_char(line, at).len }
                 if is_space(c) { out.push(line[at..end]); at = end; continue }

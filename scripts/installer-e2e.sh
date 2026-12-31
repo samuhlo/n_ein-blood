@@ -2,7 +2,7 @@
 # =============================================================================
 # [CHECK] DEL ENLACE AL PROGRAMA INSTALADO
 # Sirve dist/release/ en 127.0.0.1 y hace lo que hará quien instale: curl | sh en
-# un hogar vacío, abrir, actualizar, volver atrás y desinstalar. También lo que
+# un hogar vacío, abrir, actualizar (también desde la portada), volver atrás y desinstalar. También lo que
 # tiene que fallar: un paquete cambiado y una descarga a medias.
 # =============================================================================
 set -eu
@@ -75,6 +75,39 @@ grep -q "\"$version\"" "$root/installations/preview/install.json" || die "update
 mv "$area/site/install.sh" "$area/away"
 if nein update > /dev/null 2>&1; then die "update dice que fue bien sin poder bajar nada"; fi
 mv "$area/away" "$area/site/install.sh"
+
+step "la portada avisa, enseña las novedades y actualiza con u"
+cat "$area/json" > "$root/installations/preview/install.json"
+printf '[{"tag_name":"v%s","prerelease":true,"draft":false,"body":"# Lo que trae la nueva"}]' "$version" > "$area/site/releases.json"
+(cd "$area/home" && clean TERM=xterm-256color python3 -c '
+import fcntl, os, pty, select, struct, sys, termios, time
+version = sys.argv[1]
+pid, tty = pty.fork()
+if pid == 0: os.execvp("nein-blood", ["nein-blood", "--no-intro"])
+fcntl.ioctl(tty, termios.TIOCSWINSZ, struct.pack("HHHH", 34, 100, 0, 0))
+seen = b""
+def until(text, keys):
+    global seen
+    end = time.time() + 60
+    while text.encode() not in seen:
+        if time.time() > end or not select.select([tty], [], [], 60)[0]: sys.exit("no llegó: " + text)
+        try: seen += os.read(tty, 65536)
+        except OSError: sys.exit("se cerró antes de: " + text)
+    seen = seen.split(text.encode(), 1)[1]
+    os.write(tty, keys)
+until("nueva versión " + version, b"n")
+until("Lo que trae la nueva", b"")
+until("enter vuelve", b"\r")
+until("nueva versión " + version, b"u")
+until("listo.", b"")
+until("n_ein " + version, b"q")
+while True:
+    try:
+        if not os.read(tty, 65536): break
+    except OSError: break
+sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+' "$version") || die "la portada no actualiza"
+grep -q "\"$version\"" "$root/installations/preview/install.json" || die "u no ha instalado la nueva"
 
 step "volver atrás y desinstalar"
 nein restore | grep -q "$older" || die "no vuelve a la anterior"
