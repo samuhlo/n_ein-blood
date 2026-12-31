@@ -72,6 +72,10 @@ nein update --dry-run > /dev/null
 grep -q "\"$older\"" "$root/installations/preview/install.json" || die "update --dry-run ha escrito"
 nein update > /dev/null
 grep -q "\"$version\"" "$root/installations/preview/install.json" || die "update no ha instalado la nueva"
+cp "$area/site/install.sh" "$area/fresh"
+sed "s/^version=.*/version=\"$older\"/" "$area/fresh" > "$area/site/install.sh"
+nein update | grep -q "AL DÍA · $version" || die "update retrocede a una versión anterior"
+cp "$area/fresh" "$area/site/install.sh"
 mv "$area/site/install.sh" "$area/away"
 if nein update > /dev/null 2>&1; then die "update dice que fue bien sin poder bajar nada"; fi
 mv "$area/away" "$area/site/install.sh"

@@ -41,6 +41,8 @@ pub struct Front {
 
 /// Lo que dura el parpadeo; después el aviso queda fijo y la portada deja de redibujarse.
 const BLINK_SECONDS: f64 = 1.2
+/// Lo que se tarda en ver que una fila ha cambiado: un enter anterior iba para lo que decía antes.
+const SETTLE_MS: i64 = 200
 
 /// Las que se miran desde la portada, en el orden de sus vistas.
 pub const VIEWS: [str; 5] = ["inicio", "estado", "configuracion", "sesiones", "sistema"]
@@ -97,6 +99,9 @@ fn Front.leave(mut f: Front, action: str) {
     f.action = action.clone()
 }
 
+/// Lo que hay que abrir. Al actualizar dice qué versión se anunció: otra no es la que se aceptó.
+pub fn Front.chosen(f: Front) -> str { if f.action == "update" && !f.update.is_empty() { "update:${f.update}" } else { f.action.clone() } }
+
 fn Front.show(mut f: Front, view: u64) {
     f.view = view
     f.row = 0
@@ -129,7 +134,7 @@ pub fn Front.key(mut f: Front, name: str) {
         "g" => f.row = 0
         "G" => f.row = last
         "f" | "/" => if f.view != 0 { f.searching = true; f.filter = ""; f.row = 0 }
-        "enter" => if f.row < actions.len() { f.choose(actions[f.row]) }
+        "enter" => if f.row < actions.len() && !(actions[f.row] == "update" && f.now - f.noticed < SETTLE_MS) { f.choose(actions[f.row]) }
         _ => ()
     }
 }

@@ -14,6 +14,11 @@ pub fn early(h: nein.home.Home, o: Options) -> Option<u8> needs { nein.home.Worl
 fn follow(h: nein.home.Home, action: str) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll, std.sys.Net, std.sys.Unix, std.sys.Tty, std.sys.Signals } fails { std.sys.IoError } {
     let color = colors(h)
     if action.starts_with("resume:") { return session(with_scratch(h.clone()), nein.run.Opening { resume: action[7..].clone() })? }
+    if action.starts_with("update:") {
+        let code = nein.setup.update_to(h, action[7..].clone())
+        // La portada vuelve ya con la versión nueva.
+        return if code == 0 { again(h) } else { code }
+    }
     match action {
         "login" => { let code = login(h); if code != 0 { return code }; session(with_scratch(h.clone()), nein.run.Opening {})? }
         "tui" => session(with_scratch(h.clone()), nein.run.Opening {})?
@@ -21,11 +26,6 @@ fn follow(h: nein.home.Home, action: str) -> u8 needs { nein.home.World, http.Cl
         "previewer:review" => previewer(h.clone(), ["review"])
         "work" => work(h, ["open"])
         "doctor" => nein.setup.doctor(h, [], color)
-        "update" => {
-            let code = nein.setup.update(h, [])
-            // La portada vuelve ya con la versión nueva.
-            if code == 0 { again(h) } else { code }
-        }
         "restore" => {
             let _ = try std.sys.Stdio.write_out("\n  Volver de ${nein.front.version_of(h)} a ${nein.setup.previous(h)}.\n  ¿Seguir? [s/N] ")
             // Volver atrás exige un sí explícito.
