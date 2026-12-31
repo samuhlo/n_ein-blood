@@ -58,6 +58,6 @@ En la sesión, `?` con la entrada vacía enseña esta lista.
 | `t` · `c` · `s` | Sesión nueva · seguir la última · elegir una |
 | `r` | Revisor |
 | `e` · `w` | Estado del proyecto · encargo y evidencia |
-| `l` | Entrar con ChatGPT |
+| `l` · `a` | Entrar con ChatGPT · conectar Claude, mientras falten |
 | `u` · `n` | Con versión nueva: instalarla · qué trae |
 | `q` | Salir |

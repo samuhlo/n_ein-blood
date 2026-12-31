@@ -117,7 +117,7 @@ fn order_in(text: str) -> (str, str) {
     (text[1..end].clone(), text[end..].clone().trim())
 }
 
-struct Front { h: nein.home.Home, taste: Taste, over: bool = false, edit: Option<(str, u64)> = .None }
+struct Front { h: nein.home.Home, taste: Taste, over: bool = false, edit: Option<(str, u64)> = .None, connect: bool = false, wanted: Option<nein.router.Route> = .None }
 
 /// Lo que vale por una orden del motor. Con un turno en marcha, el modo de permisos se cambia al momento.
 fn slash(mut s: nein.ui.Session, p: nein.engine.Port, name: str, args: str) {
@@ -165,7 +165,12 @@ fn attend(mut f: Front, mut s: nein.ui.Session, p: nein.engine.Port, errands: st
                 .NewSession => { let _ = p.orders.send(.NewSession) }
                 .Open(path) => { let _ = p.orders.send(.Open(path)) }
                 .Compact => { let _ = p.orders.send(.Compact("")) }
-                .Model { id, thinking } => { let _ = p.orders.send(.Model { id, thinking }) }
+                // Un modelo de Claude espera a que se entre: si no, la sesión se queda con uno que no responde.
+                .Model { id, thinking } => if f.connect && nein.claude.selected(id) { f.wanted = .Some(nein.router.Route { model: id, thinking }) } else { let _ = p.orders.send(.Model { id, thinking }) }
+                .Connect => {
+                    f.connect = nein.claude.needs_login(f.h) catch { t => { s.say(.Warning, t.message()); false } }
+                    if !f.connect { s.receive(.Models(nein.claude.catalog(f.h, s.catalog.filter({ one => !nein.claude.selected(one.id) })))) }
+                }
                 .SaveModels(m) => {
                     let saved = try nein.settings.save(f.h, m)
                     if saved is .Err(e) { s.models_saved("${e.kind.message()} · ${e.path}") } else { s.models_saved(""); let _ = p.orders.send(.Reload) }
@@ -286,6 +291,24 @@ fn loop_on(mut poller: std.sys.Poller, mut f: Front, mut s: nein.ui.Session, mut
             t.enter()
             if !why.is_empty() { s.say(.Warning, why) }
             s.measure()
+            continue
+        }
+        if f.connect {
+            f.connect = false
+            t.leave()
+            let _ = try std.sys.Tty.restore(tty, raw)
+            std.sys.Stdio.eprintln("\n// 004 ENTRAR CON TU PLAN DE CLAUDE\n\n  Al terminar vuelves a la sesión. Ctrl+C cancela.\n")
+            let entered = nein.claude.account(f.h, ["login"]) == 0
+            // El ctrl+c que cancela el inicio de sesión no cierra la nuestra.
+            while (std.sys.Signals.try_recv(signals) ?? .None) is .Some(one) { if one != .Int { s.quit() } }
+            let _ = try std.sys.Tty.raw_mode(tty)
+            t.enter()
+            let wanted = std.mem.take(mut f.wanted)
+            if entered {
+                if wanted is .Some(r) { let _ = p.orders.send(.Model { id: r.model.clone(), thinking: r.thinking.clone() }) }
+                s.receive(.Models(nein.claude.catalog(f.h, s.catalog.filter({ one => !nein.claude.selected(one.id) }))))
+                s.say(.Info, s.l("Claude conectado", "Claude connected"))
+            } else { s.say(.Warning, s.l("no se ha entrado en Claude${if wanted.is_some() { ": la sesión sigue con el modelo de antes" } else { "" }} · guarda otra vez en /modelos para reintentar", "not signed in to Claude${if wanted.is_some() { ": the session keeps its previous model" } else { "" }} · save again in /modelos to retry")) }
             continue
         }
         let title = s.title()

@@ -238,6 +238,9 @@ pub fn Session.models_saved(mut s: Session, why: str) {
         }
     }
     s.settings = v.draft.clone()
+    // Cuenta lo que se acaba de cambiar; guardar sin cambios es reintentar, y cuenta todo.
+    let retry = !v.dirty()
+    if v.rows.any({ row => (retry || v.changed(row)) && nein.claude.selected(v.choice(row).model) }) { s.ask_out(.Connect) }
     if same_route(v.session, v.session_was) { return }
     s.say(.Info, s.l("modelo: ${v.session.model} · ${v.session.thinking}", "model: ${v.session.model} · ${v.session.thinking}"))
     s.ask_out(.Model { id: v.session.model.clone(), thinking: v.session.thinking.clone() })

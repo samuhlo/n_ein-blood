@@ -96,6 +96,8 @@ pub enum Effect {
     Model { id: str, thinking: str }
     /// Los modelos guardados, enteros.
     SaveModels(nein.settings.Models)
+    /// Se ha guardado algún uso de Claude: si falta entrar, es el momento.
+    Connect
     /// Mide el proyecto donde se trabaja, siguiendo las rutas visitadas a otro worktree.
     Survey { current: str, visited: Vec<str> }
     Diff { root: str, path: str, from: str, commit: str }

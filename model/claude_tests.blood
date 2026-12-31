@@ -36,6 +36,53 @@ test "el proyecto no puede suministrar el ejecutable de Claude" {
     }
 }
 
+test "Claude Code aparece sin configurar nada, dice si falta entrar y recuerda el plan" {
+    provide { nein.home.World, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        h.env = h.env.set("N_EIN_CLAUDE_BIN", "")?
+        h.env = h.env.set("N_EIN_MOCK_URL", "")?
+        let bin = std.path.join(h.user, ".local/bin/claude")
+        nein.home.make_dir(nein.home.parent(bin))?
+        std.sys.write_text(bin, r#"#!/bin/sh
+case "$2" in login) echo max > "$CLAUDE_CONFIG_DIR/plan"; exit ;; logout) rm "$CLAUDE_CONFIG_DIR/plan"; exit ;; esac
+if [ -f "$CLAUDE_CONFIG_DIR/plan" ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'; else echo '{"loggedIn":false,"authMethod":"none"}'; exit 1; fi
+"#)?
+        assert nein.home.ok(nein.home.run("/bin/chmod", ["700", bin.clone()], t.path()))
+        let env = std.text.join(command(h, ["auth", "login"])?.env ?? [], "\n")
+        assert env.contains("HOME=${h.user}\n") && env.contains("CLAUDE_CONFIG_DIR=${h.path("claude")}\n")
+        let before = catalog(h, [])
+        assert before.len() == 3 && before[0].id == "claude/opus" && before[0].name.ends_with(" · login")
+        assert account(h, ["login"]) == 0
+        assert access(h).plan == "max" && catalog(h, [])[0].name == "Claude Code · opus"
+        // Manda lo que diga Claude Code: el apunte puede faltar o haberse quedado viejo.
+        std.sys.Fs.remove(h.path(PLAN))?
+        assert access(h).plan.is_empty() && !needs_login(h)? && access(h).plan == "max"
+        std.sys.Fs.remove(std.path.join(h.path("claude"), "plan"))?
+        assert needs_login(h)? && access(h).plan.is_empty()
+        assert account(h, ["login"]) == 0
+        assert account(h, ["logout"]) == 0
+        assert access(h).plan.is_empty() && access(h).why.is_empty()
+        // Una ruta indicada que no vale no se sustituye por la encontrada.
+        h.env = h.env.set("N_EIN_CLAUDE_BIN", "/no/existe")?
+        assert !access(h).why.is_empty() && catalog(h, []).is_empty()
+        h.env = h.env.set("N_EIN_CLAUDE_BIN", "")?
+        // Con el proyecto en la carpeta personal, el ejecutable estaría dentro.
+        h.cwd = h.user.clone()
+        assert catalog(h, []).is_empty()
+    }
+}
+
+test "entrar con una cuenta que no es de suscripción no cuenta como entrar" {
+    provide { nein.home.World, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = fixture(t.path(), FAKE.replace("claude.ai", "api_key"))?
+        assert account(h, ["login"]) == 1 && access(h).plan.is_empty()
+    }
+}
+
 test "Claude no arranca con clave de API ni ejecuta herramientas fuera de la lista" {
     provide { nein.home.World, std.sys.SystemEnv, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("bridge")?
@@ -63,10 +110,10 @@ test "una imagen del historial sigue siendo una imagen, y el esfuerzo se ajusta"
         let t = std.r#test.TempDir.with_prefix("bridge")?
         defer std.r#test.TempDir.close_quiet(move t)
         let script = r#"if [ "$1" = auth ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'; exit; fi
-echo "$*" > "$HOME/argumentos"
+echo "$*" > "$CLAUDE_CONFIG_DIR/argumentos"
 read -r init
 read -r prompt
-printf '%s' "$prompt" > "$HOME/entrada"
+printf '%s' "$prompt" > "$CLAUDE_CONFIG_DIR/entrada"
 echo '{"type":"result","subtype":"success","result":"veo"}'"#
         let h = fixture(t.path(), script)?
         let link = Link.new()

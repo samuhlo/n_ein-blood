@@ -31,6 +31,23 @@ test "un enter que llega con el aviso no instala; después, sí, y la versión a
     assert f.done && f.chosen() == "update:2"
 }
 
+test "la portada ofrece conectar Claude hasta que se conecta, sin quitar el sitio a la sesión" {
+    provide { nein.home.World, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("portada")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.claude.fixture(t.path(), nein.claude.FAKE)?
+        let reviewer = Item { label: "Revisor", key: "r" }
+        let offered = load(h, reviewer)
+        let last = offered.menu[offered.menu.len() - 1].clone()
+        assert last.action == "claude-login" && offered.menu[0].action != "claude-login"
+        assert offered.views[4].rows.any({ one => one.label == "Claude Code" && one.action == "claude-login" })
+        assert nein.claude.account(h, ["login"]) == 0
+        let entered = load(h, reviewer)
+        assert !entered.menu.any({ one => one.action == "claude-login" })
+        assert entered.views[4].rows.any({ one => one.label == "Claude Code" && one.value.contains("plan max") })
+    }
+}
+
 test "la portada y las vistas son las de n_ein" {
     provide { std.sys.SystemFs, std.sys.SystemStdio } {
         let wrong: u64 = 0

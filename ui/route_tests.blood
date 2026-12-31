@@ -1,5 +1,26 @@
-// [CHECK] El carril nombra a quien responde.
+// [CHECK] El carril nombra a quien responde, y guardar modelos solo lleva a Claude si toca.
 namespace nein.ui
+
+/// Guarda en /modelos después de poner esos modelos; dice si se pidió entrar en Claude.
+fn asks_login(risk: str, now_risk: str, now_session: str) -> bool {
+    let s = Session { o: Options { project: "/p", user: "/u", channel: "dev" }, p: Painter { color: false }, now: 1 }
+    s.settings.agents.routes.insert("riesgo", nein.router.Route { model: risk.clone(), thinking: "high" })
+    s.open_models()
+    let .Some(v) = std.mem.take(mut s.models) else { return false }
+    v.draft.agents.routes.insert("riesgo", nein.router.Route { model: now_risk.clone(), thinking: "high" })
+    if !now_session.is_empty() { v.session = nein.router.Route { model: now_session.clone(), thinking: "medium" } }
+    s.models = .Some(v)
+    s.models_saved("")
+    s.out.any({ one => one is .Connect })
+}
+
+test "guardar pide entrar en Claude por lo que se cambia, o al guardar sin cambios para reintentar" {
+    let gpt = "openai/gpt-6.2-sol"
+    assert asks_login(gpt, "claude/opus", "") && asks_login(gpt, gpt, "claude/opus")
+    assert !asks_login("claude/opus", "claude/opus", gpt)
+    assert asks_login("claude/opus", "claude/opus", "")
+    assert !asks_login("claude/opus", gpt, "") && !asks_login(gpt, gpt, "")
+}
 
 test "un principal fijo sustituye al que eligió el enrutador" {
     let s = Session { o: Options { project: "/p", user: "/u", channel: "dev" }, p: Painter { color: false }, now: 1 }
