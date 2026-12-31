@@ -31,3 +31,18 @@ test "instalar, actualizar, estropear, volver y desinstalar" {
         assert back(h, []) == 0 && nein.home.exists(at)
     }
 }
+
+test "dos copias del mismo milisegundo no chocan y guardan su orden" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let at = t.join("preview")?
+        for n in ["primera", "segunda", "tercera"] {
+            std.sys.Fs.make_dir_all(at)?
+            std.sys.write_text("$at/n", n)?
+            set_aside(at, "backup")?
+        }
+        let kept = [nein.home.read("${backups(at)}/$name/n") ?? "" for name in backup_names(at)]
+        assert kept == ["tercera", "segunda", "primera"]
+    }
+}

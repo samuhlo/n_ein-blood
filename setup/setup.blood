@@ -135,7 +135,10 @@ fn install(h: nein.home.Home, source: str, channel: str, version: str) -> bool n
 
 fn set_aside(at: str, kind: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
     std.sys.Fs.make_dir_all(backups(at)) catch { e => fail trouble(e) }
-    rename(at, std.path.join(backups(at), "$kind-${nein.home.now_ms()}"))?
+    // Dos copias del mismo milisegundo tendrían el mismo nombre: la segunda toma el siguiente libre.
+    let stamp = nein.home.now_ms()
+    while nein.home.exists(std.path.join(backups(at), "$kind-$stamp")) { stamp += 1 }
+    rename(at, std.path.join(backups(at), "$kind-$stamp"))?
 }
 
 /// Vuelve a la última instalación guardada. Devuelve su versión.
