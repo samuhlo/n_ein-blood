@@ -81,6 +81,9 @@ fn Engine.prepare(mut e: Engine, p: nein.engine.Port, c: nein.responses.Call) ->
 }
 
 fn Engine.run_tools(mut e: Engine, p: nein.engine.Port, b: nein.jobs.Board, calls: Vec<nein.responses.Call>) needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    // El revisor puede arrancar desde bash o desde un trabajo en segundo plano.
+    e.place.env = [value.clone() for value in child_env(e.h, e.session.id) if !value.starts_with("N_EIN_AUTHOR_MODEL=")]
+    e.place.env.push("N_EIN_AUTHOR_MODEL=${e.model().model}")
     let ready: Vec<Ready> = []
     for c in calls {
         if std.tasks.scope_cancelled() { break }

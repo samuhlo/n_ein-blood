@@ -212,6 +212,18 @@ fn same_issue(f: Found, p: Proposed, citations: Vec<Citation>) -> bool {
         && f.citations.len() == citations.len() && f.citations.all({ c => citations.any({ o => o.path == c.path && o.text == c.text }) })
 }
 
+priv fn reviewers(h: nein.home.Home, models: nein.settings.Models, author: str) -> (nein.router.Route, nein.router.Route) {
+    let gpt = nein.settings.default_reviewer()
+    let claude = nein.router.Route { model: "claude/opus", thinking: "high" }
+    let cross = h.var("N_EIN_CROSS_REVIEW") == "1"
+    let route = models.reviewer.clone() ?? (if cross && !nein.claude.selected(author) { claude.clone() } else { gpt.clone() })
+    if cross { return (route.clone(), if nein.claude.selected(route.model) { gpt } else { claude }) }
+    let backup = models.route("riesgo")
+    // GUARD -> Sin autorización de revisión cruzada, el respaldo no cambia de proveedor.
+    if nein.claude.selected(backup.model) != nein.claude.selected(route.model) { return (route.clone(), route) }
+    (route, backup)
+}
+
 /// Revisa. Quien llama decide qué hacer si la rama está ocupada.
 pub fn review(h: nein.home.Home, q: Request) -> Outcome needs { nein.home.World, http.Client, std.tasks.Tasks } fails { Trouble } {
     let r = q.range.clone()
@@ -219,8 +231,12 @@ pub fn review(h: nein.home.Home, q: Request) -> Outcome needs { nein.home.World,
     let known = read_doc(h, r.repo, key) ?? Doc {}
     let before: Option<Run> = if q.chain.is_empty() && !q.full { reviewed_before(known, r) } else { .None }
     let models = nein.settings.load(h) catch { nein.settings.Invalid { why } => fail bad(why) }
-    let route = models.reviewer.clone() ?? nein.settings.default_reviewer()
-    let backup = models.route("riesgo")
+    let author = h.var("N_EIN_AUTHOR_MODEL")
+    if author.is_empty() {
+        if known.latest_done() is .Some(previous) { author = previous.author.clone() }
+        if author.is_empty() { author = models.route("principal").model; if author == nein.router.AUTO { author = models.route("ordinario").model } }
+    }
+    let (route, backup) = reviewers(h, models, author)
     let id = nein.home.uuid()
     let me = myself()
     let turn: Turn = .Covered
@@ -228,7 +244,7 @@ pub fn review(h: nein.home.Home, q: Request) -> Outcome needs { nein.home.World,
     change_doc(h, r.repo, key, { mut d =>
         if !q.pr_url.is_empty() { d.pr_url = q.pr_url.clone() }
         if !q.origin.is_empty() { d.origin = q.origin.clone() }
-        turn = d.begin(Start { range: r.clone(), model: route.model.clone(), thinking: route.thinking.clone(), owner: me.clone(), risk: q.risk.clone(), full: q.full, since: since.clone(), asked: q.asked, waited: q.waited, alone: q.chain.is_empty(), revision: q.revision, position: q.position }, id, nein.home.now_ms())
+        turn = d.begin(Start { range: r.clone(), author: author.clone(), model: route.model.clone(), thinking: route.thinking.clone(), owner: me.clone(), risk: q.risk.clone(), full: q.full, since: since.clone(), asked: q.asked, waited: q.waited, alone: q.chain.is_empty(), revision: q.revision, position: q.position }, id, nein.home.now_ms())
     })?
     let run = match turn { .Covered => return .Covered, .Busy(why) => return .Busy(why.clone()), .Mine(one) => one.clone() }
     if run.since.is_empty() { before = .None }

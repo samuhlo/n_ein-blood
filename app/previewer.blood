@@ -86,7 +86,7 @@ fn report(d: nein.review.Doc, r: nein.review.Run) -> str {
     if !r.error.is_empty() { out.push("▏ ${r.error}") }
     out.push("▏ modelo: ${r.model} · ${r.thinking}")
     out.push("▏ ${if r.since.is_empty() { "mira la rama entera" } else { "mira lo nuevo desde ${nein.review.cut12(r.since)}, ya revisado; con --full, la rama entera" }}")
-    if r.fallback is .Some(f) { out.push("▏ ${nein.review.fallback_note(r.model, f, true, false)}") }
+    if r.fallback is .Some(f) { out.push("▏ ${nein.review.fallback_note(r.model, f, r.same_family(), false)}") }
     if r.spec is .Some(s) { out.push(if s.source == "none" { "▏ sin especificación: ${s.note}" } else { "▏ especificación: ${s.path}${if s.source == "head" { " del head" } else { " del árbol de trabajo, fuera de git · modificado ${s.modified}" }}" }) }
     if !r.risk.is_empty() { out.push("▏ riesgo declarado: ${r.risk}") }
     if r.suite is .Some(s) {

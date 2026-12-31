@@ -34,6 +34,12 @@ Entra con tu plan de Claude, no con Console. El propio Claude Code gestiona el a
 
 Usa `/modelos` para elegir GPT, `claude/opus`, `claude/sonnet`, `claude/haiku` o un identificador como `claude/claude-opus-5-6`. El catálogo de Claude es orientativo: depende del plan y la versión. Al cambiar de proveedor, el historial que sigue en contexto se envía al nuevo proveedor. Para no compartirlo abre otra sesión. El proceso de Claude se abre al usarlo, se reutiliza y se cierra al salir, cambiar de sesión o tras unos cinco minutos sin actividad. GPT sigue funcionando sin esa variable ni Claude instalado.
 
+### Revisión cruzada
+
+Activa `export N_EIN_CROSS_REVIEW=1` antes de abrir la sesión solo si aceptas compartir el material de revisión con ambos proveedores. Al lanzar `previewer review` desde una herramienta de la sesión, GPT revisa lo que escribió Claude y Claude Opus revisa lo que escribió GPT, ambos en `high`. El autor es el modelo activo al lanzar la orden. En una terminal aparte se usa el último autor conocido de la rama y, si falta, el principal o la clase ordinaria. Puedes indicar el autor en esa terminal con `N_EIN_AUTHOR_MODEL=claude/opus ./dist/nein previewer review --no-open`.
+
+El ajuste explícito `reviewer` de `models.json` tiene prioridad. Si el primer modelo no llega a responder, la revisión cruzada prueba la otra familia y muestra el motivo del cambio. Sin esa variable no se cambia de proveedor como respaldo. `unset N_EIN_CROSS_REVIEW` desactiva el cruce en las sesiones nuevas.
+
 ## Órdenes
 
 | Orden | Qué hace |

@@ -14,6 +14,7 @@ pub struct Run {
     /// El último commit ya revisado del que parte; vacío si miró la rama entera.
     pub since: str = ""
     pub model: str, pub thinking: str = "", pub fallback: Option<Fallback> = .None
+    pub author: str = ""
     /// running, done, failed o cancelled.
     pub status: str = "running"
     pub error: str = "", pub summary: str = "", pub tour: Vec<TourStep> = [], pub gaps: Vec<str> = [], pub skipped: Vec<str> = [], pub rejected: Vec<str> = []
@@ -22,6 +23,8 @@ pub struct Run {
     /// De qué evaluación de la cadena es, y qué tramo; en una rama, cero y cero.
     pub revision: u64 = 0, pub position: u64 = 0
 }
+
+pub fn Run.same_family(r: Run) -> bool { nein.claude.selected(r.author) == nein.claude.selected(r.model) }
 
 /// Una aparición de un hallazgo en una revisión.
 @derive(std.Json)
@@ -250,7 +253,7 @@ fn Doc.enqueue(mut d: Doc, q: Queued, now: i64) -> bool {
 /// Si conserva su sitio en la cola.
 fn Doc.holds(d: Doc, pid: u64, asked: i64) -> bool { if d.queued is .Some(q) { q.owner.pid == pid && q.asked == asked } else { false } }
 
-struct Start { range: Range, model: str, thinking: str, owner: Owner, risk: str, full: bool, since: str, asked: i64 = 0, waited: bool = false, alone: bool = true, revision: u64 = 0, position: u64 = 0 }
+struct Start { range: Range, author: str = "", model: str, thinking: str, owner: Owner, risk: str, full: bool, since: str, asked: i64 = 0, waited: bool = false, alone: bool = true, revision: u64 = 0, position: u64 = 0 }
 
 /// Empieza una revisión si nadie la lleva ya. Se decide todo aquí, con el cerrojo puesto.
 fn Doc.begin(mut d: Doc, s: Start, id: str, now: i64) -> Turn {
@@ -269,7 +272,7 @@ fn Doc.begin(mut d: Doc, s: Start, id: str, now: i64) -> Turn {
         // La que esperaba va dentro: cede el sitio y su riesgo.
         if d.queued is .Some(q) { risk = both_risks(q.risk, risk); d.queued = .None }
     }
-    let r = Run { id: id.clone(), base_sha: s.range.base_sha.clone(), head_sha: s.range.head_sha.clone(), since: if full { "" } else { s.since.clone() }, model: s.model.clone(), thinking: s.thinking.clone(), owner: s.owner.clone(), asked: s.asked, risk, started: now, revision: s.revision, position: s.position }
+    let r = Run { id: id.clone(), author: s.author.clone(), base_sha: s.range.base_sha.clone(), head_sha: s.range.head_sha.clone(), since: if full { "" } else { s.since.clone() }, model: s.model.clone(), thinking: s.thinking.clone(), owner: s.owner.clone(), asked: s.asked, risk, started: now, revision: s.revision, position: s.position }
     d.runs.push(r.clone())
     .Mine(r)
 }

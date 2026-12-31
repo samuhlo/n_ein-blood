@@ -33,7 +33,8 @@ fn Job.instructions(j: Job) -> str needs { std.sys.Fs } {
     "${persona.trim()}\n\n${role.trim()}\n\n${nein.settings.lang_directive(nein.settings.lang(j.h))}"
 }
 
-fn Job.ask(j: Job, ask: nein.responses.Ask) -> nein.responses.Reply needs { nein.home.World, http.Client, std.tasks.Tasks } fails { nein.responses.Trouble } {
+fn Job.ask(j: Job, mut link: nein.claude.Link, ask: nein.responses.Ask) -> nein.responses.Reply needs { nein.home.World, http.Client, std.tasks.Tasks } fails { nein.responses.Trouble } {
+    if nein.claude.selected(j.route.model) { return link.respond(j.h, ask, { _ => () })? }
     let renewed = false
     let attempt: u64 = 0
     loop {
@@ -57,6 +58,12 @@ fn Job.tool(j: Job, name: str, args: std.json.Value) -> nein.tools.Outcome needs
         let out = nein.home.run(j.graph, ["explore", nein.js.text(args, "query"), "--max-files", if files == 0 { "3" } else { "$files" }], j.copy)
         return if nein.home.ok(out) { nein.tools.said(out.stdout) } else { nein.tools.failed("CodeGraph failed; use grep and read. ${nein.text.last_line(out.stderr)}") }
     }
+    if nein.claude.selected(j.route.model) && name != "bash" {
+        let path = nein.js.text(args, "path")
+        let target = nein.guard.landing(if path.is_empty() { "." } else { path }, nein.guard.Context { cwd: j.copy.clone(), scratch: [], home: j.h.user.clone() })
+        let root = nein.home.real(j.copy)
+        if target != root && !nein.home.inside(target, root) { return nein.tools.failed("Read and write only inside the review copy.") }
+    }
     let blocked = off_limits(j.h, j.box, j.copy, j.origin, name, args)
     if !blocked.is_empty() { return nein.tools.failed(blocked) }
     // FAIL CLOSED -> Sin aislamiento no se ofrece bash; si aun así llega, no se ejecuta.
@@ -73,12 +80,14 @@ fn Job.work(j: Job, prompt: str) -> Answer needs { nein.home.World, http.Client,
         model: nein.catalog.bare(j.route.model), effort: if known is .Some(m) { nein.catalog.clamp(m, j.route.thinking) } else { j.route.thinking.clone() }
         instructions: j.instructions(), input: [nein.responses.user_item(prompt)], tools: nein.specs.reviewer(j.box.kind != "none", !j.graph.is_empty()), cache_key: j.run.clone()
     }
+    let link = nein.claude.Link.new()
+    defer link.close()
     let a = Answer {}
     let spoke = false
     let nudged = false
     loop {
         if std.tasks.scope_cancelled() { a.error = "cancelada"; return a }
-        let reply = j.ask(ask) catch { t => { a.error = if std.tasks.scope_cancelled() { "cancelada" } else { t.message() }; a.unavailable = !spoke && !std.tasks.scope_cancelled(); return a } }
+        let reply = j.ask(mut link, ask) catch { t => { a.error = if std.tasks.scope_cancelled() { "cancelada" } else { t.message() }; a.unavailable = !spoke && !std.tasks.scope_cancelled(); return a } }
         spoke = true
         a.tokens += reply.usage.input + reply.usage.output
         ask.input.append_cloned(reply.items)
