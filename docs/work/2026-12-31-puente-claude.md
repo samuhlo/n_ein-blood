@@ -3,7 +3,7 @@
 Estado: activo · Rama: fix/hallazgos-alpha.3 · Tests: `./scripts/check.sh`
 Autorización: implementación y publicación en GitHub con el puente. Samu hará la actualización y prueba en vivo.
 Objetivo: usar Claude Code desde Blood sin copiar credenciales, conservar GPT y cruzar las familias en p_reviewer.
-Siguiente: publicar 0.1.0-alpha.4; Samu prueba el puente de Claude con su cuenta (T5).
+Siguiente: Samu prueba el puente de Claude con su cuenta (T5).
 
 ## Pedidos
 
@@ -45,7 +45,7 @@ Siguiente: publicar 0.1.0-alpha.4; Samu prueba el puente de Claude con su cuenta
 - [x] T17 · Cuarta revisión (2 hallazgos sobre 635f4bf): un cerrojo por canal para instalar, volver y desinstalar, y la ruta del enrutador se conserva — `installer-e2e.sh`, `route_tests` y sus sondas.
 - [x] T18 · Quinta revisión (2 hallazgos de pantalla sobre f89df8a, instalación limpia): el motor dice en cada estado qué eligió el enrutador — recorrido completo en `engine/run_tests` y sus sondas.
 - [x] T15 · Revisión terminada y sin hallazgos abiertos — instalación, aislamiento y proveedor revisados hasta f89df8a; T18 solo cambia lo que se muestra y cierra los dos últimos.
-- [ ] T13 · Publicar 0.1.0-alpha.4.
+- [x] T13 · Publicar 0.1.0-alpha.4 — PR 6 y etiqueta; SHA-256, atestaciones, Pages y salto real de la alpha.3 con `u`.
 
 ## Registro
 
