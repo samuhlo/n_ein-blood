@@ -1,0 +1,77 @@
+// [CHECK] El hijo ve solo el hogar de prueba y habla por las mismas tuberías que Claude Code.
+namespace nein.claude
+
+pub fn fixture(root: str, script: str) -> nein.home.Home needs { nein.home.World } fails { std.sys.IoError, std.Malformed } {
+    let h = nein.home.testing(root)
+    let bin = std.path.join(root, "claude")
+    std.sys.write_text(bin, "#!/bin/sh\nset -eu\n$script\n")?
+    assert nein.home.ok(nein.home.run("/bin/chmod", ["700", bin.clone()], root))
+    h.env = h.env.set("N_EIN_CLAUDE_BIN", bin)?
+    h.env = h.env.set("ANTHROPIC_API_KEY", "no-heredar")?
+    h
+}
+
+pub const FAKE: str = r#"test -z "${ANTHROPIC_API_KEY-}"
+if [ "$1" = auth ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'; exit; fi
+read -r init
+read -r prompt
+echo '{"type":"control_request","request_id":"r","request":{"subtype":"mcp_message","server_name":"blood","message":{"id":2,"method":"tools/call","params":{"name":"read","arguments":{"path":"a.txt"}}}}}'
+read -r result
+case "$result" in *contenido777*) ;; *) exit 1 ;; esac
+echo '{"type":"result","subtype":"success","result":"primero"}'
+read -r prompt
+echo '{"type":"result","subtype":"success","result":"segundo"}'"#
+
+test "Claude no arranca con clave de API ni ejecuta herramientas fuera de la lista" {
+    provide { nein.home.World, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let link = Link.new()
+        defer link.close()
+        let ask = nein.responses.Ask { model: "claude/opus", effort: "high", instructions: "test", input: [nein.responses.user_item("uno")], tools: nein.specs.reviewer(false, false) }
+        let api = fixture(t.path(), FAKE.replace("claude.ai", "api_key"))?
+        assert (try link.respond(api, ask, { _ => () })) is .Err(.Auth(_))
+        let denied = fixture(t.path(), FAKE.replace("\"read\"", "\"bash\""))?
+        assert (try link.respond(denied, ask, { _ => () })) is .Err(.Refused("Claude Code pidió una herramienta no disponible."))
+    }
+}
+
+priv fn interrupt(mut link: Link, h: nein.home.Home, ask: nein.responses.Ask, token: std.tasks.CancelToken) needs { nein.home.World, std.tasks.Tasks } {
+    scope {
+        let stop = fork { let _ = try std.tasks.sleep(std.time.millis(250)); token.cancel() }
+        defer std.tasks.Task.cancel(move stop)
+        assert (try link.respond(h, ask, { _ => () })) is .Err(.Cancelled)
+    }
+}
+
+test "cancelar Claude detiene la espera sin recibir un evento" {
+    provide { nein.home.World, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = fixture(t.path(), FAKE.replace("read -r init", "sleep 30"))?
+        let link = Link.new()
+        defer link.close()
+        let ask = nein.responses.Ask { model: "claude/opus", effort: "medium", instructions: "test", input: [nein.responses.user_item("uno")] }
+        scope { interrupt(mut link, h, ask, std.tasks.scope_token()) }
+    }
+}
+
+test "Claude delega en Blood y reutiliza el proceso" {
+    provide { nein.home.World, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = fixture(t.path(), FAKE)?
+        let link = Link.new()
+        defer link.close()
+        let ask = nein.responses.Ask { model: "claude/opus", effort: "medium", instructions: "test", input: [nein.responses.user_item("uno")], tools: nein.specs.reviewer(false, false) }
+        let reply = link.respond(h, ask, { _ => () })?
+        assert reply.calls.len() == 1 && reply.calls[0].name == "read"
+        ask.input.append_cloned(reply.items)
+        ask.input.push(nein.responses.output_item(reply.calls[0].id, "contenido777"))
+        let a = link.respond(h, ask, { _ => () })?
+        assert a.blocks[0].text == "primero"
+        ask.input.append_cloned(a.items)
+        ask.input.push(nein.responses.user_item("dos"))
+        assert link.respond(h, ask, { _ => () })?.blocks[0].text == "segundo"
+    }
+}

@@ -1,0 +1,125 @@
+// [API] Mensajes de control de Claude Code y llamadas al servidor MCP de Blood.
+namespace nein.claude
+
+priv fn answer(mut c: std.sys.IoChild, request: str, rpc: str, result: str) needs { std.sys.Clock, std.tasks.Tasks } fails { nein.responses.Trouble } {
+    let body = if rpc == "null" { "{}" } else { "{\"mcp_response\":{\"jsonrpc\":\"2.0\",\"id\":$rpc,\"result\":$result}}" }
+    send(mut c, "{\"type\":\"control_response\",\"response\":{\"subtype\":\"success\",\"request_id\":${nein.js.quoted(request)},\"response\":$body}}")?
+}
+
+priv fn control(mut c: std.sys.IoChild, mut s: State, v: std.json.Value, tools: str) -> Option<nein.responses.Call> needs { nein.home.World, std.tasks.Tasks } fails { nein.responses.Trouble } {
+    let req = nein.js.child(v, "request")
+    let id = nein.js.text(v, "request_id")
+    if id.is_empty() || nein.js.text(req, "subtype") != "mcp_message" || nein.js.text(req, "server_name") != "blood" { fail .Refused("Petición de control inesperada de Claude Code.") }
+    let msg = nein.js.child(req, "message")
+    let rpc = nein.js.child(msg, "id").encode()
+    let params = nein.js.child(msg, "params")
+    let specs = nein.js.items(nein.js.parse(tools))
+    let result = match nein.js.text(msg, "method") {
+        "initialize" => "{\"protocolVersion\":${nein.js.quoted(nein.js.text(params, "protocolVersion"))},\"capabilities\":{\"tools\":{}},\"serverInfo\":{\"name\":\"blood\",\"version\":\"1\"}}"
+        "notifications/initialized" | "ping" => "{}"
+        "tools/list" => {
+            let list: Vec<str> = []
+            for spec in specs {
+                let one = nein.js.obj()
+                one.str("name", nein.js.text(spec, "name"))
+                one.str("description", nein.js.text(spec, "description"))
+                one.raw("inputSchema", nein.js.child(spec, "parameters").encode())
+                list.push(one.end())
+            }
+            "{\"tools\":${nein.js.array(list)}}"
+        }
+        "tools/call" => {
+            let name = nein.js.text(params, "name")
+            let args = nein.js.child(params, "arguments")
+            if rpc == "null" || !args.is_object() || !specs.any({ spec => nein.js.text(spec, "name") == name }) { fail .Refused("Claude Code pidió una herramienta no disponible.") }
+            s.pending = id
+            s.rpc = rpc
+            s.call = "call_${nein.home.uuid().replace("-", "")}"
+            return .Some(nein.responses.Call { id: s.call.clone(), name, args: args.encode() })
+        }
+        _ => fail .Refused("Método MCP no admitido.")
+    }
+    answer(mut c, id, rpc, result)?
+    .None
+}
+
+priv fn tool_result(v: std.json.Value) -> str {
+    let content: Vec<str> = []
+    let out = nein.js.child(v, "output")
+    if out.is_str() { content.push("{\"type\":\"text\",\"text\":${out.encode()}}") }
+    for item in nein.js.items(out) {
+        if nein.js.text(item, "type") == "input_image" {
+            let pair = nein.text.after(nein.js.text(item, "image_url"), "data:").split(";base64,")
+            if pair.len() == 2 { content.push("{\"type\":\"image\",\"mimeType\":${nein.js.quoted(pair[0])},\"data\":${nein.js.quoted(pair[1])}}") }
+        } else { content.push("{\"type\":\"text\",\"text\":${nein.js.quoted(nein.js.text(item, "text"))}}") }
+    }
+    "{\"content\":${nein.js.array(content)}}"
+}
+
+priv fn submit(mut c: std.sys.IoChild, mut s: State, a: nein.responses.Ask, opening: bool) needs { nein.home.World, std.tasks.Tasks } fails { nein.responses.Trouble } {
+    if opening {
+        let servers = if a.tools.is_empty() || a.tools == "[]" { "[]" } else { "[\"blood\"]" }
+        send(mut c, "{\"type\":\"control_request\",\"request_id\":\"init\",\"request\":{\"subtype\":\"initialize\",\"sdkMcpServers\":$servers,\"systemPrompt\":[${nein.js.quoted(a.instructions)}]}}")?
+    }
+    if !s.pending.is_empty() {
+        for item in a.input {
+            let v = nein.js.parse(item)
+            if nein.js.text(v, "type") == "function_call_output" && nein.js.text(v, "call_id") == s.call {
+                answer(mut c, s.pending, s.rpc, tool_result(v))?
+                s.pending = ""
+                return
+            }
+        }
+        fail .Refused("Falta el resultado de la herramienta de Claude Code.")
+    }
+    let parts: Vec<str> = []
+    for i in s.history.len()..a.input.len() {
+        let v = nein.js.parse(a.input[i])
+        if nein.js.text(v, "type") == "reasoning" { continue }
+        if i + 1 == a.input.len() && nein.js.text(v, "role") == "user" {
+            for chunk in nein.js.list(v, "content") { parts.push(nein.js.text(chunk, "text")) }
+        } else { parts.push(a.input[i].clone()) }
+    }
+    let prompt = std.text.join(parts, "\n")
+    send(mut c, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${nein.js.quoted(prompt)}}}")?
+}
+
+priv fn exchange(mut c: std.sys.IoChild, mut s: State, a: nein.responses.Ask, opening: bool, told: nein.responses.Delta -> ()) -> nein.responses.Reply needs { nein.home.World, std.tasks.Tasks } fails { nein.responses.Trouble } {
+    submit(mut c, mut s, a, opening)?
+    let reply = nein.responses.Reply {}
+    let text = ""
+    loop {
+        if std.tasks.scope_cancelled() { fail .Cancelled }
+        let v = next(mut c, mut s.buffer)?
+        match nein.js.text(v, "type") {
+            "control_request" => {
+                if control(mut c, mut s, v, a.tools)? is .Some(call) { reply.calls.push(call); break }
+            }
+            "control_response" => if nein.js.text(nein.js.child(v, "response"), "subtype") != "success" { fail .Refused("Claude Code rechazó el inicio del puente.") }
+            "stream_event" => {
+                let delta = nein.js.child(nein.js.child(v, "event"), "delta")
+                if nein.js.text(delta, "type") == "text_delta" {
+                    let part = nein.js.text(delta, "text")
+                    text.push(part)
+                    told(.Text { block: 0, text: part })
+                }
+            }
+            "result" => {
+                if nein.js.flag(v, "is_error") || nein.js.text(v, "subtype") != "success" { fail .Refused("Claude Code no completó la petición. Comprueba sesión, cuota y modelo en Claude Code.") }
+                if text.is_empty() { text = nein.js.text(v, "result") }
+                if text.is_empty() { fail .Refused("Claude Code devolvió una respuesta vacía.") }
+                let usage = nein.js.child(v, "usage")
+                let cached = nein.js.count(usage, "cache_read_input_tokens")
+                reply.usage = nein.responses.Usage { input: nein.js.count(usage, "input_tokens") + cached + nein.js.count(usage, "cache_creation_input_tokens"), cached, output: nein.js.count(usage, "output_tokens") }
+                break
+            }
+            _ => ()
+        }
+    }
+    if !text.is_empty() {
+        reply.items.push("{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":${nein.js.quoted(text)}}]}")
+        reply.blocks.push(nein.responses.Block { index: 0, thinking: false, text })
+    }
+    for call in reply.calls { reply.items.push("{\"type\":\"function_call\",\"call_id\":${nein.js.quoted(call.id)},\"name\":${nein.js.quoted(call.name)},\"arguments\":${nein.js.quoted(call.args)}}") }
+    reply
+}
