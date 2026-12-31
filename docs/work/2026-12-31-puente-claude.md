@@ -3,7 +3,7 @@
 Estado: activo · Rama: feat/aviso-version · Tests: `./scripts/check.sh`
 Autorización: implementación y publicación en GitHub con el puente. Samu hará la actualización y prueba en vivo.
 Objetivo: usar Claude Code desde Blood sin copiar credenciales, conservar GPT y cruzar las familias en p_reviewer.
-Siguiente: publicar 0.1.0-alpha.3 con la web; Samu prueba ambas cuentas; pasar p_reviewer cuando se renueve el límite de ChatGPT (T5).
+Siguiente: Samu prueba ambas cuentas; pasar p_reviewer cuando se renueve el límite de ChatGPT (T5).
 
 ## Pedidos
 
@@ -36,7 +36,7 @@ Siguiente: publicar 0.1.0-alpha.3 con la web; Samu prueba ambas cuentas; pasar p
 - [x] T6 · Publicar en preview — PR 3 y v0.1.0-alpha.2: tres plataformas, SHA-256, atestaciones, Pages y `update --dry-run` correctos.
 - [x] T7 · Aviso y actualización desde la portada — cinco guiones grabados de n_ein en `tests/portada`, `setup/update_tests.blood` y `installer-e2e.sh` en pseudo-terminal con `n` y `u`. Pedidos: P5.
 - [x] T8 · Color, rótulos y documentación — `check.sh`, `installer-e2e.sh`, y `check`, `build` y `test` de `docs-site`. Pedidos: P6, P7, P8.
-- [ ] T9 · Publicar 0.1.0-alpha.3 con la web. Pedidos: P5, P6. Blocked by: T8.
+- [x] T9 · Publicar 0.1.0-alpha.3 con la web — PR 4 y etiqueta; SHA-256, atestaciones, páginas de Pages y salto real de la alpha.1 en un hogar temporal.
 
 ## Registro
 
