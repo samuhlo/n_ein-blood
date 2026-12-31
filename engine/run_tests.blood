@@ -116,6 +116,62 @@ test "el modelo elegido al retomar sigue en la siguiente apertura" {
     }
 }
 
+/// Pasa los eventos a una pantalla y dice qué modelo nombra al acabar cada turno.
+fn named_after(h: nein.home.Home, events: Vec<nein.engine.Event>) -> Vec<str> needs { nein.home.World } {
+    let s = nein.ui.Session { o: nein.ui.Options { project: h.cwd.clone(), user: h.user.clone(), channel: "dev", resumed: true }, p: nein.ui.Painter { color: false }, now: 1 }
+    let out: Vec<str> = []
+    for ev in events { s.receive(ev.clone()); if ev is .Settled { .. } { out.push(s.answering().0.clone()) } }
+    out
+}
+
+fn signers(h: nein.home.Home, path: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    if nein.store.load(path) is .Some(s) { for one in s.entries { if one is .Assistant { model, .. } { out.push(nein.text.last_of(model, "/")) } } }
+    out
+}
+
+test "la pantalla nombra siempre a quien firma, se cambie el modelo por donde se cambie" {
+    provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let auto = r#"{"schema":1,"agents":{"ordinario":{"model":"openai/gpt-6.3-astra","thinking":"medium"}}}"#
+        let fixed = r#"{"schema":1,"agents":{"principal":{"model":"openai/gpt-6.2-sol","thinking":"medium"},"ordinario":{"model":"openai/gpt-6.3-astra","thinking":"medium"}}}"#
+        let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move l)
+        let base = "http://127.0.0.1:${std.sys.Net.local_port(l)?}"
+        let shared = std.sync.Mutex.new(nein.mock.State {})
+        defer { let _ = std.sync.Mutex.into_inner(move shared) }
+        let h = signed(t.path(), base)
+        nein.home.write_private(h.path("models.json"), auto)?
+        scope {
+            let server = fork { nein.mock.serve(l, base, shared) }
+            defer std.tasks.Task.cancel(move server)
+            let n: u64 = 0
+            // Automático, principal fijo, automático, a mano, automático y un principal fijo en otro encargo.
+            let events = play(h, Opening {}, true, ["say: 1", "say: 2", "say: 3", "say: 4", "say: 5", "otra cosa: seis\nsay: 6"], { ev, p =>
+                if ev is .Settled { .. } {
+                    n += 1
+                    if n == 1 || n == 2 { let _ = try nein.home.write_private(h.path("models.json"), if n == 1 { fixed } else { auto }); let _ = p.orders.send(.Reload) }
+                    if n == 3 { let _ = p.orders.send(.Model { id: "openai/gpt-6.1-sol", thinking: "medium" }) }
+                    if n == 4 { let _ = p.orders.send(.Model { id: nein.router.AUTO, thinking: "" }) }
+                    if n == 5 { let _ = try nein.home.write_private(h.path("models.json"), fixed) }
+                }
+            })?
+            let path = nein.store.list(h, h.cwd)[0].path.clone()
+            let first = signers(h, path)
+            assert first == ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-sol", "gpt-6.3-astra", "gpt-6.2-sol"]
+            assert named_after(h, events) == first
+            // Retomada con el principal fijo, y de vuelta al automático.
+            n = 0
+            let again = play(h, Opening { resume: path.clone() }, true, ["say: 7", "say: 8"], { ev, p =>
+                if ev is .Settled { .. } { n += 1; if n == 1 { let _ = try nein.home.write_private(h.path("models.json"), auto); let _ = p.orders.send(.Reload) } }
+            })?
+            let all = signers(h, path)
+            assert named_after(h, again) == all.slice(6, all.len()) && all[7] == "gpt-6.3-astra"
+        }
+    }
+}
+
 test "el motor entero" {
     provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
         let t = std.r#test.TempDir.with_prefix("nein")?

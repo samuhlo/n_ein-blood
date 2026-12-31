@@ -239,8 +239,6 @@ pub fn Session.models_saved(mut s: Session, why: str) {
     }
     s.settings = v.draft.clone()
     if same_route(v.session, v.session_was) { return }
-    // Un modelo puesto a mano sustituye al enrutador: su última elección ya no es la que responde.
-    s.route = .None
     s.say(.Info, s.l("modelo: ${v.session.model} · ${v.session.thinking}", "model: ${v.session.model} · ${v.session.thinking}"))
     s.ask_out(.Model { id: v.session.model.clone(), thinking: v.session.thinking.clone() })
 }

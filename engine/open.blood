@@ -109,7 +109,7 @@ pub fn serve(h: nein.home.Home, p: nein.engine.Port, b: nein.jobs.Board, o: Open
     let e = start(h, p, o)
     p.tell(.Commands(e.commands()))
     p.tell(.History { stats: e.stats(), events: told(e.session.entries) })
-    if e.job is .Some(j) { p.tell(.Route { model: e.model().model, thinking: e.model().thinking, job: j.job.name() }) }
+    if e.routed() is .Some((model, thinking, job)) { p.tell(.Route { model: model.clone(), thinking: thinking.clone(), job: job.clone() }) }
     p.tell(.Models(e.catalog.clone()))
     if nein.usage.load(e.h, now()) is .Some(r) { p.status("usage", nein.usage.status(r, now())); e.reading = .Some(r.clone()) }
     let listed: std.sync.Mutex<Vec<nein.catalog.Model>> = std.sync.Mutex.new([])

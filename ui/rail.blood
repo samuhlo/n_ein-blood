@@ -38,8 +38,8 @@ fn Session.branch_name(s: Session) -> str {
     if told.is_empty() || !s.rail.worktree.is_empty() { s.rail.branch.clone() } else { told }
 }
 
-/// Lo que eligió el enrutador, mientras decida él. Con un modelo fijo se conserva sin enseñarlo: al volver al
-/// automático, el mismo encargo sigue con su ruta y el motor no la repite.
+/// Lo que eligió el enrutador, mientras decida él. Con un modelo fijo se conserva sin enseñarlo:
+/// al volver al automático, el mismo encargo sigue con ella.
 fn Session.routed(s: Session) -> Option<(str, str, str)> { if s.stats.model.is_empty() || s.stats.model == nein.router.AUTO { s.route.clone() } else { .None } }
 
 /// El modelo que responde, sin su proveedor, y su esfuerzo: el del enrutador o, si no hay, el de la sesión.
