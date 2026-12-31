@@ -1,6 +1,8 @@
 // [CHECK] Pruebas de sandbox.blood sobre un hogar temporal.
 namespace nein.review
 
+fn path_args(path: str) -> std.json.Value { nein.js.parse("{\"path\":${nein.js.quoted(path)}}") }
+
 test "la copia se escribe, lo demás no, y las claves no se leen" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("nein")?

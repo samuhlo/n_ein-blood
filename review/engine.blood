@@ -127,8 +127,6 @@ fn Bench.git(b: Bench, args: Vec<str>) -> Option<str> needs { nein.home.World, s
 /// FAIL CLOSED -> Si Git no contesta, no se da por intacta.
 fn Bench.unchanged(b: Bench) -> bool needs { nein.home.World, std.tasks.Tasks } { b.git(["rev-parse", "HEAD"]) == .Some(b.sha.clone()) && b.git(["status", "--porcelain", "--untracked-files=no"]) == .Some("") }
 
-fn path_args(path: str) -> std.json.Value { nein.js.parse("{\"path\":${nein.js.quoted(path)}}") }
-
 /// Devuelve a la copia el archivo de una sonda anterior, solo si cabe entero y queda dentro de ella.
 fn Bench.restore(b: Bench, p: Probe) -> bool needs { std.sys.Fs } {
     if p.file.is_empty() || p.source.is_empty() || p.source.starts_with("…") { return false }
