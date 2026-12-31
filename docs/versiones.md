@@ -37,7 +37,7 @@ El enlace cambia al final: si algo falla antes, sigue instalando la versión ant
 
 ## La web
 
-La documentación está en [`docs-site/`](../docs-site) y comparte sitio con el instalador. [`web.yml`](../.github/workflows/web.yml) la publica en cada cambio que llega a `main`, siempre con el `install.sh` de la última versión publicada, y no con el de `main`. Cada despliegue sustituye el sitio entero: `install.sh` no se puede desplegar aparte.
+La documentación está en [`docs-site/`](../docs-site) y comparte sitio con el instalador. [`web.yml`](../.github/workflows/web.yml) la publica en cada cambio que llega a `main`, siempre con el `install.sh` de la última versión publicada, y no con el de `main`. Si `main` lleva una versión sin publicar, la web espera y la despliega su release: Pages no sustituye un despliegue por otro del mismo commit. Cada despliegue sustituye el sitio entero: `install.sh` no se puede desplegar aparte.
 
 ```sh
 ./scripts/site.sh v0.1.0-alpha.1   # monta en docs-site/dist lo mismo que se publica
