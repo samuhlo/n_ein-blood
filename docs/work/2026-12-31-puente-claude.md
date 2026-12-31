@@ -1,9 +1,9 @@
 # Claude Code opcional en Blood
 
-Estado: activo · Rama: feat/puente-claude · Tests: `./scripts/check.sh`
+Estado: en espera · Rama: feat/puente-claude · Tests: `./scripts/check.sh`
 Autorización: plan e implementación local. No incluye publicar, instalar ni gastar cuota de Samu.
 Objetivo: usar Claude Code desde Blood sin copiar credenciales, conservar GPT y cruzar las familias en p_reviewer.
-Siguiente: comprobar el binario final, el aislamiento y las dos direcciones del revisor.
+Siguiente: Samu prueba el inicio oficial y la revisión con ambas cuentas según docs/guia.md.
 
 ## Pedidos
 
@@ -22,10 +22,12 @@ Siguiente: comprobar el binario final, el aislamiento y las dos direcciones del 
 - [x] T1 · Transporte local — `./scripts/blood test model/claude_tests.blood --timeout 5` (3/3): proceso simulado, reutilización, cancelación y rechazo de API y herramientas no ofrecidas.
 - [x] T2 · Sesión — 7/7 pruebas de argumentos, transporte y motor; el binario de desarrollo y Claude Code 2.1.356 devolvieron la lectura sintética por MCP y la respuesta final. Estado de cuenta simulado.
 - [x] T3 · Revisión cruzada — `./scripts/blood test review/claude_tests.blood`: rutas por autor y respaldo, lectura en la copia, denegación del original e informe de Claude simulado.
-- [ ] T4 · Guía y comprobación — suite, medidas y aviso para probar. Pedidos: P4. Blocked by: T3.
+- [x] T4 · Guía y comprobación — `./scripts/check.sh` (83/83 y binario); pseudo-terminal con lectura MCP, respuesta y `/modelos`; tres revisiones sintéticas (ambas direcciones y respaldo).
 - [ ] T5 · Prueba real de ambas cuentas y revisión — espera: Samu. Pedidos: P1, P2, P3. Blocked by: T4.
 
 ## Registro
+
+31-12-2026: T1 bbbf488, T2 ac26259, T3 7bcd9ce. Prueba local con Claude Code 2.1.358 y servidor de bucle local: la sesión ordinaria incluye las instrucciones del proyecto; en la revisión el marcador de CLAUDE.md no llegó al servidor. Mediana de cinco lanzamientos completos con arnés Python y lectura: 414 ms, no comparable al proceso ya abierto. Sin cuenta el CLI señaló cómo entrar. Pendiente T5, sin distribución.
 
 «Me gustaria poder conectar nein-blood a la suscripcion de claude code, como con nein, de forma segura para poder usarlo junto a la de gpt, y asi tambien que funcione mejor el previewer»
 

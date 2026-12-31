@@ -54,14 +54,17 @@ pub fn Link.idle(mut l: Link) needs { std.sys.Process, std.sys.Clock } {
 priv fn command(h: nein.home.Home, args: Vec<str>) -> std.sys.Command needs { std.sys.Fs } fails { nein.responses.Trouble } {
     let bin = h.var("N_EIN_CLAUDE_BIN")
     if !bin.starts_with("/") { fail .Auth("Claude Code: indica la ruta absoluta del ejecutable oficial en N_EIN_CLAUDE_BIN.") }
+    let executable = std.sys.Fs.resolve(bin) ?? fail .Auth("No se encuentra el ejecutable de N_EIN_CLAUDE_BIN.")
+    let project = std.sys.Fs.resolve(h.cwd) ?? fail .Auth("No se puede comprobar la ruta del proyecto.")
+    if nein.home.inside(executable, project) || executable == project { fail .Auth("El ejecutable de Claude Code debe estar fuera del proyecto.") }
     let dir = h.path("claude")
     let work = h.path("claude-work")
     for path in [dir.clone(), work.clone()] {
         nein.home.make_dir(path) catch { _ => fail .Auth("Claude Code: no se pudo crear el hogar privado.") }
         let real = std.sys.Fs.resolve(path) ?? fail .Auth("Claude Code: directorio no accesible.")
-        if nein.home.inside(real, h.cwd) || real == h.cwd || nein.home.parent(real) != nein.home.real(h.dir) { fail .Auth("Claude Code necesita un hogar fuera del proyecto.") }
+        if nein.home.inside(real, project) || real == project || real != std.path.join(nein.home.real(h.dir), nein.home.base(path)) { fail .Auth("Claude Code necesita un hogar fuera del proyecto.") }
     }
-    let cmd = std.sys.command(bin)
+    let cmd = std.sys.command(executable)
     std.sys.in_dir(mut cmd, work)
     for arg in args { std.sys.arg(mut cmd, arg) }
     // [AUTH] Lista cerrada: no heredar claves, endpoints, proveedores cloud ni opciones del intérprete.

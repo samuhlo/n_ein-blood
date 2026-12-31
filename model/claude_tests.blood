@@ -22,6 +22,20 @@ echo '{"type":"result","subtype":"success","result":"primero"}'
 read -r prompt
 echo '{"type":"result","subtype":"success","result":"segundo"}'"#
 
+test "el proyecto no puede suministrar el ejecutable de Claude" {
+    provide { nein.home.World, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.home.testing(t.path())
+        let fake = std.path.join(h.cwd, "claude")
+        std.sys.write_text(fake, "#!/bin/sh\nexit 0\n")?
+        let alias = std.path.join(t.path(), "alias")
+        assert nein.home.ok(nein.home.run("/bin/ln", ["-s", fake, alias.clone()], h.cwd))
+        h.env = h.env.set("N_EIN_CLAUDE_BIN", alias)?
+        assert (try command(h, ["auth", "login"])) is .Err(.Auth(_))
+    }
+}
+
 test "Claude no arranca con clave de API ni ejecuta herramientas fuera de la lista" {
     provide { nein.home.World, std.sys.SystemEnv, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("bridge")?

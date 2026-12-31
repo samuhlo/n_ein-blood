@@ -21,7 +21,7 @@ El inicio de sesión abre el navegador y guarda una credencial propia en `~/.n_e
 
 ## Claude Code opcional (prueba local)
 
-Desde este checkout compilado, indica la ruta absoluta de un ejecutable oficial de confianza que esté fuera del proyecto. No se instala ni se toma la cuenta de otra aplicación. Se ha probado el protocolo de Claude Code 2.1.356 con respuestas sintéticas; la cuenta real está pendiente de comprobación. No se ha autorizado distribuir esta integración por suscripción ([condiciones y límites](investigacion/2026-12-31-puente-claude.md)).
+Desde este checkout compilado, indica la ruta absoluta de un ejecutable oficial de confianza que esté fuera del proyecto. Blood comprueba el destino de los enlaces, no la firma del ejecutable. Ejecuta las órdenes desde la carpeta del proyecto, no desde tu carpeta personal. No se instala ni se toma la cuenta de otra aplicación. Se ha probado el protocolo de Claude Code 2.1.356 y 2.1.358 con respuestas sintéticas; la cuenta real está pendiente de comprobación. No se ha autorizado distribuir esta integración por suscripción ([condiciones y límites](investigacion/2026-12-31-puente-claude.md)).
 
 ```sh
 export N_EIN_CLAUDE_BIN="$HOME/.local/bin/claude"
@@ -33,6 +33,8 @@ export N_EIN_CLAUDE_BIN="$HOME/.local/bin/claude"
 Entra con tu plan de Claude, no con Console. El propio Claude Code gestiona el acceso en `~/.n_ein-blood/<canal>/claude/`. Para salir usa `./dist/nein claude logout` después de cerrar las sesiones. Blood comprueba el tipo de cuenta al iniciar el proceso. No hereda claves de API ni pasarelas. Comprueba en tu cuenta si tienes habilitado uso extra de pago antes de probar.
 
 Usa `/modelos` para elegir GPT, `claude/opus`, `claude/sonnet`, `claude/haiku` o un identificador como `claude/claude-opus-5-6`. El catálogo de Claude es orientativo: depende del plan y la versión. Al cambiar de proveedor, el historial que sigue en contexto se envía al nuevo proveedor. Para no compartirlo abre otra sesión. El proceso de Claude se abre al usarlo, se reutiliza y se cierra al salir, cambiar de sesión o tras unos cinco minutos sin actividad. GPT sigue funcionando sin esa variable ni Claude instalado.
+
+Para una primera prueba, pide «lee `AGENTS.md` y dime el título, sin cambiar nada». Debes ver la lectura en la interfaz. Después pregunta por ese título sin volver a leer. Si no reconoce la suscripción, comprueba `./dist/nein claude status` en la misma terminal; no pegues su salida completa ni credenciales en el chat. La orden `./dist/nein login` corresponde solo a GPT.
 
 ### Revisión cruzada
 
