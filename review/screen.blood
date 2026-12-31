@@ -1,0 +1,701 @@
+// =============================================================================
+// [CORE] EL REVISOR EN PANTALLA
+// Estado de la navegación (vista, cursor, plegados, saltos) y las decisiones de
+// quien revisa. Cada decisión guardada devuelve la vista entera, así marcas y
+// contadores no se recalculan aquí. No toca la terminal ni el almacén: lo que
+// necesita queda apuntado en `out`.
+// =============================================================================
+namespace nein.review
+
+@derive(Copy, Eq)
+pub enum Tab { Tour, Findings, Changes, Chain }
+
+fn at_tab(t: Tab) -> u64 { match t { .Tour => 0, .Findings => 1, .Changes => 2, .Chain => 3 } }
+
+/// Un elemento elegible: dónde empieza, cuánto ocupa y a qué parte de la vista corresponde.
+struct Item { key: str, line: u64 = 0, height: u64 = 0, finding: Option<u64> = .None, file: Option<u64> = .None, row: Option<u64> = .None, step: Option<u64> = .None, stage: Option<u64> = .None, resolved: bool = false }
+
+struct Page { lines: Vec<str> = [], items: Vec<Item> = [] }
+
+struct Built { width: u64 = 0, page: Page = Page {} }
+
+/// Lo que la pantalla pide al mundo.
+pub enum Want {
+    View(str)
+    Version
+    Progress(str)
+    Rate { id: str, verdict: str, reason: str }
+    Select { id: str, on: bool }
+    /// La sesión de la rama activa.
+    Find
+    /// Revisa la rama otra vez en segundo plano.
+    Again
+    Notify { title: str, body: str }
+    /// A quién iría la selección, sin escribir nada; y entregarla.
+    Reach
+    Send(str)
+    Copy(str)
+    /// Abre el fichero en $EDITOR. `head`: el commit revisado, para avisar si ya no coincide.
+    Edit { path: str, line: u64, head: str, warn: str }
+    Leave
+}
+
+/// Un sitio al que `ctrl+o` vuelve: la vista, el elemento y la revisión que se veía.
+struct Spot { tab: Tab, key: str, run: str }
+
+struct Typing { finding: str, text: str }
+
+/// Lo que se hace al llegar la vista pedida.
+@derive(std.Default)
+struct Then { keep: bool = false, thread: str = "", note: str = "" }
+
+pub struct Progress { pub status: str, pub started: str, pub activity: str = "" }
+
+pub struct Review {
+    pub p: nein.ui.Painter
+    pub session: str
+    pub now: i64
+    pub lang: str = "es"
+    /// Se puede entregar la selección a la sesión que pidió la revisión.
+    pub direct: bool = false
+    pub out: Vec<Want> = []
+    view: ViewModel = ViewModel {}
+    /// Ya llegó la primera vista.
+    ready: bool = false
+    load_error: str = ""
+    pub width: u64 = 0
+    pub height: u64 = 0
+    tab: Tab = .Findings
+    cursor: Vec<u64> = [0, 0, 0, 0]
+    scroll: Vec<u64> = [0, 0, 0, 0]
+    expanded: Set<str> = Set.new()
+    open_resolved: bool = false
+    /// Motivos escritos antes de valorar, por hallazgo.
+    drafts: Map<str, str> = Map.new()
+    input: Option<Typing> = .None
+    searching: bool = false
+    filter: str = ""
+    help: bool = false
+    message: str = ""
+    message_error: bool = false
+    /// Pregunta si se revisa otra vez, y a quién se entrega lo marcado.
+    asking: bool = false
+    confirm: str = ""
+    progress: Option<Progress> = .None
+    run: str = ""
+    busy: bool = false
+    then: Then = Then {}
+    reviewing: bool = false
+    folds: Map<u64, bool> = Map.new()
+    next_citation: Map<str, u64> = Map.new()
+    stack: Vec<Spot> = []
+    restore: Option<Spot> = .None
+    /// Las páginas compuestas; con ancho cero hay que volver a hacerlas.
+    pages: Vec<Built> = [Built {}, Built {}, Built {}, Built {}]
+}
+
+const TEXT_WIDTH: u64 = 100
+const MAX_WIDTH: u64 = 160
+const LEAST_WIDTH: u64 = 40
+const REASON_LIMIT: u64 = 500
+const WHEEL: i64 = 3
+/// Las líneas del pie, y la de la tira de vistas contando desde el final de la cabecera.
+const FOOT: u64 = 3
+const STRIP: u64 = 4
+
+fn is_yes(name: str) -> bool { name == "s" || name == "y" || name == "enter" }
+
+pub fn short(sha: str) -> str { sha[0..nein.text.least(7, sha.len())].clone() }
+
+fn Review.l(m: Review, es: str, en: str) -> str { if m.lang == "en" { en.clone() } else { es.clone() } }
+
+pub fn Review.loaded(m: Review) -> bool { m.ready }
+
+// -----------------------------------------------------------------------------
+// PEDIR Y RECIBIR
+// -----------------------------------------------------------------------------
+
+fn Review.load(mut m: Review, want: Want, then: Then) {
+    m.busy = true
+    m.then = then.clone()
+    m.out.push(want.clone())
+}
+
+pub fn Review.open(mut m: Review) { m.load(.View(""), Then {}) }
+
+fn Review.reload(mut m: Review, keep: bool) { m.load(.View(m.run.clone()), Then { keep }) }
+
+/// Llega la vista pedida, o por qué no.
+pub fn Review.arrived(mut m: Review, got: Result<ViewModel, str>) {
+    m.busy = false
+    let then = std.mem.take(mut m.then)
+    match got {
+        .Ok(v) => {
+            m.show(v, then.keep)
+            if !then.thread.is_empty() { let _ = m.drafts.shift_remove(then.thread); m.repaint() }
+            if !then.note.is_empty() { m.say(then.note, false) }
+        }
+        .Err(why) => if m.loaded() { m.say(why, true) } else { m.load_error = why.clone() }
+    }
+}
+
+/// Cada pocos segundos: si otra revisión o decisión cambió la sesión, se relee.
+pub fn Review.tick(mut m: Review) {
+    if m.busy || !m.loaded() { return }
+    if m.view.latest is .Some(latest) { if latest.status == "running" { m.out.push(.Progress(latest.id.clone())) } }
+    m.out.push(.Version)
+}
+
+pub fn Review.versioned(mut m: Review, version: str) { if !m.busy && m.loaded() && m.view.version != version { m.reload(true) } }
+
+pub fn Review.progressed(mut m: Review, p: Progress) { m.progress = .Some(p.clone()) }
+
+pub fn Review.say(mut m: Review, message: str, bad: bool) {
+    m.message = message.clone()
+    m.message_error = bad
+}
+
+/// Pone una vista nueva conservando, si se pide, dónde estaba el cursor en cada pestaña.
+fn Review.show(mut m: Review, v: ViewModel, keep: bool) {
+    let kept: Vec<(Tab, str)> = []
+    let first = !m.loaded()
+    if keep && !first { for t in m.tabs() { m.build(t); if m.item_in(t) is .Some(it) { kept.push((t, it.key.clone())) } } }
+    m.lang = v.lang.clone()
+    m.view = v.clone()
+    m.ready = true
+    m.load_error = ""
+    m.repaint()
+    if !keep { m.folds = Map.new(); m.cursor = [0, 0, 0, 0]; m.scroll = [0, 0, 0, 0] }
+    if first && v.findings.is_empty() { m.tab = .Tour }
+    if m.tab == .Chain && v.chain.is_none() { m.tab = .Findings }
+    let shown = m.tab
+    for (t, key) in kept {
+        if !m.tabs().contains(t) { continue }
+        m.tab = t
+        if !m.focus(key) { m.ensure_visible() }
+    }
+    m.tab = shown
+    if move std.mem.take(mut m.restore) is .Some(spot) { m.tab = spot.tab; let _ = m.focus(spot.key) }
+    m.ensure_visible()
+}
+
+// -----------------------------------------------------------------------------
+// PÁGINAS, CURSOR Y DESPLAZAMIENTO
+// -----------------------------------------------------------------------------
+
+fn Review.tabs(m: Review) -> Vec<Tab> { if m.view.chain.is_some() { [.Tour, .Findings, .Changes, .Chain] } else { [.Tour, .Findings, .Changes] } }
+
+pub fn Review.total(m: Review) -> u64 { if m.width == 0 { 96 } else { nein.text.most(LEAST_WIDTH, nein.text.least(nein.text.less(m.width, 1), MAX_WIDTH)) } }
+
+/// Las líneas de la página que caben entre la cabecera y el pie.
+fn Review.room(m: Review) -> u64 { if m.height == 0 { 30 } else { nein.text.most(3, nein.text.less(m.height, m.header(m.total()).len() + FOOT)) } }
+
+/// Compone la página de una vista si hace falta.
+fn Review.build(mut m: Review, t: Tab) {
+    let width = (if t == .Changes { m.total() } else { nein.text.least(m.total(), TEXT_WIDTH) }) - 2
+    if m.pages[at_tab(t)].width == width { return }
+    let page = m.page_of(t, width)
+    m.pages[at_tab(t)] = Built { width, page }
+}
+
+fn Review.repaint(mut m: Review) { for one in mut m.pages { one.width = 0 } }
+
+fn Review.items(m: Review, t: Tab) -> [Item] from { m } { m.pages[at_tab(t)].page.items.view_of() }
+
+fn Review.lines(m: Review, t: Tab) -> [str] from { m } { m.pages[at_tab(t)].page.lines.view_of() }
+
+fn Review.item_in(m: Review, t: Tab) -> Option<Item> {
+    let all = m.items(t)
+    let i = m.cursor[at_tab(t)]
+    if i < all.len() { .Some(all[i].clone()) } else { .None }
+}
+
+fn Review.current(mut m: Review) -> Option<Item> { m.build(m.tab); m.item_in(m.tab) }
+
+fn Review.finding(mut m: Review) -> Option<FindingView> {
+    let it = m.current() ?? return .None
+    let i = it.finding ?? return .None
+    .Some(m.view.findings[i].clone())
+}
+
+fn Review.max_scroll(mut m: Review) -> u64 { m.build(m.tab); nein.text.less(m.lines(m.tab).len(), m.room()) }
+
+fn Review.file_open(m: Review, i: u64) -> bool { m.folds.lookup(i) ?? m.view.files[i].open }
+
+/// Trae a la ventana el elemento enfocado. Uno que cabe se enseña entero; uno más alto que la ventana
+/// solo se trae si no se ve nada de él, para poder leerlo por dentro.
+fn Review.ensure_visible(mut m: Review) {
+    m.build(m.tab)
+    let t = at_tab(m.tab)
+    let room = m.room()
+    let top = m.scroll[t]
+    m.cursor[t] = nein.text.least(m.cursor[t], nein.text.less(m.items(m.tab).len(), 1))
+    if m.item_in(m.tab) is .Some(it) {
+        let bottom = nein.text.least(it.line + it.height, m.lines(m.tab).len())
+        if bottom - it.line > room { if it.line >= top + room || bottom <= top { top = it.line } }
+        else if it.line < top { top = it.line } else if bottom > top + room { top = bottom - room }
+    }
+    m.scroll[t] = nein.text.least(top, m.max_scroll())
+}
+
+/// Desplaza la página sin pasar de sus extremos. Si el elemento enfocado sale de la ventana, el cursor
+/// pasa al primero que se ve en el sentido del desplazamiento.
+fn Review.scroll_by(mut m: Review, by: i64) {
+    let most = m.max_scroll()
+    let t = at_tab(m.tab)
+    let room = m.room()
+    let to = m.scroll[t].to_i64() + by
+    let top = if to < 0 { 0 } else { nein.text.least(to.to_u64(), most) }
+    m.scroll[t] = top
+    let all = m.items(m.tab)
+    let first: Option<u64> = .None
+    let last: u64 = 0
+    for i in 0..all.len() { if all[i].line < top + room && all[i].line + all[i].height > top { if first.is_none() { first = .Some(i) }; last = i } }
+    // BLINDAJE -> Las teclas valoran y marcan el elemento enfocado: no puede quedar fuera de lo que se ve.
+    if m.item_in(m.tab) is .Some(it) { if it.line < top + room && it.line + it.height > top { return } }
+    let .Some(from) = first else { return }
+    // Se prefiere el que empieza (bajando) o acaba (subiendo) dentro de la ventana al que asoma cortado.
+    let next = if by > 0 { if all[from].line < top && from < last { from + 1 } else { from } } else { if all[last].line + all[last].height > top + room && from < last { last - 1 } else { last } }
+    m.cursor[t] = next
+}
+
+/// Desplaza media ventana lo que el cursor no alcanza y dice si lo hizo: el resto de un elemento que no
+/// se ve entero, y lo que la página tiene antes del primero y tras el último.
+fn Review.inside(mut m: Review, down: bool) -> bool {
+    let most = m.max_scroll()
+    let t = at_tab(m.tab)
+    let room = m.room()
+    let top = m.scroll[t]
+    let half = nein.text.most(1, room / 2)
+    let .Some(it) = m.item_in(m.tab) else { m.scroll_by(if down { half.to_i64() } else { 0 - half.to_i64() }); return true }
+    // Un elemento no llega más allá del final de la página, aunque contase líneas en blanco ya recortadas.
+    let bottom = nein.text.least(it.line + it.height, m.lines(m.tab).len())
+    let at = m.cursor[t]
+    m.scroll[t] = if down && bottom > top + room { nein.text.least(top + half, bottom - room) }
+        else if down && at + 1 == m.items(m.tab).len() && top < most { nein.text.least(top + half, most) }
+        else if !down && it.line < top { nein.text.most(it.line, nein.text.less(top, half)) }
+        else if !down && at == 0 && top > 0 { nein.text.less(top, half) } else { return false }
+    true
+}
+
+fn Review.focus(mut m: Review, key: str) -> bool {
+    m.build(m.tab)
+    let .Some(i) = m.items(m.tab).find_index({ it => it.key == key }) else { return false }
+    m.cursor[at_tab(m.tab)] = i
+    m.ensure_visible()
+    true
+}
+
+/// El elemento siguiente o el anterior, después de enseñar lo que quedaba por ver en ese sentido.
+fn Review.move_by(mut m: Review, down: bool) {
+    if m.inside(down) { return }
+    let t = at_tab(m.tab)
+    let before = m.cursor[t]
+    let next = if down { nein.text.least(before + 1, nein.text.less(m.items(m.tab).len(), 1)) } else { nein.text.less(before, 1) }
+    // En un extremo no hay adónde ir: la página se queda donde la dejó el desplazamiento.
+    if next == before { return }
+    m.cursor[t] = next
+    m.ensure_visible()
+    // Al llegar a un elemento más alto que la ventana se empieza por su primera línea.
+    if m.item_in(m.tab) is .Some(it) { if it.height > m.room() { m.scroll[t] = nein.text.least(it.line, m.max_scroll()) } }
+}
+
+/// Media pantalla: dentro de un elemento alto desplaza; si no, salta de elemento.
+fn Review.half_page(mut m: Review, down: bool) {
+    if m.inside(down) { return }
+    let t = at_tab(m.tab)
+    let i = m.cursor[t]
+    let half = nein.text.most(1, m.room() / 2)
+    let all = m.items(m.tab)
+    let from = if i < all.len() { all[i].line } else { 0 }
+    loop {
+        if (down && i + 1 >= all.len()) || (!down && i == 0) { break }
+        i = if down { i + 1 } else { i - 1 }
+        if (down && all[i].line >= from + half) || (!down && all[i].line + half <= from) { break }
+    }
+    m.cursor[t] = i
+    m.ensure_visible()
+}
+
+fn Review.open_tab(mut m: Review, t: Tab) {
+    m.tab = t
+    m.filter = ""
+    m.searching = false
+    m.repaint()
+    m.ensure_visible()
+}
+
+fn Review.remember(mut m: Review) { if m.current() is .Some(it) { m.stack.push(Spot { tab: m.tab, key: it.key.clone(), run: m.run.clone() }) } }
+
+/// Salta a un elemento de otra vista, que `ctrl+o` deshace.
+fn Review.jump(mut m: Review, t: Tab) {
+    m.remember()
+    m.tab = t
+    m.filter = ""
+    m.repaint()
+}
+
+// -----------------------------------------------------------------------------
+// RATÓN Y PEGADO
+// -----------------------------------------------------------------------------
+
+pub fn Review.resize(mut m: Review, width: u64, height: u64) {
+    m.width = width
+    m.height = height
+    m.repaint()
+    if m.loaded() { m.ensure_visible() }
+}
+
+/// Con una pregunta, un texto a medias o la ayuda delante, el ratón no contesta.
+fn Review.modal(m: Review) -> bool { !m.loaded() || m.input.is_some() || m.asking || !m.confirm.is_empty() || m.searching || m.help }
+
+pub fn Review.wheel(mut m: Review, down: bool) { if !m.modal() { m.scroll_by(if down { WHEEL } else { 0 - WHEEL }) } }
+
+/// Enfoca el elemento de la línea pulsada, o abre la vista pulsada en la tira de vistas.
+pub fn Review.click(mut m: Review, x: u64, y: u64) {
+    if m.modal() { return }
+    let head = m.header(m.total()).len()
+    if y + STRIP == head {
+        let at: u64 = 2
+        for t in m.tabs() {
+            let width = nein.text.width(m.tab_label(t))
+            if x >= at && x < at + width { if t != m.tab { m.open_tab(t) }; break }
+            at += width + 3
+        }
+    } else if y >= head && y < head + m.room() {
+        m.build(m.tab)
+        let line = y - head + m.scroll[at_tab(m.tab)]
+        if m.items(m.tab).find_index({ it => line >= it.line && line < it.line + it.height }) is .Some(i) { m.cursor[at_tab(m.tab)] = i }
+    }
+}
+
+pub fn Review.paste(mut m: Review, text: str) { if move std.mem.take(mut m.input) is .Some(t) { m.input = .Some(Typing { text: nein.text.limit_runes("${t.text}${nein.text.clean(text).replace("\n", " ")}", REASON_LIMIT), finding: t.finding }) } }
+
+// -----------------------------------------------------------------------------
+// TECLAS
+// -----------------------------------------------------------------------------
+
+pub fn Review.key(mut m: Review, name: str, text: str) {
+    if name == "ctrl+c" { m.out.push(.Leave); return }
+    if !m.loaded() { if name == "q" || name == "esc" { m.out.push(.Leave) }; return }
+    if m.input.is_some() { m.reason_key(name, text); return }
+    if m.asking { m.answer_review(is_yes(name)); return }
+    if !m.confirm.is_empty() { m.answer_apply(name); return }
+    if m.searching { m.search_key(name, text); return }
+    if m.help { if nein.guard.one_of(["esc", "?", "q"], name) { m.help = false }; return }
+    m.message = ""
+    let t = at_tab(m.tab)
+    match name {
+        "q" => { m.out.push(.Leave); return }
+        "?" => { m.help = true; return }
+        "tab" | "shift+tab" => {
+            let all = m.tabs()
+            let at = all.find_index({ one => one == m.tab }) ?? 0
+            m.open_tab(all[(at + (if name == "tab" { 1 } else { all.len() - 1 })) % all.len()])
+            return
+        }
+        "j" | "down" => { m.move_by(true); return }
+        "k" | "up" => { m.move_by(false); return }
+        "g" | "home" => { m.cursor[t] = 0; m.scroll[t] = 0; m.ensure_visible(); return }
+        "G" | "shift+g" | "end" => { m.scroll[t] = m.max_scroll(); m.cursor[t] = nein.text.less(m.items(m.tab).len(), 1); m.ensure_visible(); return }
+        "shift+down" | "alt+down" => { m.scroll_by(WHEEL); return }
+        "shift+up" | "alt+up" => { m.scroll_by(0 - WHEEL); return }
+        "ctrl+d" | "pgdown" => { m.half_page(true); return }
+        "ctrl+u" | "pgup" => { m.half_page(false); return }
+        "/" | "f" => { m.searching = true; m.filter = ""; m.repaint(); return }
+        "esc" => { if !m.filter.is_empty() { m.filter = ""; m.repaint(); m.ensure_visible() } else if m.view.historical { m.to_balance() }; return }
+        "ctrl+o" => { m.back(); return }
+        "r" => { m.reload(true); return }
+        "a" => { m.ask_apply(); return }
+        "o" => { m.edit(); return }
+        "y" => { let copied = m.copy_text(); if !copied.is_empty() { m.say(m.l("copiado si tu terminal lo permite: $copied", "copied if your terminal allows it: $copied"), false); m.out.push(.Copy(copied)) }; return }
+        "R" => { m.ask_review(); return }
+        _ => ()
+    }
+    match m.tab { .Findings => m.finding_key(name), .Changes => m.changes_key(name), _ => if name == "enter" { m.open_current() } }
+}
+
+fn Review.search_key(mut m: Review, name: str, text: str) {
+    match name {
+        "esc" => { m.searching = false; m.filter = "" }
+        "enter" => m.searching = false
+        "backspace" => m.filter = nein.text.drop_last(m.filter)
+        _ => m.filter.push(text)
+    }
+    m.cursor[at_tab(m.tab)] = 0
+    m.repaint()
+    m.ensure_visible()
+}
+
+/// De la evidencia histórica al balance actual.
+fn Review.to_balance(mut m: Review) {
+    m.run = ""
+    m.stack = []
+    m.reload(false)
+}
+
+fn Review.back(mut m: Review) {
+    let .Some(last) = (try m.stack.pop()).ok() else { if m.view.historical { m.to_balance() }; return }
+    if last.run != m.run { m.run = last.run.clone(); m.restore = .Some(last); m.reload(false); return }
+    m.tab = last.tab
+    m.filter = ""
+    m.repaint()
+    let _ = m.focus(last.key)
+}
+
+/// `enter` en el recorrido abre el diff de su paso; en la cadena, la revisión de su tramo.
+fn Review.open_current(mut m: Review) {
+    let .Some(it) = m.current() else { return }
+    if it.step is .Some(step) {
+        let file: Option<u64> = .None
+        if m.view.run is .Some(run) { for path in run.tour[step].files { if file.is_none() { file = m.view.files.find_index { one => one.path == path } } } }
+        if file is .Some(i) { m.jump(.Changes); m.folds.insert(i, true); let _ = m.focus("file:$i") }
+    }
+    let .Some(stage) = it.stage else { return }
+    let chain = m.view.chain.clone() ?? return
+    let one = chain.stages[stage]
+    if one.status != "done" || one.run_id.is_empty() { m.say(m.l("este tramo no tiene una revisión terminada", "this stage has no finished review"), false); return }
+    m.remember()
+    m.run = one.run_id.clone()
+    m.restore = .Some(Spot { tab: .Findings, key: "", run: "" })
+    m.reload(false)
+}
+
+// -----------------------------------------------------------------------------
+// HALLAZGOS
+// -----------------------------------------------------------------------------
+
+fn Review.read_only(m: Review) -> str { m.l("evidencia histórica: esc vuelve al balance para decidir", "historical evidence: esc returns to the balance to decide") }
+
+fn Review.reason_of(m: Review, f: FindingView) -> str { m.drafts.lookup(f.thread) ?? (if f.rating is .Some(r) { r.reason.clone() } else { "" }) }
+
+fn Review.finding_key(mut m: Review, name: str) {
+    if m.current() is .Some(it) { if it.resolved && name == "enter" { m.open_resolved = !m.open_resolved; m.repaint(); m.ensure_visible(); return } }
+    let .Some(f) = m.finding() else { return }
+    if name == "enter" {
+        if !m.expanded.remove(f.thread) { let _ = m.expanded.insert(f.thread.clone()) }
+        m.repaint()
+        m.ensure_visible()
+        return
+    }
+    if name == "c" { m.jump_to_citation(f); return }
+    let verdict = match name { "1" => "vale", "2" => "descartar", "3" => "investigar", _ => "" }
+    let picks = name == "space" || name == "x"
+    if verdict.is_empty() && !picks && name != "m" { return }
+    if m.view.historical { m.say(m.read_only(), false); return }
+    if !verdict.is_empty() { m.rate(f, verdict, m.reason_of(f), ""); return }
+    if !picks { m.input = .Some(Typing { finding: f.id.clone(), text: m.reason_of(f) }); return }
+    if !f.can_pick { m.say(if f.status == "resolved" { m.l("lo resuelto ya no se envía", "a resolved finding is no longer sent") } else { m.l("lo descartado no se envía a corregir", "a dismissed finding is not sent to be fixed") }, false); return }
+    m.load(.Select { id: f.id.clone(), on: !f.selected }, Then { keep: true })
+}
+
+fn Review.rate(mut m: Review, f: FindingView, verdict: str, reason: str, note: str) { m.load(.Rate { id: f.id.clone(), verdict: verdict.clone(), reason: reason.clone() }, Then { keep: true, thread: f.thread.clone(), note: note.clone() }) }
+
+fn Review.jump_to_citation(mut m: Review, f: FindingView) {
+    let placed: Vec<(u64, u64)> = []
+    for c in f.citations { if c.file is .Some(file) { if c.row is .Some(row) { placed.push((file, row)) } } }
+    if placed.is_empty() { m.say(if f.citations.is_empty() { m.l("este hallazgo no cita líneas", "this finding cites no lines") } else { m.l("la cita cae fuera de este diff", "the citation falls outside this diff") }, false); return }
+    let next = m.next_citation.lookup(f.thread) ?? 0
+    let (file, row) = placed[next % placed.len()]
+    m.next_citation.insert(f.thread.clone(), next + 1)
+    m.jump(.Changes)
+    m.folds.insert(file, true)
+    let _ = m.focus("row:$file:$row")
+}
+
+fn Review.reason_key(mut m: Review, name: str, text: str) {
+    let .Some(t) = std.mem.take(mut m.input) else { return }
+    match name {
+        "esc" => return
+        "backspace" => t.text = nein.text.drop_last(t.text)
+        "ctrl+u" => t.text = ""
+        "enter" => {
+            let .Some(i) = m.view.findings.find_index({ one => one.id == t.finding }) else { return }
+            let f = m.view.findings[i].clone()
+            if f.rating is .Some(r) { m.rate(f, r.verdict, t.text, m.l("motivo guardado", "reason saved")); return }
+            // Sin valoración, el motivo espera a que se elija una.
+            m.drafts.insert(f.thread.clone(), t.text.clone())
+            m.repaint()
+            m.say(m.l("motivo guardado para cuando valores: 1 vale · 2 descartar · 3 investigar", "reason kept until you rate: 1 valid · 2 dismiss · 3 investigate"), false)
+            return
+        }
+        _ => t.text = nein.text.limit_runes("${t.text}$text", REASON_LIMIT)
+    }
+    m.input = .Some(t)
+}
+
+// -----------------------------------------------------------------------------
+// CAMBIOS
+// -----------------------------------------------------------------------------
+
+fn Review.marks_of(m: Review, it: Item) -> Vec<u64> {
+    let file = it.file ?? return []
+    let row = it.row ?? return []
+    m.view.files[file].rows[row].marks.clone()
+}
+
+fn Review.changes_key(mut m: Review, name: str) {
+    let .Some(it) = m.current() else { return }
+    let .Some(file) = it.file else { return }
+    if name == "enter" {
+        if it.row.is_none() { let open = m.file_open(file); m.folds.insert(file, !open); m.repaint(); m.ensure_visible(); return }
+        let marks = m.marks_of(it)
+        if marks.is_empty() { return }
+        let .Some(i) = m.view.findings.find_index({ one => one.number == marks[0] }) else { return }
+        let f = m.view.findings[i].clone()
+        m.jump(.Findings)
+        if f.group == "resolved" { m.open_resolved = true }
+        let _ = m.focus("f:${f.thread}")
+        return
+    }
+    let marks = name == "n" || name == "N"
+    if !marks && name != "]" && name != "[" { return }
+    let down = name == "n" || name == "]"
+    let at = m.cursor[2]
+    let count = m.items(.Changes).len()
+    loop {
+        if (down && at + 1 >= count) || (!down && at == 0) { break }
+        at = if down { at + 1 } else { at - 1 }
+        let one = m.items(.Changes)[at].clone()
+        if marks { if m.marks_of(one).is_empty() { continue } } else if one.row.is_some() { continue }
+        m.cursor[2] = at
+        m.ensure_visible()
+        return
+    }
+    if marks { m.say(m.l("no hay marcas en el diff", "no marks in the diff"), false) }
+}
+
+// -----------------------------------------------------------------------------
+// EDITOR Y PORTAPAPELES
+// -----------------------------------------------------------------------------
+
+/// Abre en el editor el archivo y la línea de lo enfocado.
+fn Review.edit(mut m: Review) {
+    let nothing = m.l("aquí no hay un archivo que abrir", "there is no file to open here")
+    let it = m.current()
+    let .Some(run) = m.view.run.clone() else { m.say(nothing, false); return }
+    let path = ""
+    let line: u64 = 1
+    let warn = ""
+    if m.tab == .Findings {
+        if m.finding() is .Some(f) { if !f.citations.is_empty() {
+            let c = f.citations[0]
+            path = c.path.clone()
+            line = c.start
+            if c.sha != run.head_sha { warn = m.l("la cita es de ${short(c.sha)}: la línea puede no coincidir", "the citation is from ${short(c.sha)}: the line may not match") }
+        } }
+    } else if it is .Some(one) { if one.file is .Some(file) {
+        let f = m.view.files[file]
+        path = f.path.clone()
+        // Una línea retirada no existe en el head: se abre en la anterior que sí sigue.
+        if one.row is .Some(row) { for i in 0..row + 1 { if f.rows[i].after is .Some(n) { line = n } } }
+    } }
+    if path.is_empty() { m.say(nothing, false); return }
+    m.out.push(.Edit { path, line, head: run.head_sha.clone(), warn })
+}
+
+/// Vuelve del editor: por qué no se abrió, o si el fichero ya no es el que se revisó.
+pub fn Review.edited(mut m: Review, error: str, warn: str, changed: bool) {
+    if !error.is_empty() { m.say(m.l("el editor no se abrió: $error", "the editor did not open: $error"), true) }
+    else if !warn.is_empty() { m.say(warn, false) }
+    else if changed { m.say(m.l("el archivo cambió desde la revisión: la línea puede no coincidir", "the file changed since the review: the line may not match"), false) }
+}
+
+/// Lo útil para pegar del elemento enfocado.
+fn Review.copy_text(mut m: Review) -> str {
+    let .Some(it) = m.current() else { return "" }
+    if m.finding() is .Some(f) { return if f.probe is .Some(p) { p.command.clone() } else if !f.citations.is_empty() { f.citations[0].r#ref.clone() } else { f.title.clone() } }
+    if it.file is .Some(file) {
+        let f = m.view.files[file]
+        if it.row is .Some(row) { if f.rows[row].after is .Some(n) { return "${f.path}:$n" } }
+        return f.path.clone()
+    }
+    if it.step is .Some(step) { if m.view.run is .Some(run) { return std.text.join(run.tour[step].files, " ") } }
+    if it.stage is .Some(stage) { if m.view.chain is .Some(c) { let one = c.stages[stage]; return if one.pr_url.is_empty() { one.head_sha.clone() } else { one.pr_url.clone() } } }
+    ""
+}
+
+// -----------------------------------------------------------------------------
+// REVISAR DE NUEVO
+// -----------------------------------------------------------------------------
+
+/// Comprueba que se puede revisar aquí y que la rama activa es la de esta sesión, y pregunta.
+fn Review.ask_review(mut m: Review) {
+    if m.view.historical { m.say(m.read_only(), false); return }
+    if m.view.chain.is_some() { m.say(m.l("una cadena se revisa desde n_ein con su manifiesto", "a chain is reviewed from n_ein with its manifest"), false); return }
+    let running = if m.view.latest is .Some(latest) { latest.status == "running" } else { false }
+    if m.reviewing || running { m.say(m.l("ya hay una revisión en curso", "a review is already running"), false); return }
+    m.out.push(.Find)
+}
+
+pub fn Review.found(mut m: Review, session: str, name: str) { if session == m.session { m.asking = true } else { m.say(m.l("la rama activa es $name: revísala desde n_ein", "the active branch is $name: review it from n_ein"), false) } }
+
+fn Review.answer_review(mut m: Review, yes: bool) {
+    m.asking = false
+    if !yes { m.say(m.nothing_sent(), false); return }
+    m.reviewing = true
+    m.say(m.l("revisando en segundo plano; si sales, la revisión se cancela", "reviewing in the background; quitting cancels the review"), false)
+    m.out.push(.Again)
+}
+
+fn Review.nothing_sent(m: Review) -> str { m.l("no se ha enviado nada", "nothing was sent") }
+
+/// La revisión pedida aquí terminó, con el motivo si no fue bien.
+pub fn Review.reviewed(mut m: Review, failure: str) {
+    m.reviewing = false
+    let done = m.l("revisión terminada", "review finished")
+    let failed = m.l("la revisión no terminó", "the review did not finish")
+    if failure.is_empty() { m.say(done, false) } else { m.say("$failed: $failure", true) }
+    m.reload(true)
+    if m.direct { m.out.push(.Notify { title: if failure.is_empty() { done } else { failed }, body: m.view.session.branch.clone() }) }
+}
+
+// -----------------------------------------------------------------------------
+// ENTREGAR LA SELECCIÓN
+// -----------------------------------------------------------------------------
+
+/// Lo que se diría en n_ein; la skill previewer lo reconoce.
+fn Review.phrase(m: Review) -> str { phrase_of(if m.view.chain is .Some(c) { c.name.clone() } else { "" }, m.lang == "en") }
+
+pub fn phrase_of(chain: str, en: bool) -> str {
+    if chain.is_empty() { return if en { "apply the review" } else { "aplica la revisión" } }
+    if en { "apply the review of chain $chain" } else { "aplica la revisión de la cadena $chain" }
+}
+
+fn Review.copied(m: Review) -> str { m.l("di «${m.phrase()}» en n_ein; la he copiado si tu terminal lo permite", "say «${m.phrase()}» in n_ein; copied if your terminal allows it") }
+
+/// Pregunta a quién iría lo marcado y espera confirmación; sin nadie a quien dárselo, copia la frase.
+fn Review.ask_apply(mut m: Review) {
+    if m.view.historical { m.say(m.read_only(), false); return }
+    if m.view.picked == 0 { m.say(m.l("no hay nada marcado: espacio marca lo que quieras corregir", "nothing is marked: space marks what you want fixed"), false); return }
+    if !m.direct { m.say(m.copied(), false); m.out.push(.Copy(m.phrase())); return }
+    m.out.push(.Reach)
+}
+
+/// Quién recibiría la selección.
+pub fn Review.reachable(mut m: Review, target: str) { m.confirm = target.clone() }
+
+fn Review.answer_apply(mut m: Review, name: str) {
+    let yes = is_yes(name)
+    if !yes && !nein.guard.one_of(["n", "esc", "q"], name) { return }
+    m.confirm = ""
+    if yes { m.out.push(.Send(m.phrase())) } else { m.say(m.nothing_sent(), false) }
+}
+
+pub fn Review.sent(mut m: Review, agent: str) { m.say(m.l("enviado a $agent: «${m.phrase()}»", "sent to $agent: «${m.phrase()}»"), false) }
+
+/// Dice por qué no se entregó y deja la frase copiada para decirla a mano.
+pub fn Review.refused(mut m: Review, code: str, detail: str) {
+    let why = match code {
+        "no-origin" => m.l("no sé qué agente pidió esta revisión", "I do not know which agent asked for this review")
+        "no-agent" => m.l("en el panel de origen ya no hay un agente", "the original pane no longer has an agent")
+        "draft" => m.l("n_ein tiene un mensaje a medio escribir: envíalo o bórralo antes", "n_ein has a half-written message: send or clear it first")
+        "session" => m.l("n_ein ya está en otra conversación, no en la que pidió esta revisión", "n_ein is in another conversation now, not the one that asked for this review")
+        "busy" => m.l("el agente está ocupado ($detail): espera a que termine", "the agent is busy ($detail): wait until it finishes")
+        "elsewhere" => m.l("ese agente trabaja en otra carpeta: $detail", "that agent works in another folder: $detail")
+        "branch" => m.l("la rama activa es $detail y la revisión es de otra: vuelve a ella antes de aplicar", "the active branch is $detail and the review belongs to another: switch back before applying")
+        _ => m.l("el panel del agente no responde: $detail", "the agent's pane does not answer: $detail")
+    }
+    m.say("$why · ${m.copied()}", true)
+    m.out.push(.Copy(m.phrase()))
+}

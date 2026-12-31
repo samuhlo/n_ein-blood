@@ -1,0 +1,124 @@
+// [CHECK] Los guiones del revisor de n_ein y lo que él mismo pinta con ellos (tests/revisor).
+namespace nein.review
+
+struct Fake { script: std.json.Value, view: ViewModel, log: Vec<str> = [], fail: str = "", review: str = "", target: str = "claude · w1:p1", code: str = "", detail: str = "", session: str = "s1", name: str = "feat/clip", quit: bool = false }
+
+fn view_in(v: std.json.Value) -> ViewModel fails { std.json.Bad } {
+    // El almacén de n_ein limpia lo que enseña antes de pintarlo.
+    std.json.decode<ViewModel>(nein.text.clean_value(v).encode())?
+}
+
+fn Fake.changed(mut f: Fake, id: str) -> Result<ViewModel, str> {
+    let v = f.view.clone()
+    let picked: u64 = 0
+    for i in 0..v.findings.len() {
+        if v.findings[i].id == id {
+            let verdict = if v.findings[i].rating is .Some(r) { r.verdict.clone() } else { "" }
+            v.findings[i].can_pick = v.findings[i].status != "resolved" && verdict != "descartar"
+            if !v.findings[i].can_pick { v.findings[i].selected = false }
+        }
+        if v.findings[i].selected { picked += 1 }
+    }
+    v.picked = picked
+    v.version.push("+")
+    f.view = v.clone()
+    .Ok(v)
+}
+
+fn Fake.settle(mut f: Fake, mut m: Review) fails { std.json.Bad } {
+    while !m.out.is_empty() {
+        for want in move std.mem.take(mut m.out) {
+            match move want {
+                .View(run) => {
+                    f.log.push("vista $run")
+                    if !f.fail.is_empty() { m.arrived(.Err(f.fail.clone())) } else { m.arrived(.Ok(if run.is_empty() { f.view.clone() } else { view_in(nein.js.child(nein.js.child(f.script, "runs"), run))? })) }
+                }
+                .Version => if f.fail.is_empty() { m.versioned(f.view.version) }
+                .Progress(_) => m.progressed(Progress { status: "running", started: "2026-12-11T08:56:48Z", activity: nein.js.text(f.script, "activity") })
+                .Rate { id, verdict, reason } => {
+                    f.log.push("valora $id $verdict «$reason»")
+                    if !f.fail.is_empty() { m.arrived(.Err(f.fail.clone())); continue }
+                    for i in 0..f.view.findings.len() { if f.view.findings[i].id == id { f.view.findings[i].rating = .Some(Rating { verdict: verdict.clone(), reason: reason.clone() }) } }
+                    m.arrived(f.changed(id))
+                }
+                .Select { id, on } => {
+                    f.log.push("marca $id $on")
+                    if !f.fail.is_empty() { m.arrived(.Err(f.fail.clone())); continue }
+                    for i in 0..f.view.findings.len() { if f.view.findings[i].id == id { f.view.findings[i].selected = on } }
+                    m.arrived(f.changed(id))
+                }
+                .Find => if f.fail.is_empty() { m.found(f.session, f.name) } else { m.say(f.fail, true) }
+                .Again => { f.log.push("revisa"); m.reviewed(f.review) }
+                .Notify { title, body } => f.log.push("avisa $title · $body")
+                .Reach => if f.code.is_empty() { m.reachable(f.target) } else { m.refused(f.code, f.detail) }
+                .Send(phrase) => if f.code.is_empty() { f.log.push("entrega $phrase"); m.sent("claude") } else { m.refused(f.code, f.detail) }
+                .Copy(text) => f.log.push("copia $text")
+                .Edit { path, line, warn, .. } => { f.log.push("edita ${std.path.join(f.view.session.repo, path)}:$line"); m.edited("", warn, true) }
+                .Leave => f.quit = true
+            }
+        }
+    }
+}
+
+fn pair(v: std.json.Value, key: str) -> (u64, u64) { let all = nein.js.list(v, key); if all.len() == 2 { (all[0].as_u64() ?? 0, all[1].as_u64() ?? 0) } else { (0, 0) } }
+
+fn Fake.act(mut f: Fake, mut m: Review, step: std.json.Value) fails { std.json.Bad } {
+    if nein.js.has(step, "resize") { let (w, h) = pair(step, "resize"); m.resize(w, h) }
+    else if nein.js.has(step, "key") { let name = nein.js.text(step, "key"); m.key(name, if name == "space" { " " } else if std.text.next_grapheme(name, 0) == name.len() { name } else { "" }) }
+    else if nein.js.has(step, "text") { for c in nein.ui.letters(nein.js.text(step, "text")) { m.key(if c == " " { "space" } else { c }, c); f.settle(mut m)? } }
+    else if nein.js.has(step, "paste") { m.paste(nein.js.text(step, "paste")) }
+    else if nein.js.has(step, "wheel") { m.wheel((nein.js.whole(step, "wheel") ?? 0) > 0) }
+    else if nein.js.has(step, "click") { let (x, y) = pair(step, "click"); m.click(x, y) }
+    else if nein.js.has(step, "wait") { m.now += nein.js.whole(step, "wait") ?? 0 }
+    else if nein.js.has(step, "tick") { m.tick() }
+    else if nein.js.has(step, "view") { f.view = view_in(nein.js.child(step, "view"))? }
+    else if nein.js.has(step, "fail") { f.fail = nein.js.text(step, "fail") }
+    else if nein.js.has(step, "apply") { let a = nein.js.child(step, "apply"); f.target = nein.js.text(a, "target"); f.code = nein.js.text(a, "code"); f.detail = nein.js.text(a, "detail") }
+    else if nein.js.has(step, "review") { f.review = nein.js.text(step, "review") }
+    else { let a = nein.js.child(step, "found"); f.session = nein.js.text(a, "session"); f.name = nein.js.text(a, "name") }
+    f.settle(mut m)?
+}
+
+test "el revisor pinta lo que pinta el de n_ein" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let wrong: u64 = 0
+        for file in std.sys.Fs.list("tests/revisor")? {
+            if !file.name.ends_with(".json") { continue }
+            let name = file.name.replace(".json", "")
+            let script = nein.js.parse(std.sys.Fs.read_text("tests/revisor/${file.name}")?)
+            let v = view_in(nein.js.child(script, "view"))?
+            if nein.js.flag(script, "printed") {
+                for width in [60u64, 96, 140] { if printed(v, width) != std.sys.Fs.read_text("tests/revisor/$name-$width.txt")? { wrong += 1; std.sys.Stdio.eprintln("× $name $width\n${printed(v, width)}") } }
+                continue
+            }
+            let want: Vec<str> = []
+            for line in std.sys.Fs.read_text("tests/revisor/$name.txt")?.trim_end().split("\n") { if line.starts_with("── ") { want.push("") } else { let n = want.len() - 1; want[n].push("$line\n") } }
+            let f = Fake { script: script.clone(), view: v, fail: nein.js.text(script, "fail") }
+            let m = Review { p: nein.ui.Painter { color: nein.js.flag(script, "color") }, session: "s1", now: 1796979600000, lang: nein.js.text(nein.js.child(script, "view"), "lang"), direct: nein.js.flag(script, "herdr") }
+            m.open()
+            f.settle(mut m)?
+            let before: Vec<str> = []
+            let steps = nein.js.list(script, "steps")
+            for i in 0..want.len() {
+                f.act(mut m, steps[i])?
+                let lines = [nein.ui.written(line) for line in m.screen()]
+                let got = if lines.len() == before.len() { "" } else { "${lines.len()} filas\n" }
+                for k in 0..lines.len() { if k >= before.len() || lines[k] != before[k] { got.push("${nein.text.pad_left("$k", 2)}│${lines[k]}\n") } }
+                before = lines
+                for one in std.mem.take(mut f.log) { got.push("→ ${nein.js.quoted(one)}\n") }
+                if f.quit { got.push("sale\n") }
+                if got == want[i] { continue }
+                wrong += 1
+                std.sys.Stdio.eprintln("× $name paso ${i + 1} ${nein.text.limit_runes(steps[i].encode(), 120)}")
+                let a = want[i].split("\n")
+                let b = got.split("\n")
+                let n: u64 = 0
+                for one in a { if !b.contains(one) && n < 3 { n += 1; std.sys.Stdio.eprintln("  - $one") } }
+                n = 0
+                for one in b { if !a.contains(one) && n < 3 { n += 1; std.sys.Stdio.eprintln("  + $one") } }
+                break
+            }
+        }
+        assert wrong == 0
+    }
+}

@@ -1,0 +1,221 @@
+// =============================================================================
+// [DATA] LO QUE GUARDA UNA REVISIÓN
+// La forma común entre el motor, el almacén y la pantalla. Un hallazgo solo
+// existe si cita líneas reales del SHA revisado; la sonda, si la hay, la ejecutó
+// el motor. Se guarda como JSON: un campo que falta toma su valor de aquí.
+// =============================================================================
+namespace nein.review
+
+/// Una cita validada: `ruta@SHA:L12` o `ruta@SHA:L12-L18`, con el texto que había en ese SHA.
+@derive(std.Json)
+pub struct Citation { pub r#ref: str, pub path: str, pub sha: str, pub start: u64, pub end: u64, pub text: str = "" }
+
+/// La misma sonda sobre la base.
+@derive(std.Json)
+pub struct Baseline { pub sha: str, pub outcome: str = "", pub reason: str = "", pub exit_code: Option<i64> = .None, pub output: str = "" }
+
+/// Resultado de la comprobación, distinto del estado del proceso que la ejecutó. `outcome`: reproduced,
+/// passed, not_applicable, error, inconclusive o not_run.
+@derive(std.Json)
+pub struct Probe {
+    pub command: str
+    pub file: str = ""
+    /// Contenido de la sonda: la copia se borra, esto queda para poder leerla.
+    pub source: str = ""
+    pub protocol: str = ""
+    pub check: str = ""
+    pub compare_base: bool = false
+    pub exit_code: Option<i64> = .None
+    pub output: str = ""
+    pub outcome: str = "inconclusive"
+    pub reason: str = ""
+    pub baseline: Option<Baseline> = .None
+}
+
+/// Un paso del recorrido: una parte del cambio, en el orden en que conviene leerla.
+@derive(std.Json)
+pub struct TourStep { pub title: str, pub plain: str = "", pub why: str = "", pub files: Vec<str> = [], pub earlier: bool = false }
+
+@derive(std.Json)
+pub struct Spec { pub source: str, pub path: str = "", pub modified: str = "", pub note: str = "" }
+
+@derive(std.Json)
+pub struct Side { pub exit_code: Option<i64> = .None, pub output: str = "" }
+
+/// `outcome`: passed, regressed (falla en el head y pasa en la base), broken (falla en las dos), failed
+/// (falla y no se pudo comparar) o not_run, con su motivo.
+@derive(std.Json)
+pub struct Suite { pub command: str = "", pub from: str = "", pub outcome: str, pub reason: str = "", pub seconds: u64 = 0, pub head: Option<Side> = .None, pub base: Option<Side> = .None }
+
+@derive(std.Json)
+pub struct Shot { pub name: str, pub caption: str = "", pub command: str = "", pub source: str = "" }
+
+@derive(std.Json)
+pub struct Fallback { pub requested: str, pub reason: str }
+
+/// Un proceso: su número y cuándo arrancó, porque el sistema reutiliza los números.
+@derive(std.Json)
+pub struct Owner { pub pid: u64, pub identity: str = "" }
+
+@derive(std.Json)
+pub struct Rating { pub verdict: str, pub reason: str = "" }
+
+// -----------------------------------------------------------------------------
+// LA VISTA
+// -----------------------------------------------------------------------------
+
+@derive(std.Json)
+pub struct BaselineView { pub sha: str, pub label: str, pub reason: str = "", pub output: str = "" }
+
+@derive(std.Json)
+pub struct ProbeView { pub command: str, pub state: str, pub label: str, pub exit_code: Option<i64> = .None, pub reason: str = "", pub file: str = "", pub source: str = "", pub output: str = "", pub baseline: Option<BaselineView> = .None }
+
+/// `file` y `row` señalan la línea del diff donde empieza la cita; nada si cae fuera de él.
+@derive(std.Json)
+pub struct CitationView { pub r#ref: str, pub path: str, pub sha: str, pub start: u64, pub text: str = "", pub file: Option<u64> = .None, pub row: Option<u64> = .None }
+
+@derive(std.Json)
+pub struct HistoryView { pub stage: str, pub integration: bool = false, pub outcome: str, pub revision: u64, pub head_sha: str, pub note: str = "" }
+
+@derive(std.Json)
+pub struct FindingView {
+    pub id: str
+    pub thread: str
+    pub number: u64
+    /// current, unchecked o resolved.
+    pub group: str
+    /// new, persists, resolved o unchecked.
+    pub status: str
+    pub kind: str
+    pub severity: str
+    pub title: str
+    pub plain: str
+    pub condition: str = ""
+    pub consequence: str = ""
+    pub verification: str = ""
+    pub head_sha: str = ""
+    pub security: bool = false
+    pub preexisting: bool = false
+    pub rating: Option<Rating> = .None
+    pub selected: bool = false
+    pub can_pick: bool = false
+    pub citations: Vec<CitationView> = []
+    pub probe: Option<ProbeView> = .None
+    /// Por qué la sonda no demuestra nada todavía.
+    pub evidence_note: str = ""
+    pub check_note: str = ""
+    pub history: Vec<HistoryView> = []
+}
+
+/// `marks`: números de los hallazgos cuya cita empieza en esta fila. `kind`: hunk, same, added o removed.
+@derive(std.Json)
+pub struct RowView { pub kind: str, pub text: str, pub before: Option<u64> = .None, pub after: Option<u64> = .None, pub cited: bool = false, pub marks: Vec<u64> = [] }
+
+@derive(std.Json)
+pub struct FileView { pub path: str, pub added: u64 = 0, pub removed: u64 = 0, pub marks: u64 = 0, pub open: bool = false, pub rows: Vec<RowView> = [] }
+
+@derive(std.Json)
+pub struct ShotView { pub name: str, pub caption: str = "", pub command: str = "", pub source: str = "", pub path: str = "", pub exists: bool = false }
+
+@derive(std.Json)
+pub struct RunView {
+    pub id: str, pub base_sha: str, pub head_sha: str, pub since: str = "", pub summary: str = "", pub spec: Option<Spec> = .None, pub risk: str = "", pub suite: Option<Suite> = .None, pub tour: Vec<TourStep> = []
+    pub model: str = "", pub thinking: str = "", pub fallback: Option<Fallback> = .None, pub self_reviewed: bool = false
+    pub gaps: Vec<str> = [], pub skipped: Vec<str> = [], pub rejected: Vec<str> = [], pub screenshots: Vec<ShotView> = []
+}
+
+@derive(std.Json)
+pub struct StageView { pub name: str, pub kind: str, pub status: str, pub run_id: str = "", pub base_sha: str, pub head_sha: str, pub pr_url: str = "", pub error: str = "" }
+
+@derive(std.Json)
+pub struct LastReviewed { pub stage: str, pub revision: u64, pub head_sha: str }
+
+@derive(std.Json)
+pub struct ChainView { pub name: str, pub revision: u64, pub complete: bool = false, pub busy: bool = false, pub drift: Vec<str> = [], pub last_reviewed: Option<LastReviewed> = .None, pub stages: Vec<StageView> = [] }
+
+@derive(std.Json)
+pub struct SessionView { pub id: str = "", pub repo: str = "", pub name: str = "", pub branch: str = "", pub pr_url: str = "" }
+
+@derive(std.Json)
+pub struct LatestView { pub id: str, pub status: str, pub error: str = "", pub started: str = "" }
+
+@derive(std.Json)
+pub struct RunsView { pub count: u64 = 0, pub usage: str = "" }
+
+@derive(std.Json)
+pub struct LabelView { pub name: str, pub revision: u64 }
+
+@derive(std.Json)
+pub struct ViewModel {
+    pub lang: str = "es"
+    /// Cambia con cada revisión o decisión: quien tenga la vista abierta sabe cuándo releer.
+    pub version: str = ""
+    pub session: SessionView = SessionView {}
+    /// La revisión que se enseña: la última terminada o, en una vista histórica, la pedida.
+    pub run: Option<RunView> = .None
+    /// La última en empezar cuando es otra: en curso, fallida o cancelada.
+    pub latest: Option<LatestView> = .None
+    pub runs: RunsView = RunsView {}
+    pub historical: bool = false
+    pub review_label: Option<LabelView> = .None
+    pub chain: Option<ChainView> = .None
+    pub findings: Vec<FindingView> = []
+    pub files: Vec<FileView> = []
+    /// El diff no cupo entero y se cortó en el último archivo completo.
+    pub truncated: bool = false
+    pub picked: u64 = 0
+}
+
+// -----------------------------------------------------------------------------
+// RESULTADO DE UNA SONDA
+// -----------------------------------------------------------------------------
+
+pub const PROTOCOL: str = "nein-probe-v1"
+pub const PREFIX: str = "NEIN_PROBE_RESULT "
+
+/// Nunca se deduce «pasa» solo de una salida con 0.
+pub fn probe_label(outcome: str, en: bool) -> str {
+    let (es, ens) = match outcome {
+        "reproduced" => ("fallo reproducido", "defect reproduced")
+        "passed" => ("comprobación superada", "check passed")
+        "not_applicable" => ("el escenario ya no aplica", "scenario no longer applies")
+        "error" => ("error al ejecutar la sonda", "probe execution error")
+        "not_run" => ("no ejecutada", "not run")
+        _ => ("resultado inconcluso", "inconclusive result")
+    }
+    if en { ens } else { es }
+}
+
+/// Errores habituales al arrancar una prueba: no demuestran el defecto que quería medir.
+fn could_not_run(exit: i64, output: str) -> str {
+    if exit == 126 || exit == 127 { return "no se pudo ejecutar el comando" }
+    if exit == 0 { return "" }
+    if nein.re.hits(r"(?m)^\s*(?:E\s+)?(?:Error(?: \[ERR_MODULE_NOT_FOUND\])?: Cannot find (?:module|package)|ModuleNotFoundError:|ImportError:)", output) { return "faltan módulos para ejecutar la sonda" }
+    if nein.re.hits(r#"(?m)^(?:ERROR: file or directory not found:|Could not find ['"].*\.previewer-probes/)|^.*(?:ENOENT: no such file or directory|can't open file).*\.previewer-probes/"#, output) { return "falta un archivo de la sonda" }
+    if nein.re.hits(r"(?m)^(?:={3,} .*errors? during collection|no tests ran in )", output) { "la prueba no llegó a ejecutarse" } else { "" }
+}
+
+/// El resultado de la condición declarada, coherente con la salida del proceso. Devuelve cuál y por qué.
+pub fn assess(protocol: str, check: str, exit: Option<i64>, output: str, records: Vec<str>) -> (str, str) {
+    let .Some(code) = exit else { return ("error", "La sonda se interrumpió o no pudo arrancar.") }
+    let failure = could_not_run(code, output)
+    if protocol != PROTOCOL || check.is_empty() { return if failure.is_empty() { ("inconclusive", "Sonda sin resultado explícito de la condición: el código de salida no demuestra el fallo ni su arreglo.") } else { ("error", failure) } }
+    if records.len() != 1 { return if failure.is_empty() { ("inconclusive", "Falta un resultado único de la comprobación declarada.") } else { ("error", failure) } }
+    let v = nein.js.parse(records[0][PREFIX.len()..].clone())
+    let outcome = nein.js.text(v, "outcome")
+    let reason = nein.js.text(v, "reason").trim()
+    if nein.js.text(v, "check") != check || reason.is_empty() { return ("inconclusive", "El resultado no identifica la condición declarada o no explica lo observado.") }
+    let expected: i64 = match outcome { "reproduced" => 1, "passed" | "not_applicable" => 0, "error" => 2, _ => -1 }
+    if expected != code { return ("inconclusive", "El resultado de la comprobación y la salida del proceso no coinciden.") }
+    (outcome, nein.text.limit_runes(reason, 2000))
+}
+
+test "una sonda solo vale si dice qué comprobó y su salida concuerda" {
+    let said = "NEIN_PROBE_RESULT {\"check\":\"c\",\"outcome\":\"reproduced\",\"reason\":\"corta\"}"
+    assert assess(PROTOCOL, "c", .Some(1), "", [said.clone()]).0 == "reproduced"
+    assert assess(PROTOCOL, "c", .Some(0), "", [said.clone()]).0 == "inconclusive"
+    assert assess(PROTOCOL, "otra", .Some(1), "", [said.clone()]).0 == "inconclusive"
+    assert assess(PROTOCOL, "c", .Some(1), "", [said.clone(), said.clone()]).0 == "inconclusive"
+    assert assess("", "", .Some(1), "ImportError: x", []).0 == "error" && assess("", "", .Some(1), "falla", []).0 == "inconclusive"
+    assert assess(PROTOCOL, "c", .None, "", []).0 == "error"
+}

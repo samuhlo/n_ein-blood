@@ -1,0 +1,546 @@
+// =============================================================================
+// [UI] PÁGINAS DEL REVISOR
+// Cada vista se construye entera: líneas ya pintadas y los elementos que el
+// cursor puede elegir (un hallazgo, un archivo, una fila del diff, un paso).
+// Después solo se enseña la ventana visible.
+// =============================================================================
+namespace nein.review
+
+// Un bloque de código o una salida larga se cortan: el resto vive en la carpeta de la revisión.
+const CODE_LINES: u64 = 400
+const SUITE_LINES: u64 = 12
+
+/// El modelo sin su proveedor.
+fn model_name(id: str) -> str { nein.text.last_of(id, "/") }
+
+/// Un enlace OSC 8: lo abre la terminal de quien mira, también por SSH. Sin color, texto llano.
+fn link(p: nein.ui.Painter, url: str, text: str) -> str { if p.color { "\u{1b}]8;;$url\u{7}$text\u{1b}]8;;\u{7}" } else { "$text $url" } }
+
+fn hits(filter: str, texts: Vec<str>) -> bool { let wanted = std.text.lower(filter); texts.any({ text => std.text.lower(text).contains(wanted) }) }
+
+/// Añade líneas con un margen de dos columnas para el `▸` del cursor.
+struct Builder { p: nein.ui.Painter, width: u64, page: Page = Page {} }
+
+fn Builder.add(mut b: Builder, text: str) { b.page.lines.push("  $text") }
+
+fn Builder.blank(mut b: Builder) { b.page.lines.push("") }
+
+fn Builder.wrapped(mut b: Builder, text: str, indent: str, color: str) { for line in nein.text.wrap(text, nein.text.most(10, nein.text.less(b.width, indent.len()))) { b.add("$indent${b.p.fg(color, line)}") } }
+
+fn Builder.code(mut b: Builder, text: str, indent: str, en: bool) {
+    let all = nein.ui.rtrim_newlines(text).split("\n")
+    let room = nein.text.most(10, nein.text.less(b.width, indent.len() + 2))
+    for i in 0..nein.text.least(CODE_LINES, all.len()) { b.add("$indent${b.p.fg(nein.ui.STRUCTURE, "│ ")}${b.p.fg(nein.ui.MUTED, nein.text.truncate(all[i], room))}") }
+    if all.len() > CODE_LINES { let n = all.len() - CODE_LINES; b.add("$indent${b.p.fg(nein.ui.FAINT, if en { "… $n more lines" } else { "… $n líneas más" })}") }
+}
+
+/// Lo añadido desde `line` es un elemento; si no se añadió nada, no existe.
+fn Builder.item(mut b: Builder, line: u64, it: Item) {
+    let height = b.page.lines.len() - line
+    if height == 0 { return }
+    let one = it.clone()
+    one.line = line
+    one.height = height
+    b.page.items.push(one)
+}
+
+fn Builder.no_results(mut b: Builder, m: Review, spaced: bool) {
+    if m.filter.is_empty() || !b.page.items.is_empty() { return }
+    if spaced { b.blank() }
+    b.add(b.p.fg(nein.ui.FAINT, m.l("sin resultados", "no results")))
+}
+
+fn Review.page_of(m: Review, t: Tab, width: u64) -> Page {
+    let b = Builder { p: m.p, width }
+    match t { .Tour => m.tour_page(mut b), .Findings => m.findings_page(mut b), .Changes => m.changes_page(mut b), .Chain => m.chain_page(mut b) }
+    // Las líneas en blanco del final no son texto por leer: sin ellas el desplazamiento acaba en la última línea.
+    while !b.page.lines.is_empty() && b.page.lines[b.page.lines.len() - 1].is_empty() { b.page.lines.truncate(b.page.lines.len() - 1) }
+    b.page
+}
+
+fn Review.none_yet(m: Review) -> str { m.p.fg(nein.ui.YELLOW, m.l("esta rama todavía no tiene una revisión terminada", "this branch has no finished review yet")) }
+
+// -----------------------------------------------------------------------------
+// QUÉ CAMBIA
+// -----------------------------------------------------------------------------
+
+pub fn suite_word(outcome: str, en: bool) -> str {
+    let (es, ens) = match outcome {
+        "passed" => ("suite: pasa", "suite: passes")
+        "regressed" => ("suite: falla aquí y pasa en la base", "suite: fails here and passes on the base")
+        "broken" => ("suite: falla, y en la base también", "suite: fails, and on the base too")
+        "failed" => ("suite: falla, sin poder compararla con la base", "suite: fails, with no base to compare")
+        _ => ("suite sin ejecutar", "suite not run")
+    }
+    if en { ens } else { es }
+}
+
+/// El motivo en una línea; el detalle que lo sigue queda guardado.
+pub fn headline(reason: str) -> str { let first = nein.text.first_line(reason); if first.ends_with(":") { first[0..first.len() - 1].clone() } else { first } }
+
+fn Review.tour_page(m: Review, mut b: Builder) {
+    let p = m.p
+    let en = m.lang == "en"
+    let .Some(run) = m.view.run.clone() else { b.add(m.none_yet()); return }
+    if run.spec is .Some(spec) {
+        match spec.source {
+            "none" => b.wrapped(m.l("sin especificación: ${spec.note}", "no specification: ${spec.note}"), "", nein.ui.YELLOW)
+            "head" => b.wrapped(m.l("especificación: ${spec.path} del head", "specification: ${spec.path} at the head"), "", nein.ui.MUTED)
+            _ => b.wrapped(m.l("especificación: ${spec.path} del árbol de trabajo, fuera de git · modificado ${spec.modified}", "specification: ${spec.path} from the working tree, outside git · modified ${spec.modified}"), "", nein.ui.MUTED)
+        }
+    }
+    if !run.risk.is_empty() { b.wrapped(m.l("riesgo declarado: ${run.risk}", "declared risk: ${run.risk}"), "", nein.ui.MUTED) }
+    if run.suite is .Some(s) {
+        let passed = s.outcome == "passed"
+        let detail = if passed { "${s.seconds} s" } else { headline(s.reason) }
+        b.wrapped(std.text.join([one.clone() for one in [suite_word(s.outcome, en), s.command.clone(), detail] if !one.is_empty()], " · "), "", if passed { nein.ui.MUTED } else { nein.ui.YELLOW })
+        // Si falló por la rama, el final de su salida es lo que hay que arreglar.
+        if s.outcome == "regressed" || s.outcome == "failed" {
+            let all = (if s.head is .Some(side) { side.output.clone() } else { "" }).split("\n")
+            for i in nein.text.less(all.len(), SUITE_LINES)..all.len() { b.wrapped(all[i], "   ", nein.ui.FAINT) }
+        }
+    }
+    if !run.summary.is_empty() { b.blank(); b.wrapped(run.summary, "", nein.ui.CONCRETE) }
+    let divided = false
+    for i in 0..run.tour.len() {
+        let step = run.tour[i]
+        let files = std.text.join(step.files, " · ")
+        if !hits(m.filter, [step.title.clone(), step.plain.clone(), step.why.clone(), std.text.join(step.files, " ")]) { continue }
+        b.blank()
+        if step.earlier && !divided {
+            divided = true
+            b.wrapped(m.earlier(short(run.since)), "", nein.ui.MUTED)
+            b.blank()
+        }
+        let from = b.page.lines.len()
+        b.add("${p.fg(nein.ui.STRUCTURE, "${i + 1}.")} ${p.bold(p.fg(nein.ui.CONCRETE, step.title))}")
+        b.wrapped("${step.plain} ${step.why}".trim(), "   ", nein.ui.MUTED)
+        if !files.is_empty() { b.wrapped(files, "   ", nein.ui.FAINT) }
+        b.item(from, Item { key: "step:$i", step: .Some(i) })
+    }
+    b.no_results(m, true)
+    if run.screenshots.is_empty() { return }
+    b.blank()
+    let from = b.page.lines.len()
+    b.add(p.fg(nein.ui.MUTED, "${m.l("capturas", "screenshots")} · ${run.screenshots.len()}"))
+    for shot in run.screenshots {
+        b.wrapped("${shot.caption} · ${shot.source}", "   ", nein.ui.CONCRETE)
+        if !shot.command.is_empty() { b.wrapped(shot.command, "   ", nein.ui.FAINT) }
+        if shot.exists { b.wrapped(shot.path, "   ", nein.ui.FAINT) } else { b.wrapped(m.l("la imagen ya no está en la carpeta de la revisión", "the image is no longer in the review folder"), "   ", nein.ui.YELLOW) }
+    }
+    b.item(from, Item { key: "shots" })
+}
+
+fn Review.earlier(m: Review, sha: str) -> str { m.l("el resto de la rama, sin cambios desde la revisión de $sha:", "the rest of the branch, unchanged since the review of $sha:") }
+
+// -----------------------------------------------------------------------------
+// HALLAZGOS
+// -----------------------------------------------------------------------------
+
+fn Review.verdict(m: Review, v: str) -> str { match v { "vale" => m.l("vale", "valid"), "descartar" => m.l("descartar", "dismiss"), _ => m.l("investigar", "investigate") } }
+
+fn Review.event_word(m: Review, outcome: str) -> str {
+    match outcome { "detected" => m.l("detectado", "detected"), "persists" => m.l("sigue", "persists"), "resolved" => m.l("resuelto", "resolved"), "reopened" => m.l("reaparece", "reopened"), _ => m.l("sin comprobar", "unchecked") }
+}
+
+pub fn status_word(status: str, en: bool) -> str {
+    let (es, ens) = match status { "new" => ("nuevo", "new"), "persists" => ("sigue", "still there"), "resolved" => ("resuelto", "resolved"), _ => ("sin comprobar", "not checked") }
+    if en { ens } else { es }
+}
+
+pub fn severity_word(severity: str, en: bool) -> str {
+    let (es, ens) = match severity { "high" => ("alto", "high"), "medium" => ("medio", "medium"), _ => ("bajo", "low") }
+    if en { ens } else { es }
+}
+
+pub fn kind_word(kind: str, en: bool) -> str {
+    let (es, ens) = match kind { "bug" => ("fallo", "bug"), "risk" => ("riesgo", "risk"), "smell" => ("olor", "smell"), _ => ("pregunta", "question") }
+    if en { ens } else { es }
+}
+
+fn Review.stage_name(m: Review, e: HistoryView) -> str { if e.integration { m.l("Integración", "Integration") } else { e.stage.clone() } }
+
+/// La valoración y si va a n_ein, en dos líneas para que quepan en un panel estrecho.
+fn Review.decision(m: Review, f: FindingView) -> (str, str) {
+    let p = m.p
+    let chosen = if f.rating is .Some(r) { r.verdict.clone() } else { "" }
+    let line = p.fg(nein.ui.MUTED, m.l("¿es válido?", "is it valid?"))
+    if m.view.historical { line.push(" ${p.fg(nein.ui.CONCRETE, if chosen.is_empty() { "—" } else { m.verdict(chosen) })}") } else {
+        for (n, v) in [("1", "vale"), ("2", "descartar"), ("3", "investigar")] { let text = "$n ${m.verdict(v)}"; line.push("  ${if v == chosen { p.bold(p.fg(nein.ui.CONCRETE, text)) } else { p.fg(nein.ui.FAINT, text) }}") }
+    }
+    let pick = m.l("enviar a n_ein", "send to n_ein")
+    if f.can_pick { return (line, if f.selected { p.bold(p.fg(nein.ui.CONCRETE, "[✓] $pick")) } else { p.fg(nein.ui.FAINT, "[ ] $pick") }) }
+    let sent = f.selected && f.status != "resolved" && m.view.historical
+    (line, if sent { p.fg(nein.ui.MUTED, "✓ $pick") } else { p.fg(nein.ui.FAINT, "— ${m.l("no se envía", "not sent")}") })
+}
+
+fn Review.security_word(m: Review) -> str { m.l("seguridad", "security") }
+fn Review.preexisting_word(m: Review) -> str { m.l("ya estaba antes de la rama", "already there before the branch") }
+
+fn Review.card(m: Review, mut b: Builder, f: FindingView) {
+    let p = m.p
+    let en = m.lang == "en"
+    // Cada marca lleva su color: una que cierra el suyo dejaría sin tono a las que la siguen.
+    let tags: Vec<str> = [p.bold(p.fg(nein.ui.CONCRETE, nein.ui.two(f.number))), p.fg(nein.ui.MUTED, severity_word(f.severity, en))]
+    if f.security { tags.push(p.bold(p.fg(nein.ui.YELLOW, m.security_word()))) }
+    tags.push(p.fg(nein.ui.MUTED, kind_word(f.kind, en)))
+    if f.preexisting { tags.push(p.fg(nein.ui.CONCRETE, m.preexisting_word())) }
+    tags.push(p.fg(nein.ui.MUTED, status_word(f.status, en)))
+    if f.probe is .Some(probe) { tags.push(p.fg(nein.ui.MUTED, "${m.l("sonda", "probe")}: ${probe.label}")) }
+    b.add(std.text.join(tags, p.fg(nein.ui.MUTED, " · ")))
+    for line in nein.text.wrap(f.title, nein.text.most(10, nein.text.less(b.width, 3))) { b.add("   ${p.bold(p.fg(nein.ui.CONCRETE, line))}") }
+    b.wrapped(f.plain, "   ", nein.ui.CONCRETE)
+    if !f.evidence_note.is_empty() { b.wrapped(f.evidence_note, "   ", nein.ui.MUTED) }
+    if !f.check_note.is_empty() { b.wrapped(f.check_note, "   ", nein.ui.MUTED) }
+    if !f.history.is_empty() {
+        let first = f.history[0]
+        let last = f.history[f.history.len() - 1]
+        b.wrapped("${m.l("detectado en", "first detected in")}: ${m.stage_name(first)} · ${m.last_check()}: ${m.stage_name(last)} (${m.event_word(last.outcome)})", "   ", nein.ui.MUTED)
+    }
+    if !f.citations.is_empty() && f.status != "resolved" { b.wrapped(std.text.join([c.r#ref.clone() for c in f.citations], " · "), "   ", nein.ui.FAINT) }
+    let (verdicts, pick) = m.decision(f)
+    b.add("   $verdicts")
+    b.add("   $pick")
+    let reason = m.reason_of(f)
+    if reason.is_empty() { if f.rating is .Some(r) { reason = r.reason.clone() } }
+    if !reason.is_empty() { b.wrapped("${m.l("motivo", "reason")}: $reason", "   ", nein.ui.MUTED) }
+    if m.expanded.contains(f.thread) { m.detail(mut b, f) }
+}
+
+fn Review.last_check(m: Review) -> str { m.l("última comprobación", "last checked") }
+
+fn Builder.label(mut b: Builder, key: str, value: str) { if !value.is_empty() { b.wrapped("${b.p.fg(nein.ui.MUTED, "$key  ")}$value", "   ", nein.ui.CONCRETE) } }
+
+fn Review.detail(m: Review, mut b: Builder, f: FindingView) {
+    let p = m.p
+    let en = m.lang == "en"
+    b.add("   ${p.fg(nein.ui.STRUCTURE, "// ${m.l("detalle técnico", "technical detail")}")}")
+    b.label(m.l("condición", "condition"), f.condition)
+    b.label(m.l("consecuencia", "consequence"), f.consequence)
+    b.label(m.l("falta comprobar", "still unproven"), f.verification)
+    b.label(m.l("visto en", "seen at"), short(f.head_sha))
+    if !f.citations.is_empty() { b.add("   ${p.fg(nein.ui.MUTED, m.l("citas", "citations"))}") }
+    for c in f.citations { b.add("     ${p.fg(nein.ui.FAINT, c.r#ref)}"); b.code(c.text, "     ", en) }
+    if f.probe is .Some(probe) {
+        b.wrapped("${m.l("sonda", "probe")}  ${probe.command} · ${probe.label}${if probe.exit_code is .Some(code) { " · exit $code" } else { "" }}", "   ", nein.ui.MUTED)
+        if !probe.reason.is_empty() { b.wrapped(probe.reason, "     ", nein.ui.CONCRETE) }
+        if !probe.file.is_empty() && !probe.source.is_empty() { b.add("     ${p.fg(nein.ui.FAINT, probe.file)}"); b.code(probe.source, "     ", en) }
+        if !probe.output.is_empty() { b.add("     ${p.fg(nein.ui.MUTED, m.l("salida", "output"))}"); b.code(probe.output, "     ", en) }
+        if probe.baseline is .Some(base) {
+            b.wrapped("${m.l("comprobación en la base", "base check")} · ${short(base.sha)} · ${base.label}", "     ", nein.ui.MUTED)
+            b.wrapped(base.reason, "     ", nein.ui.CONCRETE)
+            if !base.output.is_empty() { b.code(base.output, "     ", en) }
+        }
+    }
+    if !f.history.is_empty() { b.add("   ${p.fg(nein.ui.MUTED, m.l("historial del hallazgo", "finding history"))}") }
+    for e in f.history {
+        b.wrapped("${m.stage_name(e)} · ${m.event_word(e.outcome)} · ${m.snapshot()} ${e.revision} · ${short(e.head_sha)}", "     ", nein.ui.CONCRETE)
+        if !e.note.is_empty() { b.wrapped(e.note, "       ", nein.ui.FAINT) }
+    }
+}
+
+fn Review.snapshot(m: Review) -> str { m.l("evaluación", "evaluation") }
+
+fn Review.findings_page(m: Review, mut b: Builder) {
+    let p = m.p
+    let .Some(run) = m.view.run.clone() else { b.add(m.none_yet()); return }
+    let all = m.view.findings
+    if all.is_empty() { b.add(p.fg(nein.ui.CONCRETE, m.l("esta revisión no encontró fallos.", "this review found no defects."))) }
+    for (group, name) in [("current", m.l("vigentes", "current")), ("unchecked", m.l("sin comprobar en la última revisión", "not checked by the latest review")), ("resolved", m.l("resueltos", "resolved"))] {
+        let members: Vec<u64> = []
+        let secure: u64 = 0
+        for i in 0..all.len() {
+            let f = all[i]
+            // Las marcas también se buscan: «seguridad» deja solo esos hallazgos.
+            let marks = "${if f.security { " ${m.security_word()}" } else { "" }}${if f.preexisting { " ${m.preexisting_word()}" } else { "" }}"
+            if f.group != group || !hits(m.filter, [f.title.clone(), f.plain.clone(), std.text.join([" ${c.r#ref}" for c in f.citations], ""), marks]) { continue }
+            members.push(i)
+            if f.security { secure += 1 }
+        }
+        if members.is_empty() { continue }
+        let resolved = group == "resolved"
+        let folded = resolved && !m.open_resolved && m.filter.is_empty()
+        let label = "$name · ${members.len()}${if secure > 0 && !resolved { " · ${m.security_word()} $secure" } else { "" }}${if folded { " · ${m.folded_word()}" } else { "" }}"
+        let from = b.page.lines.len()
+        b.add(p.fg(nein.ui.MUTED, label))
+        if resolved { b.item(from, Item { key: "g:resolved", resolved: true }) }
+        if !folded { for i in members {
+            b.blank()
+            let at = b.page.lines.len()
+            m.card(mut b, all[i])
+            b.item(at, Item { key: "f:${all[i].thread}", finding: .Some(i) })
+        } }
+        b.blank()
+    }
+    b.no_results(m, false)
+    // Lo que sigue a los hallazgos es un elemento más: el cursor llega a él y la página se recorre entera.
+    let from = b.page.lines.len()
+    for gap in run.gaps { b.wrapped("· ${m.l("pendiente", "pending")}: $gap", "", nein.ui.MUTED) }
+    for one in run.skipped { b.wrapped("· ${m.l("omitido por la suite (esperado)", "skipped by the suite (expected)")}: $one", "", nein.ui.FAINT) }
+    if !run.rejected.is_empty() { let n = run.rejected.len(); b.wrapped("· ${m.l("apartados: $n (sin citas válidas o mal formados)", "set aside: $n (no valid citations or malformed)")}", "", nein.ui.FAINT) }
+    for one in run.rejected { b.wrapped(one, "   ", nein.ui.FAINT) }
+    b.item(from, Item { key: "notes" })
+}
+
+fn Review.folded_word(m: Review) -> str { m.l("plegado · enter abre", "folded · enter opens") }
+
+// -----------------------------------------------------------------------------
+// CAMBIOS
+// -----------------------------------------------------------------------------
+
+fn count_text(n: Option<u64>) -> str { nein.text.pad_left(if n is .Some(v) { "$v" } else { "" }, 5) }
+
+/// Una fila del diff: las dos columnas de números, la marca de cita y los hallazgos que empiezan en ella.
+fn row_line(p: nein.ui.Painter, row: RowView, width: u64) -> str {
+    if row.kind == "hunk" { return p.fg(nein.ui.STRUCTURE, nein.text.truncate("@@ ${row.text}", width)) }
+    let (sign, color) = match row.kind { "added" => ("+", nein.ui.ADDED), "removed" => ("−", nein.ui.REMOVED), _ => (" ", nein.ui.MUTED) }
+    let tail = if row.marks.is_empty() { "" } else { "  ${std.text.join(["▸ ${nein.ui.two(n)}" for n in row.marks], " ")}" }
+    let gutter = "${count_text(row.before)} ${count_text(row.after)} "
+    let room = nein.text.most(10, nein.text.less(width, 3 + gutter.len() + nein.text.width(tail)))
+    let text = nein.text.truncate(row.text, room)
+    let line = "${if row.cited { p.fg(nein.ui.YELLOW, "▏") } else { " " }}${p.fg(nein.ui.STRUCTURE, gutter)}${p.fg(color, "$sign $text")}"
+    if tail.is_empty() { line } else { "$line${nein.text.space(room - nein.text.width(text))}${p.bold(p.fg(nein.ui.CONCRETE, tail))}" }
+}
+
+fn Review.changes_page(m: Review, mut b: Builder) {
+    let p = m.p
+    let v = m.view
+    if v.run.is_none() { b.add(m.none_yet()); return }
+    if v.truncated { b.add(p.fg(nein.ui.YELLOW, m.l("el diff no cabía entero: se ve hasta el último archivo completo", "the diff did not fit: it shows up to the last whole file"))); b.blank() }
+    for i in 0..v.files.len() {
+        let file = v.files[i]
+        if !hits(m.filter, [file.path.clone()]) { continue }
+        let open = m.file_open(i)
+        let from = b.page.lines.len()
+        b.add("${p.bold(p.fg(nein.ui.CONCRETE, file.path))}  ${p.fg(nein.ui.MUTED, "+${file.added} −${file.removed}${if file.marks > 0 { " · ${file.marks} ▸" } else { "" }}")}${if open { "" } else { p.fg(nein.ui.FAINT, " · ${m.folded_word()}") }}")
+        b.item(from, Item { key: "file:$i", file: .Some(i) })
+        if open && file.rows.is_empty() { b.add("  ${p.fg(nein.ui.FAINT, m.l("sin líneas de texto que mostrar", "no text lines to show"))}") }
+        if open { for k in 0..file.rows.len() {
+            let at = b.page.lines.len()
+            b.add(row_line(p, file.rows[k], b.width - 2))
+            b.item(at, Item { key: "row:$i:$k", file: .Some(i), row: .Some(k) })
+        } }
+        b.blank()
+    }
+    b.no_results(m, false)
+}
+
+// -----------------------------------------------------------------------------
+// CADENA
+// -----------------------------------------------------------------------------
+
+pub fn stage_word(status: str, en: bool) -> str {
+    let (es, ens) = match status { "running" => ("en curso", "running"), "done" => ("revisado", "reviewed"), "failed" => ("falló", "failed"), "cancelled" => ("cancelado", "cancelled"), _ => ("pendiente", "pending") }
+    if en { ens } else { es }
+}
+
+fn Review.chain_page(m: Review, mut b: Builder) {
+    let p = m.p
+    let .Some(chain) = m.view.chain.clone() else { return }
+    b.add("${p.bold(p.fg(nein.ui.CONCRETE, chain.name))}${p.fg(nein.ui.MUTED, " · ${m.snapshot()} ${chain.revision}")}")
+    if chain.complete { b.add(p.fg(nein.ui.CONCRETE, m.l("Integración revisada", "Integration reviewed"))) } else {
+        b.add(p.fg(nein.ui.YELLOW, m.l("Revisión parcial · integración pendiente", "Partial review · integration pending")))
+        if chain.last_reviewed is .Some(last) { b.wrapped("${m.last_check()}: ${last.stage} · ${m.snapshot()} ${last.revision} · ${short(last.head_sha)}", "", nein.ui.MUTED) }
+    }
+    if !chain.drift.is_empty() { b.wrapped("${m.l("Las referencias han cambiado. Estos resultados corresponden a los SHA guardados:", "Refs have changed. These results belong to the saved SHAs:")} ${std.text.join(chain.drift, ", ")}", "", nein.ui.YELLOW) }
+    for i in 0..chain.stages.len() {
+        let s = chain.stages[i]
+        b.blank()
+        let from = b.page.lines.len()
+        b.add("${p.fg(nein.ui.STRUCTURE, "${i + 1}.")} ${p.bold(p.fg(nein.ui.CONCRETE, if s.kind == "integration" { m.l("Integración", "Integration") } else { s.name.clone() }))}${p.fg(nein.ui.MUTED, " · ${stage_word(s.status, m.lang == "en")} · ${short(s.base_sha)} → ${short(s.head_sha)}")}")
+        if !s.pr_url.is_empty() { b.add("   ${p.fg(nein.ui.FAINT, link(p, s.pr_url, "PR"))}") }
+        if !s.error.is_empty() { b.wrapped(s.error, "   ", nein.ui.YELLOW) }
+        b.item(from, Item { key: "stage:$i", stage: .Some(i) })
+    }
+}
+
+// -----------------------------------------------------------------------------
+// LA PANTALLA
+// Cabecera con la revisión y las vistas, la ventana de la página con la banda
+// cálida y `▸` sobre el elemento enfocado, y el pie.
+// -----------------------------------------------------------------------------
+
+fn Review.tab_label(m: Review, t: Tab) -> str {
+    match t {
+        .Tour => m.l("qué cambia", "what changes")
+        .Findings => "${m.l("hallazgos", "findings")} ${m.view.findings.len()}"
+        .Changes => "${m.l("cambios", "changes")} ${m.view.files.len()}"
+        .Chain => m.l("cadena", "chain")
+    }
+}
+
+fn Review.tab_title(m: Review, t: Tab) -> str { match t { .Tour => m.l("QUÉ CAMBIA", "WHAT CHANGES"), .Findings => m.l("HALLAZGOS", "FINDINGS"), .Changes => m.l("CAMBIOS", "CHANGES"), .Chain => m.l("CADENA", "CHAIN") } }
+
+/// El tiempo desde que empezó la revisión: «3 min 12 s».
+fn elapsed(started: str, now: i64) -> str {
+    let at = std.time.parse_rfc3339(started) ?? return ""
+    let seconds = (now - at.ns / 1_000_000) / 1000
+    if seconds < 60 { "$seconds s" } else { "${seconds / 60} min ${seconds % 60} s" }
+}
+
+fn Review.header(m: Review, total: u64) -> Vec<str> {
+    let p = m.p
+    let v = m.view
+    let name = if v.chain is .Some(c) { "${m.tab_title(.Chain)} · ${c.name}" } else { v.session.branch.clone() }
+    let left = "  ${nein.ui.wordmark(p)}   ${p.fg(nein.ui.MUTED, "revisor")}"
+    let used = nein.text.width(left)
+    let right = nein.text.truncate("${v.session.name} · $name", nein.text.less(total, used + 4))
+    let meta: Vec<str> = []
+    if v.run is .Some(run) {
+        meta.push("head ${short(run.head_sha)}")
+        meta.push("base ${short(run.base_sha)}")
+        if !run.since.is_empty() { meta.push(m.l("solo lo nuevo desde ${short(run.since)}", "only what is new since ${short(run.since)}")) }
+        if !run.model.is_empty() { meta.push("${model_name(run.model)} ${run.thinking}".trim()) }
+    }
+    let n = v.runs.count
+    meta.push(if m.lang == "en" { nein.text.plural(n, "review", "reviews") } else { nein.text.plural(n, "revisión", "revisiones") })
+    if !v.runs.usage.is_empty() { meta.push(v.runs.usage.clone()) }
+    if !v.session.pr_url.is_empty() { meta.push(link(p, v.session.pr_url, "PR")) }
+    let gap = nein.text.most(1, nein.text.less(total, used + nein.text.width(right) + 2))
+    let out: Vec<str> = ["$left${nein.text.space(gap)}${p.fg(nein.ui.FAINT, right)}", "", "  ${nein.ui.heading(p, 0, "${m.l("REVISIÓN", "REVIEW")} · $name")}", "  ${p.fg(nein.ui.MUTED, std.text.join(meta, " · "))}"]
+    if v.run is .Some(run) { if run.fallback is .Some(f) {
+        // Entera aunque ocupe dos líneas: el motivo es lo que dice cómo recuperar el modelo elegido.
+        for line in nein.text.wrap(fallback_note(model_name(run.model), f, run.self_reviewed, m.lang == "en"), nein.text.most(10, nein.text.least(total - 2, TEXT_WIDTH))) { out.push("  ${p.fg(nein.ui.YELLOW, line)}") }
+    } }
+    if v.historical {
+        let seen = if v.review_label is .Some(l) { l.name.clone() } else if v.run is .Some(run) { short(run.head_sha) } else { "" }
+        out.push("  ${p.fg(nein.ui.YELLOW, "${m.historical_word()}${if seen.is_empty() { "" } else { " · $seen" }}")}")
+    }
+    if v.latest is .Some(latest) {
+        let line = match latest.status {
+            "done" => ""
+            "running" => {
+                let live = if m.progress is .Some(g) { if g.status == "running" { std.text.join([one.clone() for one in [m.l("revisando", "reviewing"), elapsed(g.started, m.now), g.activity.clone()] if !one.is_empty()], " · ") } else { "" } } else { "" }
+                "▸ ${if live.is_empty() { m.l("hay una revisión en curso; la vista se actualiza sola al terminar", "a review is running; this view updates itself when it ends") } else { live }}"
+            }
+            _ => { let why = if latest.error.is_empty() { stage_word(latest.status, m.lang == "en") } else { latest.error.clone() }; m.l("la última revisión no terminó: $why", "the latest review did not finish: $why") }
+        }
+        if !line.is_empty() { out.push("  ${p.fg(nein.ui.YELLOW, nein.text.truncate(line, total - 2))}") }
+    }
+    let strip: Vec<str> = [if t == m.tab { p.bold(p.fg(nein.ui.CONCRETE, m.tab_label(t))) } else { p.fg(nein.ui.FAINT, m.tab_label(t)) } for t in m.tabs()]
+    out.append_move(["", "  ${std.text.join(strip, "   ")}", "", "  ${nein.ui.heading(p, at_tab(m.tab) + 1, m.tab_title(m.tab))}", ""])
+    out
+}
+
+pub fn fallback_note(used: str, f: Fallback, own: bool, en: bool) -> str {
+    if en { "reviewed by $used, the fallback model${if own { " and the same family that wrote the code" } else { "" }}: ${f.requested} was not available (${f.reason})" }
+    else { "revisó $used, el modelo de respaldo${if own { " y de la misma familia que escribió el código" } else { "" }}: ${f.requested} no estaba disponible (${f.reason})" }
+}
+
+fn Review.historical_word(m: Review) -> str { m.l("Evidencia histórica · valora y selecciona en el balance actual", "Historical evidence · rate and select in the current balance") }
+
+fn Review.typing(m: Review, what: str, text: str) -> str { "${m.p.fg(nein.ui.MUTED, "$what: ")}${m.p.fg(nein.ui.CONCRETE, text)}${m.p.fg(nein.ui.YELLOW, "█")}" }
+
+fn Review.status_line(m: Review) -> str {
+    let p = m.p
+    if m.asking { return p.bold(p.fg(nein.ui.YELLOW, m.l("¿vuelvo a revisar la rama? cuesta una ejecución del modelo y unos minutos · s/n", "review the branch again? it costs a model run and a few minutes · y/n"))) }
+    if !m.confirm.is_empty() { return p.bold(p.fg(nein.ui.YELLOW, m.l("¿envío «${m.phrase()}» a ${m.confirm}? s/n", "send «${m.phrase()}» to ${m.confirm}? y/n"))) }
+    if m.input is .Some(t) { return m.typing(m.l("motivo", "reason"), t.text) }
+    if m.searching { return m.typing(m.l("filtro", "filter"), m.filter) }
+    if !m.message.is_empty() { return p.fg(if m.message_error { nein.ui.REMOVED } else { nein.ui.CONCRETE }, m.message) }
+    if m.view.historical { return p.fg(nein.ui.MUTED, m.historical_word()) }
+    let n = m.view.picked
+    let said = if n == 0 { m.l("espacio marca «enviar a n_ein» en lo que quieras corregir", "space marks «send to n_ein» on what you want fixed") } else { m.l("$n para corregir · a se lo pasa a n_ein, o di «aplica la revisión»", "$n to fix · a hands it to n_ein, or say «apply the review»") }
+    "${p.fg(if n > 0 { nein.ui.CONCRETE } else { nein.ui.MUTED }, said)}${if m.filter.is_empty() { "" } else { p.fg(nein.ui.FAINT, " · ${m.l("filtro", "filter")}: ${m.filter}") }}"
+}
+
+fn Review.keys_line(m: Review) -> str {
+    if m.asking || !m.confirm.is_empty() { return m.l("s enviar · n cancelar", "y send · n cancel") }
+    if m.input.is_some() || m.searching { return m.l("enter guardar · esc cancelar", "enter save · esc cancel") }
+    if m.help { return m.l("esc cerrar", "esc close") }
+    match m.tab {
+        .Tour => m.l("tab vistas · j/k mover · enter abrir · / filtrar · ? ayuda · q salir", "tab views · j/k move · enter open · / filter · ? help · q quit")
+        .Findings => m.l("j/k mover · 1/2/3 valorar · espacio enviar · m motivo · c cita · a aplicar · ? ayuda", "j/k move · 1/2/3 rate · space send · m reason · c citation · a apply · ? help")
+        .Changes => m.l("enter abrir · n/N marcas · ]/[ archivos · ctrl+o volver · ? ayuda", "enter open · n/N marks · ]/[ files · ctrl+o back · ? help")
+        .Chain => m.l("enter ver tramo · esc balance · ? ayuda · q salir", "enter view stage · esc balance · ? help · q quit")
+    }
+}
+
+const HELP_ES: str = "tab · shift+tab    cambiar de vista
+j/k · g/G          mover · ir a los extremos (j y k enseñan antes lo que queda de un elemento alto)
+ctrl+d · ctrl+u    media página
+rueda · mayús+↑/↓  desplazar la página; el cursor sigue a lo que se ve
+clic               enfocar un elemento o abrir una vista (seleccionar texto: mayús y arrastrar)
+/ · f              filtrar la vista (esc limpia)
+enter              abrir: detalle, archivo, tramo, el hallazgo de una marca
+1 · 2 · 3          vale · descartar · investigar
+espacio · x        enviar a n_ein o quitarlo
+m                  escribir el motivo
+a                  pasar lo marcado al agente que pidió la revisión (pregunta antes)
+c                  ir a la cita en el diff (repite para la siguiente)
+n · N              siguiente · anterior marca en el diff
+] · [              siguiente · anterior archivo
+ctrl+o             volver al sitio anterior
+o                  abrir en $$EDITOR la línea citada o la del diff
+y                  copiar: la sonda, la cita, la ruta o la PR
+R                  volver a revisar la rama (pregunta antes: cuesta modelo)
+r                  releer la revisión
+q                  salir"
+const HELP_EN: str = "tab · shift+tab    switch view
+j/k · g/G          move · jump to the ends (j and k first show the rest of a tall item)
+ctrl+d · ctrl+u    half page
+wheel · shift+↑/↓  scroll the page; the cursor follows what is in sight
+click              focus an item or open a view (to select text: shift and drag)
+/ · f              filter the view (esc clears)
+enter              open: detail, file, stage, the finding behind a mark
+1 · 2 · 3          valid · dismiss · investigate
+space · x          send to n_ein or take it back
+m                  write the reason
+a                  hand what is marked to the agent that asked for the review (asks first)
+c                  go to the citation in the diff (repeat for the next)
+n · N              next · previous mark in the diff
+] · [              next · previous file
+ctrl+o             back to the previous place
+o                  open the cited or diff line in $$EDITOR
+y                  copy: the probe, citation, path or PR
+R                  review the branch again (asks first: it costs a model run)
+r                  reload the review
+q                  quit"
+
+pub fn Review.screen(mut m: Review) -> Vec<str> {
+    let p = m.p
+    if !m.loaded() { return ["", "  ${nein.ui.wordmark(p)}   ${p.fg(nein.ui.MUTED, if m.load_error.is_empty() { m.l("cargando la revisión…", "loading the review…") } else { m.load_error.clone() })}", ""] }
+    let total = m.total()
+    let room = m.room()
+    m.build(m.tab)
+    let out: Vec<str> = [nein.text.truncate(line, total) for line in m.header(total)]
+    let from = out.len()
+    let hidden = ""
+    if m.help { for line in m.l(HELP_ES, HELP_EN).split("\n") { out.push("  ${p.fg(nein.ui.CONCRETE, line)}") } } else {
+        let all = m.lines(m.tab)
+        let top = m.scroll[at_tab(m.tab)]
+        let focus: Option<u64> = if m.item_in(m.tab) is .Some(it) { .Some(it.line) } else { .None }
+        for i in top..nein.text.least(top + room, all.len()) {
+            let line = nein.text.truncate(all[i], total)
+            if focus != .Some(i) { out.push(line); continue }
+            let marked = "${p.fg(nein.ui.YELLOW, "▸")}${if line.starts_with(" ") { line[1..].clone() } else { line }}"
+            out.push(if p.color { p.bg(nein.ui.FOCUS_BAND, "$marked${nein.text.space(nein.text.less(total, nein.text.width(marked)))}") } else { marked })
+        }
+        let down = nein.text.less(all.len(), top + room)
+        let parts: Vec<str> = []
+        if top > 0 { parts.push("↑ $top") }
+        if down > 0 { parts.push("↓ $down") }
+        if !parts.is_empty() { hidden = "  ${p.fg(nein.ui.FAINT, "${std.text.join(parts, " · ")} ${m.l("líneas más · rueda o ctrl+d/ctrl+u", "more lines · wheel or ctrl+d/ctrl+u")}")}" }
+    }
+    while out.len() < from + room { out.push("") }
+    out.push(hidden)
+    out.push("  ${nein.text.truncate(m.status_line(), total - 2)}")
+    out.push("  ${p.fg(nein.ui.FAINT, nein.text.truncate(m.keys_line(), total - 2))}")
+    out
+}
+
+/// La revisión una vez, sin color ni cursor: qué cambia, los hallazgos y la cadena. El diff se queda en
+/// la pantalla: entero no cabe en la salida de un script.
+pub fn printed(v: ViewModel, width: u64) -> str {
+    let m = Review { p: nein.ui.Painter { color: false }, session: "", now: 0, width }
+    m.show(v, false)
+    let out = m.header(m.total())
+    out.truncate(out.len() - 5)
+    for t in m.tabs() {
+        if t == .Changes { continue }
+        m.build(t)
+        out.append_move(["", "  ${nein.ui.heading(m.p, at_tab(t) + 1, m.tab_title(t))}", ""])
+        for line in m.lines(t) { out.push(line.trim_end()) }
+    }
+    "${std.text.join(out, "\n")}\n"
+}

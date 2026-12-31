@@ -25,8 +25,15 @@ fn cells_in(line: str) -> Vec<Cell> {
     let bg = ""
     let bold = ""
     let inverse = ""
+    let link = ""
     let at: u64 = 0
     while at < line.len() {
+        if std.text.matches_at(line, at, "\u{1b}]8;;") {
+            let end = line.find_from("\u{7}", at) ?? line.len()
+            link = if end > at + 5 { "→${line[at + 5..end]}" } else { "" }
+            at = end + 1
+            continue
+        }
         if line.byte(at) == 0x1b {
             let end = line.find_from("m", at) ?? line.len()
             let code = line[at + 2..end].clone()
@@ -39,7 +46,7 @@ fn cells_in(line: str) -> Vec<Cell> {
         let end = std.text.next_grapheme(line, at)
         let glyph = line[at..end].clone()
         // Un espacio sin fondo es el mismo se pinte con el color que se pinte.
-        out.push(Cell { style: if glyph == " " { "$bg$inverse" } else { "$fg$bg$bold$inverse" }, glyph })
+        out.push(Cell { style: if glyph == " " { "$bg$inverse$link" } else { "$fg$bg$bold$inverse$link" }, glyph })
         at = end
     }
     while !out.is_empty() && out[out.len() - 1].glyph == " " && out[out.len() - 1].style.is_empty() { out.truncate(out.len() - 1) }
