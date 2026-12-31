@@ -6,12 +6,12 @@
 // =============================================================================
 namespace nein.app
 
-const PREVIEWER_USAGE: str = "uso: nein previewer [open] [--chain NOMBRE] [--once]
-     nein previewer review [--base REF] [--head REF] [--pr URL] [--risk TEXTO] [--full] [--background | --no-open] [--json]
-     nein previewer chain --file MANIFIESTO [--plan] [--again] [--no-open]
-     nein previewer chains
-     nein previewer handoff | status | stop [--chain NOMBRE]
-     nein previewer check"
+const PREVIEWER_USAGE: str = "uso: nein-blood previewer [open] [--chain NOMBRE] [--once]
+     nein-blood previewer review [--base REF] [--head REF] [--pr URL] [--risk TEXTO] [--full] [--background | --no-open] [--json]
+     nein-blood previewer chain --file MANIFIESTO [--plan] [--again] [--no-open]
+     nein-blood previewer chains
+     nein-blood previewer handoff | status | stop [--chain NOMBRE]
+     nein-blood previewer check"
 const STOP_MS: i64 = 60_000
 const START_MS: i64 = 20_000
 const POLL_MS: i64 = 3_000
@@ -128,7 +128,7 @@ fn launch(h: nein.home.Home, f: Flags) -> str needs { nein.home.World } fails { 
     for one in d.runs {
         if one.head_sha != r.head_sha || one.base_sha != r.base_sha || (full && !one.since.is_empty()) { continue }
         if one.status == "running" && one.owner.alive() { return "// 003 REVISOR · $sha ya se está revisando · $name" }
-        if one.status == "done" { return "// 003 REVISOR · $sha ya está revisado · $name\n▏ nein previewer la abre" }
+        if one.status == "done" { return "// 003 REVISOR · $sha ya está revisado · $name\n▏ nein-blood previewer la abre" }
     }
     if d.queued is .Some(q) { if q.range.head_sha == r.head_sha && q.owner.alive() && (q.full || !full) { return "// 003 REVISOR · $sha ya está en cola · $name" } }
     let given = std.json.encode(Detached { range: r.clone(), asked, risk: nein.review.risk_line(f.get("risk")), pr: f.get("pr"), full, origin: origin(h) })
@@ -163,7 +163,7 @@ fn launch(h: nein.home.Home, f: Flags) -> str needs { nein.home.World } fails { 
     let unseen = if loose > 0 && f.get("head").is_empty() { "\n▏ ${nein.text.plural(loose, "archivo", "archivos")} sin commit que esta revisión no ve" } else { "" }
     if waiting { return "// 003 REVISOR · en cola · $name\n▏ al acabar la que está en marcha empieza sola con $sha$unseen" }
     let since = if mine is .Some(one) { one.since.clone() } else { "" }
-    "// 003 REVISOR · revisando en segundo plano · $name\n▏ ${if since.is_empty() { "mira la rama entera" } else { "mira lo nuevo desde ${nein.review.cut12(since)}, ya revisado, y lo que quedó abierto; con --full, la rama entera" }}\n▏ tarda unos minutos y sigue aunque cierres la sesión; nein previewer la abre y nein previewer stop la para$unseen"
+    "// 003 REVISOR · revisando en segundo plano · $name\n▏ ${if since.is_empty() { "mira la rama entera" } else { "mira lo nuevo desde ${nein.review.cut12(since)}, ya revisado, y lo que quedó abierto; con --full, la rama entera" }}\n▏ tarda unos minutos y sigue aunque cierres la sesión; nein-blood previewer la abre y nein-blood previewer stop la para$unseen"
 }
 
 fn status_text(h: nein.home.Home, r: nein.review.Range, d: nein.review.Doc, reason: str) -> str needs { std.sys.Process } {
@@ -258,7 +258,7 @@ fn previewer_order(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.Wo
     let d = nein.review.read_doc(h, r.repo, key) ?? nein.review.Doc {}
     match verb {
         "open" => {
-            if d.runs.is_empty() { print_line("no hay revisiones de ${if chain.is_empty() { r.name() } else { "la cadena $chain" }}: pide una con «nein previewer review»"); return 1 }
+            if d.runs.is_empty() { print_line("no hay revisiones de ${if chain.is_empty() { r.name() } else { "la cadena $chain" }}: pide una con «nein-blood previewer review»"); return 1 }
             if !origin(h).is_empty() && origin(h) != d.origin { nein.review.change_doc(h, r.repo, key, { mut doc => doc.origin = origin(h) })? }
             if !f.get("once").is_empty() { return tell(nein.review.printed(nein.review.build(h, d, "", nein.settings.lang(h).chat)?, 96)) }
             show(h, r.repo, key, tty)?
@@ -291,7 +291,7 @@ fn finish_background(h: nein.home.Home, q: nein.review.Request) -> u8 needs { ne
     if r.status == "cancelled" { return code }
     let n = d.threads("").count { t => t.current() }
     let suite = if r.suite is .Some(s) { if s.outcome == "regressed" { "la suite falla por la rama · " } else { "" } } else { "" }
-    nein.review.notify(h, "revisor · ${nein.home.base(q.range.repo)}/${q.range.name()}", if r.status == "done" { "$suite${if n == 0 { "sin hallazgos" } else { nein.text.plural(n, "hallazgo", "hallazgos") }} · nein previewer" } else { "no terminó: ${r.error}" })
+    nein.review.notify(h, "revisor · ${nein.home.base(q.range.repo)}/${q.range.name()}", if r.status == "done" { "$suite${if n == 0 { "sin hallazgos" } else { nein.text.plural(n, "hallazgo", "hallazgos") }} · nein-blood previewer" } else { "no terminó: ${r.error}" })
     code
 }
 

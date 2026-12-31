@@ -263,9 +263,9 @@ fn Doc.begin(mut d: Doc, s: Start, id: str, now: i64) -> Turn {
             for r in d.runs { if (r.status == "running" || r.status == "done") && ((same_commits(r, s.range) && (!full || r.since.is_empty())) || later(r.asked, s.asked, now)) { return .Covered } }
             if d.queued is .Some(q) { if later(q.asked, s.asked, now) { return .Covered } }
         }
-        if d.active() is .Some(r) { return .Busy("ya hay una revisión en marcha de esta rama, sobre ${cut12(r.head_sha)}; espera a que acabe o párala con «nein previewer stop»") }
+        if d.active() is .Some(r) { return .Busy("ya hay una revisión en marcha de esta rama, sobre ${cut12(r.head_sha)}; espera a que acabe o párala con «nein-blood previewer stop»") }
         // GUARD -> Quien llega cuando la rama queda libre no adelanta a quien esperaba.
-        if d.queued.is_some() && s.asked == 0 { return .Busy("hay otra revisión de esta rama esperando su turno; espera a que acabe o quítala con «nein previewer stop»") }
+        if d.queued.is_some() && s.asked == 0 { return .Busy("hay otra revisión de esta rama esperando su turno; espera a que acabe o quítala con «nein-blood previewer stop»") }
         // La que esperaba va dentro: cede el sitio y su riesgo.
         if d.queued is .Some(q) { risk = both_risks(q.risk, risk); d.queued = .None }
     }

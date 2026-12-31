@@ -37,7 +37,7 @@ fn opening(h: nein.home.Home, o: Options) -> nein.run.Opening needs { std.sys.Fs
     nein.run.Opening { resume, model: o.model.clone(), thinking: o.thinking.clone(), mode: o.mode, bypass: o.bypass, bad_mode: o.bad_mode }
 }
 
-/// El servidor simulado, para probar sin cuenta: `nein mock 4599`.
+/// El servidor simulado, para probar sin cuenta: `nein-blood mock 4599`.
 fn mock(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World, std.sys.Net, std.tasks.Tasks } fails { std.sys.IoError } {
     let port = if rest.is_empty() { 0 } else { std.text.parse_u64(rest[0]) ?? 0 }
     let l = std.sys.Net.listen(std.sys.SocketAddr.localhost(port.to_u16()), std.sys.ListenOptions {})?

@@ -32,16 +32,15 @@ pub struct Options {
     pub rest: Vec<str> = []
 }
 
-pub const HELP: str = "nein                     abre la portada
-nein tui                 abre una sesión; --continue sigue la última, --session ID una concreta
-nein -p \"encargo\"        hace un encargo sin interfaz y escribe la respuesta (--json)
-nein login | logout      entra o sale de ChatGPT (logout --olvidar borra también el registro)
-nein previewer           la revisión de esta rama: review, open, status, stop, handoff
-nein work                el encargo: status, sessions, check, publish, open, design
-nein setup | doctor      instala, y comprueba lo instalado
-nein restore | uninstall vuelve a la versión anterior, o desinstala el programa
-
-nein --demo              una sesión guionizada, sin cuenta; nein --check prueba que el motor abre
+pub const HELP: str = "nein-blood                     abre la portada
+nein-blood tui                 abre una sesión; --continue sigue la última, --session ID una concreta
+nein-blood -p \"encargo\"        hace un encargo sin interfaz y escribe la respuesta (--json)
+nein-blood login | logout      entra o sale de ChatGPT (logout --olvidar borra también el registro)
+nein-blood previewer           la revisión de esta rama: review, open, status, stop, handoff
+nein-blood work                el encargo: status, sessions, check, publish, open, design
+nein-blood setup | doctor      instala, y comprueba lo instalado
+nein-blood restore | uninstall vuelve a la versión anterior, o desinstala el programa
+nein-blood --demo | --check    una sesión guionizada, sin cuenta · prueba que el motor abre
 
 Opciones: --project RUTA · --model ID · --thinking NIVEL · --permission-mode MODO
           --dangerously-skip-permissions · --view VISTA --once · --no-intro · --version"

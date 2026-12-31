@@ -465,7 +465,7 @@ fn Session.finish_message(mut s: Session, blocks: Vec<nein.responses.Block>, sto
     if s.turn_failed {
         let reason = if error.is_empty() { s.l("falló", "failed") } else { error.clone() }
         s.note(.Error, reason)
-        if reason.contains("nein login") { s.note(.Warning, s.l("abre otra terminal, escribe nein login y reenvía aquí tu mensaje", "open another terminal, type nein login and resend your message here")) }
+        if reason.contains("nein-blood login") { s.note(.Warning, s.l("abre otra terminal, escribe nein-blood login y reenvía aquí tu mensaje", "open another terminal, type nein-blood login and resend your message here")) }
         if reason.contains("usage_limit") { s.note(.Warning, s.l("tu consumo y tus límites: https://chatgpt.com/settings/usage", "your usage and limits: https://chatgpt.com/settings/usage")) }
     }
     if s.working() { s.phase = .Thinking }

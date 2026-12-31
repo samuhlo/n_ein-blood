@@ -5,12 +5,12 @@
 // =============================================================================
 namespace nein.app
 
-const WORK_USAGE: str = "uso: nein work status [--json]
-     nein work sessions [--query texto] [--all] [--json]
-     nein work check --criterion CRITERIO [--timeout S] -- orden…
-     nein work publish --id SESION --data JSON
-     nein work design [list | show | comment | resolve | choose | implement | accept] --slug NOMBRE [--file VARIANTE] [--data JSON]
-     nein work open"
+const WORK_USAGE: str = "uso: nein-blood work status [--json]
+     nein-blood work sessions [--query texto] [--all] [--json]
+     nein-blood work check --criterion CRITERIO [--timeout S] -- orden…
+     nein-blood work publish --id SESION --data JSON
+     nein-blood work design [list | show | comment | resolve | choose | implement | accept] --slug NOMBRE [--file VARIANTE] [--data JSON]
+     nein-blood work open"
 
 /// Las opciones con valor de una orden, lo suelto y lo que va tras `--`.
 pub struct Flags { pub named: Map<str, str> = Map.new(), pub loose: Vec<str> = [], pub after: Vec<str> = [] }
@@ -98,7 +98,7 @@ fn work_order(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World, 
         }
         "open" => {
             let link = nein.view.open(h, build_of(h))
-            if link.is_empty() { fail Usage { why: "la vista no arrancó; prueba nein work serve para ver el error" } }
+            if link.is_empty() { fail Usage { why: "la vista no arrancó; prueba nein-blood work serve para ver el error" } }
             print_line(link)
             if std.sys.Stdio.is_tty(1) && h.var("N_EIN_NO_BROWSER").is_empty() { open_browser(link) }
             0

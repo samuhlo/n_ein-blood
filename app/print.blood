@@ -1,5 +1,5 @@
 // [FLOW] UN ENCARGO SIN INTERFAZ
-// `nein -p "…"`: ejecuta, escribe la respuesta y sale. Sin nadie que conteste,
+// `nein-blood -p "…"`: ejecuta, escribe la respuesta y sale. Sin nadie que conteste,
 // lo que pide permiso se detiene y el agente lo cuenta.
 namespace nein.app
 

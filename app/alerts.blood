@@ -1,0 +1,51 @@
+// =============================================================================
+// [FLOW] AVISOS FUERA DE LA SESIÓN
+// Dentro de Herdr, el panel dice si ein trabaja, espera o está libre, y avisa si
+// no se está mirando. Con N_EIN_MOSHI=1 también avisa al móvil: solo el tipo de
+// aviso, nunca la conversación. Va en la tarea de apoyo: un receptor lento no
+// frena la interfaz.
+// =============================================================================
+namespace nein.app
+
+const ALERT_MS: u64 = 1_500
+
+fn in_herdr(h: nein.home.Home) -> bool { h.var("HERDR_ENV") == "1" && !h.var("HERDR_PANE_ID").is_empty() }
+
+fn wants_alerts(h: nein.home.Home) -> bool { in_herdr(h) || h.var("N_EIN_MOSHI") == "1" }
+
+fn herdr_pane(h: nein.home.Home, args: Vec<str>) -> std.json.Value needs { std.sys.Process } {
+    let all: Vec<str> = ["pane"]
+    all.append_cloned(args)
+    nein.js.child(nein.js.parse(nein.home.run_within("herdr", all, "", ALERT_MS).stdout), "result")
+}
+
+/// `before` y `now`: idle, working, blocked o draft, que es estar libre; vacío al abrir y al cerrar.
+fn alert(h: nein.home.Home, session: str, before: str, now: str, aborted: bool, seq: i64) needs { std.sys.Process } {
+    let state = if now == "draft" { "idle" } else { now.clone() }
+    let was = if before == "draft" { "idle" } else { before.clone() }
+    if state == was { return }
+    let ended = was != "" && state == "idle" && !aborted
+    let pane = h.var("HERDR_PANE_ID")
+    if in_herdr(h) {
+        // Un origen propio no depende de qué programa vea Herdr en el panel, así que se suelta al cerrar.
+        let who: Vec<str> = ["--source", "custom:n_ein-blood", "--agent", "n_ein", "--seq", "$seq"]
+        let args: Vec<str> = if state.is_empty() { ["release-agent"] } else { ["report-agent", "--state", state.clone()] }
+        args.append_cloned(who)
+        args.push(pane.clone())
+        let _ = herdr_pane(h, args)
+        if state == "blocked" || ended {
+            let info = nein.js.child(herdr_pane(h, ["get", pane]), "pane")
+            // Sin saber que el panel está en segundo plano no se avisa.
+            if nein.js.has(info, "focused") && !nein.js.flag(info, "focused") { nein.review.notify(h, if ended { "n_ein · Turno terminado" } else { "n_ein · Esperando respuesta" }, nein.home.base(h.cwd)) }
+        }
+    }
+    if h.var("N_EIN_MOSHI") != "1" { return }
+    let hook = if state.is_empty() { "SessionEnd" } else if state == "blocked" { "PermissionRequest" } else if ended { "AgentEnd" } else if state == "working" { if was == "blocked" { "PermissionResolved" } else { "UserPromptSubmit" } } else { "" }
+    if hook.is_empty() { return }
+    let o = nein.js.obj()
+    o.str("hook_event_name", hook)
+    o.str("session_id", session)
+    o.str("cwd", h.cwd)
+    if ended { o.str("last_assistant_message", "n_ein · Turno terminado") }
+    let _ = nein.home.run_within("sh", ["-c", "printf '%s\\n' \"$$1\" | moshi-hook pi-hook >/dev/null 2>&1", "sh", o.end()], h.cwd, ALERT_MS)
+}

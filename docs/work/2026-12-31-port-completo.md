@@ -3,7 +3,7 @@
 Estado: activo · Rama: feat/port-completo · Tests: `./scripts/check.sh`
 Autorización: implementar el port en este repositorio, en local. No incluye publicar, crear el remoto, instalar nada en el sistema ni tocar el repositorio n_ein.
 Objetivo: un `nein` propio en Blood que haga lo que hace n_ein hoy (launcher, instalador, interfaz de sesión, motor, herramientas, permisos, skills y revisor), sin Pi ni Claude Code, y saber si se nota más rápido.
-Siguiente: T6, la interfaz de sesión.
+Siguiente: T14, entrar con la cuenta de Samu y hacer un encargo real. Lo demás está hecho.
 
 ## Pedidos
 
@@ -42,6 +42,11 @@ Rutas de `/Users/samu/Documents/01_Proyectos/n_ein`. Sus tests, en `tests/`, son
 - **Los textos viajan junto al binario.** Blood 0.0.28 no puede incrustar ficheros: `assets/` se instala al lado de `bin/nein`.
 - **Compilador fijado a 0.0.28** en `toolchain.lock`.
 
+- **El enlace instalado se llama `nein-blood`.** `nein` es el de n_ein y los dos conviven.
+- **El revisor guarda un JSON por sesión, no SQLite:** evita una dependencia y su volumen es pequeño. Se cambia con un cerrojo y se sustituye de una vez.
+- **La selección del revisor vuelve por un buzón de ficheros,** no por un socket: vale fuera de Herdr y por él no viaja texto libre.
+- **No portado, por no tener sentido aquí:** el relevo a Claude, los conectores de claude.ai, las extensiones de Pi del usuario y las actualizaciones desde GitHub, que no tiene versiones publicadas.
+
 ## Tareas
 
 - [x] T0 · Base — `./scripts/check.sh` en verde: compilador fijado, prueba y binario
@@ -50,15 +55,15 @@ Rutas de `/Users/samu/Documents/01_Proyectos/n_ein`. Sus tests, en `tests/`, son
 - [x] T3 · Permisos — `guard/guard_tests.blood`, los 268 casos de n_ein; preguntas y revisión en `engine/run_tests.blood`
 - [x] T4 · Entrar con ChatGPT — `model/auth_tests.blood`: entrar, caducar, renovar una vez con dos sesiones, cancelar y salir. Falta con la cuenta real: T14
 - [x] T5 · Sesiones — `engine/store.blood` y `engine/run_tests.blood`: guardar, retomar, reintentar, encolar y compactar
-- [ ] T6 · Interfaz de sesión — conversación, editor, recibos, preguntas y carril, con el estilo `// NNN`. Pedidos: P1. Blocked by: T3, T5.
-- [ ] T7 · Primera medida — la tabla de P4 con lo que haya, y el cliente mínimo en Bun. Pedidos: P4. Blocked by: T6.
-- [ ] T8 · Flujo y skills — persona, flujo, instrucciones del proyecto, preferencias y skills. Pedidos: P1. Blocked by: T5.
-- [ ] T9 · Encargo y ayudas — documento de trabajo, TODO, procesos largos, contexto recortado, cuota y avisos de commit. Pedidos: P1. Blocked by: T6, T8.
-- [ ] T10 · Modelos y CodeGraph — clases, perfiles y su panel; CodeGraph por MCP. Pedidos: P1. Blocked by: T4, T6.
-- [ ] T11 · Launcher — portada, vistas, sesiones y órdenes de `nein`. Pedidos: P1. Blocked by: T5, T6.
-- [ ] T12 · Revisor — revisión, almacén e interfaz. Pedidos: P1. Blocked by: T9, T10.
-- [ ] T13 · Instalador — instalar, actualizar con copia, volver atrás y doctor. Pedidos: P1. Blocked by: T11.
-- [ ] T14 · Encargo real y medida final — un encargo con la suscripción de Samu y la tabla de P4 completa. Pedidos: P3, P4. Blocked by: T12, T13. — espera: que Samu inicie sesión
+- [x] T6 · Interfaz de sesión — `ui/screens_tests.blood`: los 30 guiones de n_ein pintan lo mismo, celda a celda; y a mano en tmux: preguntas, permisos, cola, interrumpir, cambios, modelos y sesiones
+- [x] T7 · Primera medida — `bench/medir.py`, con n_ein y el cliente mínimo en Bun ante el mismo servidor simulado
+- [x] T8 · Flujo y skills — `engine/prompt_tests.blood`; persona, flujo y 22 skills viajan en `assets/`
+- [x] T9 · Encargo y ayudas — `work/*_tests.blood` y `engine/context_tests.blood`; procesos, TODO, cuota, avisos de Herdr y Moshi, `nein-blood work` y su vista web
+- [x] T10 · Modelos y CodeGraph — panel `/modelos` guardando y aplicando en tmux; `codegraph_explore` con un índice de verdad, por su CLI
+- [x] T11 · Launcher — `front/front_tests.blood`: 11 guiones de la portada de n_ein; abrir, seguir y elegir sesión en tmux
+- [x] T12 · Revisor — `review/*_tests.blood` con los guiones de pantalla de n_ein; y contra el simulado: suite, sonda en head y base, segunda revisión, cola, parar, cadena y entrega a la sesión
+- [x] T13 · Instalador — `setup/setup_tests.blood`: instalar, actualizar, versión que no arranca, restaurar y desinstalar
+- [ ] T14 · Encargo real — entrar con la suscripción de Samu, un encargo y una revisión de verdad. Pedidos: P3, P4. Blocked by: T12, T13. — espera: que Samu inicie sesión
 
 ## Registro
 
@@ -71,3 +76,6 @@ Rutas de `/Users/samu/Documents/01_Proyectos/n_ein`. Sus tests, en `tests/`, son
   - Con `http` y `tls.awslc` juntos, `tls` admite un solo `Grant`: basta el que llega por `http`.
   - `http.Client.Host` con `tls.awslc.Sys, tls.awslc.Live` hizo una petición HTTPS real. SSE está sin probar.
   - Blood guarda candados en `/tmp/blood-locks-<uid>`, también con la caché cambiada de sitio.
+- 31 de diciembre. «Quiero que hagas el port completo, me voy ir dormir. Continua sin preguntarme nada, hasta que tengas todo acabado. Ve haciendo commits. Al levantarme quiero tenerlo funcional.»
+- Sorpresa: Blood solo ve los ficheros `_tests.blood` al probar. Un ayudante de prueba no puede usarse desde un `test` que esté en un fichero normal.
+- Sin probar: ninguna petición ha ido a OpenAI. El inicio de sesión y la Responses API siguen su documentación y pasan contra el simulado, que es nuestro.

@@ -14,6 +14,7 @@ enum Errand {
     Sessions
     /// La revisión de la rama de esa carpeta.
     Reviewer { root: str, seen: bool }
+    Alert { session: str, before: str, now: str, aborted: bool, seq: i64 }
 }
 
 enum Done { Survey(nein.ui.Survey), Diff { path: str, commit: str, rows: Vec<nein.ui.DiffRow> }, Files(Vec<str>), Sessions(Vec<nein.store.Saved>), Reviewer { text: str, active: bool } }
@@ -36,6 +37,7 @@ fn runner(h: nein.home.Home, errands: std.sync.Channel<Errand>, done: std.sync.C
             .Files(root) => .Files(nein.survey.files(root))
             .Sessions => .Sessions(nein.store.list(h, h.cwd))
             .Reviewer { root, seen } => reviewer_line(h, root, seen)
+            .Alert { session, before, now, aborted, seq } => { alert(h, session, before, now, aborted, seq); continue }
         }
         let _ = done.send(result)
         wake.wake()
@@ -53,8 +55,10 @@ fn reviewer_line(h: nein.home.Home, root: str, seen: bool) -> Done needs { std.s
 struct Presence { id: str = "", state: str = "" }
 
 fn Presence.tell(mut n: Presence, h: nein.home.Home, s: nein.ui.Session) needs { std.sys.Fs, std.sys.Process } {
+    // Al cerrar no empieza nada: el último estado vale hasta que se retira.
+    if s.closing { return }
     let id = s.stats.session.clone()
-    let state = if !s.asks.is_empty() { "blocked" } else if s.working() || s.compacting || s.recovering > 0 || s.closing { "working" } else if !s.editor.value().trim().is_empty() { "draft" } else { "idle" }
+    let state = if !s.asks.is_empty() { "blocked" } else if s.working() || s.compacting || s.recovering > 0 { "working" } else if !s.editor.value().trim().is_empty() { "draft" } else { "idle" }
     if id == n.id && state == n.state { return }
     if id != n.id { n.forget(h) }
     if id.is_empty() { return }
@@ -205,7 +209,7 @@ fn size_of(tty: std.os.Fd) -> (u64, u64) needs { std.sys.Tty } {
 /// Abre la sesión y no vuelve hasta que se cierra.
 pub fn session(move h: nein.home.Home, o: nein.run.Opening) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll, std.sys.Tty, std.sys.Signals } fails { std.sys.IoError } {
     if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) || h.var("TERM") == "dumb" {
-        std.sys.Stdio.eprintln("[ERR] :: TTY_MISSING :: reason: la sesión necesita una terminal | fix: nein -p \"encargo\"")
+        std.sys.Stdio.eprintln("[ERR] :: TTY_MISSING :: reason: la sesión necesita una terminal | fix: nein-blood -p \"encargo\"")
         return 64
     }
     let tty = std.sys.Fs.open("/dev/tty", .Read)?
@@ -241,7 +245,7 @@ pub fn session(move h: nein.home.Home, o: nein.run.Opening) -> u8 needs { nein.h
     let _ = try std.sys.Tty.restore(tty, raw)
     ran?
     // Lo último que hace falta para volver aquí.
-    if !s.stats.path.is_empty() { let _ = try std.sys.Stdio.write_out("nein tui --session ${s.stats.session}\n") }
+    if !s.stats.path.is_empty() { let _ = try std.sys.Stdio.write_out("nein-blood tui --session ${s.stats.session}\n") }
     0
 }
 
@@ -258,14 +262,22 @@ fn loop_on(mut poller: std.sys.Poller, mut f: Front, mut s: nein.ui.Session, mut
     s.start()
     s.resize(width, height)
     let presence = Presence {}
+    let alerts = wants_alerts(f.h)
+    let aborted = false
     let review_seen = false
     let review_asked: i64 = 0
     let review_active = false
     let zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
     loop {
         let wire = attend(mut f, mut s, p, errands)
-        if f.over { presence.forget(f.h); return }
+        if f.over {
+            presence.forget(f.h)
+            if alerts { let _ = errands.send(.Alert { session: presence.id.clone(), before: presence.state.clone(), now: "", aborted: true, seq: s.now }) }
+            return
+        }
+        let was = presence.state.clone()
         presence.tell(f.h, s)
+        if presence.state != was && alerts { let _ = errands.send(.Alert { session: presence.id.clone(), before: was, now: presence.state.clone(), aborted, seq: s.now }); aborted = false }
         if move std.mem.take(mut f.edit) is .Some((path, line)) {
             t.leave()
             let _ = try std.sys.Tty.restore(tty, raw)
@@ -302,12 +314,12 @@ fn loop_on(mut poller: std.sys.Poller, mut f: Front, mut s: nein.ui.Session, mut
             if token == SIGNALS_TOKEN { while (std.sys.Signals.try_recv(signals) ?? .None).is_some() { s.quit() } }
         }
         if !keyed && d.waiting() && got == 0 { typed(mut s, mut t, d.flush()) }
-        while p.out.try_recv() is .Ok(ev) { s.receive(ev) }
+        while p.out.try_recv() is .Ok(ev) { if ev is .Settled { aborted: true } { aborted = true }; s.receive(ev) }
         while done.try_recv() is .Ok(one) {
             match move one {
                 .Reviewer { text, active } => {
                     // El final de una revisión que se vio en marcha se dice; lo demás solo se enseña.
-                    if review_active && !active && !text.is_empty() { s.note(.Info, "$text · nein previewer") }
+                    if review_active && !active && !text.is_empty() { s.note(.Info, "$text · nein-blood previewer") }
                     review_seen = review_seen || active
                     review_active = active
                     s.receive(.Status { key: "reviewer", text })

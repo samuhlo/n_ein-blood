@@ -83,6 +83,9 @@ fn text_of(item: std.json.Value) -> str {
     out
 }
 
+/// Un cliente que no sabe entrar en ChatGPT, para medir con el mismo servidor.
+const BENCH: str = "banco"
+
 struct Step { kind: str, arg: str }
 
 fn steps_of(text: str) -> Vec<Step> {
@@ -221,7 +224,7 @@ fn attend(move fd: std.os.Fd, base: str, shared: std.sync.Mutex<State>) needs { 
         "/.well-known/jwks.json" => reply(fd, "200 OK", "{\"keys\":[{\"kty\":\"RSA\",\"kid\":\"k1\",\"alg\":\"RS256\",\"e\":\"AQAB\",\"n\":\"${b64(std.text.from_hex(KEY_N) ?? [])}\"}]}")
         "/v1/models" => if shared.with({ s => s.access == req.auth && !s.revoked }) { reply(fd, "200 OK", MODELS) } else { reply(fd, "401 Unauthorized", "{\"detail\":\"no\"}") }
         "/v1/responses" => {
-            let valid = shared.with { s => s.requests.push(req.body.clone()); s.access == req.auth && !s.revoked }
+            let valid = shared.with { s => s.requests.push(req.body.clone()); (s.access == req.auth && !s.revoked) || req.auth == BENCH }
             if valid { answer(fd, req.body, shared) } else { reply(fd, "401 Unauthorized", "{\"detail\":\"token no válido\"}") }
         }
         _ => reply(fd, "404 Not Found", "{}")

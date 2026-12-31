@@ -104,8 +104,8 @@ pub fn load(h: nein.home.Home, reviewer: Item) -> State needs { nein.home.World 
     let system: Vec<Row> = [
         row("n_ein", "${if installed { version.clone() } else { "checkout de desarrollo" }} · Blood", if installed { "install.json" } else { "dist" }, ""), account
         row("CodeGraph", if graph.is_empty() { "no está: ein usará grep y read" } else { nein.home.short(graph, h.cwd, h.user) }, "PATH", "")
-        if installed { row("doctor", "integridad de lo instalado", "nein doctor", "doctor") } else { row("doctor", "sin instalación", "nein doctor", "") }
-        row("actualizaciones", "sin versiones publicadas · nein setup instala otra", "sin remoto", "")
+        if installed { row("doctor", "integridad de lo instalado", "nein-blood doctor", "doctor") } else { row("doctor", "sin instalación", "nein-blood doctor", "") }
+        row("actualizaciones", "sin versiones publicadas · nein-blood setup instala otra", "sin remoto", "")
     ]
     if !previous.is_empty() { system.push(row("versión anterior", "$previous · enter para volver", "backup", "restore")) }
     let settings = model_rows(h)
@@ -119,7 +119,7 @@ pub fn load(h: nein.home.Home, reviewer: Item) -> State needs { nein.home.World 
             View { title: "INICIO" }
             View { title: "ESTADO", rows: [
                 row("proyecto", h.cwd, "cwd", ""), row("rama", if git { branch } else { "" }, "Git", ""), row("cambios", if !git { "" } else if paths > 0 { "$paths rutas con cambios" } else { "limpio" }, "Git", "")
-                row("objetivo", work.objective, work.source, ""), row("tareas", work.tasks, work.source, ""), row("siguiente", work.current, work.source, ""), row("comprobación", work.evidence, "nein work", ""), row("índice", index, "CodeGraph", "")
+                row("objetivo", work.objective, work.source, ""), row("tareas", work.tasks, work.source, ""), row("siguiente", work.current, work.source, ""), row("comprobación", work.evidence, "nein-blood work", ""), row("índice", index, "CodeGraph", "")
             ] }
             View { title: "CONFIGURACIÓN", rows: settings }
             View { title: "SESIONES", rows: if sessions.is_empty() { [row("recientes", "sin sesiones", "sesiones", "")] } else { sessions } }

@@ -197,7 +197,7 @@ pub fn run(h: nein.home.Home, source: str, version: str, rest: Vec<str>, color: 
     let channel = "preview"
     let plan = false
     for i in 0..rest.len() {
-        if rest[i] == "--dry-run" { plan = true } else if rest[i] == "--channel" && i + 1 < rest.len() { channel = rest[i + 1].clone() } else if i == 0 || rest[i - 1] != "--channel" { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: no conozco «${rest[i]}» | uso: nein setup [--channel preview|stable] [--dry-run]"); return 64 }
+        if rest[i] == "--dry-run" { plan = true } else if rest[i] == "--channel" && i + 1 < rest.len() { channel = rest[i + 1].clone() } else if i == 0 || rest[i - 1] != "--channel" { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: no conozco «${rest[i]}» | uso: nein-blood setup [--channel preview|stable] [--dry-run]"); return 64 }
     }
     if !nein.guard.one_of(["preview", "stable"], channel) { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: el canal es preview o stable"); return 64 }
     let at = target(h, channel)
@@ -262,7 +262,7 @@ pub fn doctor(h: nein.home.Home, rest: Vec<str>, color: bool) -> u8 needs { nein
     let link = link_path(h)
     let there = (try std.sys.Fs.read_link(link)) is .Ok(_)
     r.step("entrada", if there { tilde(h, link) } else { "sin enlace en ${tilde(h, link)}" })
-    r.step("ChatGPT", if nein.auth.load(h) is .Some(l) { l.email } else { "sin entrar: nein login" })
+    r.step("ChatGPT", if nein.auth.load(h) is .Some(l) { l.email } else { "sin entrar: nein-blood login" })
     let graph = nein.run.find_graph(h)
     r.step("CodeGraph", if graph.is_empty() { "no está: ein usará grep y read" } else { tilde(h, graph) })
     let settings = try nein.settings.load(h)
@@ -283,6 +283,6 @@ pub fn uninstall(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.Worl
     let _ = manifest(at) catch { Trouble { why } => return told("UNINSTALL_FAIL", why) }
     if (try std.sys.Fs.read_link(link_path(h))) is .Ok(now) { if nein.home.inside(now, at) { let _ = try std.sys.Fs.remove(link_path(h)) } }
     set_aside(at, "backup") catch { Trouble { why } => return told("UNINSTALL_FAIL", why) }
-    say("// 000 DESINSTALADO · $channel · tus sesiones y ajustes siguen en ${tilde(h, h.root)}\n   nein setup o nein restore lo vuelven a poner")
+    say("// 000 DESINSTALADO · $channel · tus sesiones y ajustes siguen en ${tilde(h, h.root)}\n   nein-blood setup o nein-blood restore lo vuelven a poner")
     0
 }

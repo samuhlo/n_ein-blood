@@ -129,7 +129,7 @@ fn token_reply(r: http.ClientResponse) -> std.json.Value fails { Fault } {
     let body = std.text.from_utf8_lossy(r.body)
     if r.status == 200 { return nein.js.parse(body) }
     let code = error_code(body)
-    if nein.guard.one_of(DEAD, code) { fail .SignedOut("la sesión de ChatGPT ya no vale ($code): entra otra vez con «nein login»") }
+    if nein.guard.one_of(DEAD, code) { fail .SignedOut("la sesión de ChatGPT ya no vale ($code): entra otra vez con «nein-blood login»") }
     if r.status >= 500 || r.status == 429 { fail .Unreachable("OpenAI respondió ${r.status} al pedir el token") }
     fail .Refused("OpenAI no dio el token: ${r.status} $code")
 }
@@ -150,8 +150,8 @@ fn filled(mut l: Login, v: std.json.Value, now: i64) fails { Fault } {
 
 /// Un token que vale ahora mismo. Si toca renovarlo, lo hace una sola sesión: las demás leen el suyo.
 pub fn token(h: nein.home.Home, s: Servers) -> str needs { nein.home.World, http.Client } fails { Fault } {
-    let known = load(h) ?? fail .SignedOut("no has entrado en ChatGPT: usa «nein login»")
-    if known.access.is_empty() { fail .SignedOut("la sesión de ChatGPT está cerrada: usa «nein login»") }
+    let known = load(h) ?? fail .SignedOut("no has entrado en ChatGPT: usa «nein-blood login»")
+    if known.access.is_empty() { fail .SignedOut("la sesión de ChatGPT está cerrada: usa «nein-blood login»") }
     if known.expires - nein.home.now_ms() > MARGIN_MS { return known.access }
     let lock = std.sys.Fs.lock_path_within("${path(h)}.lock", std.time.seconds(45)) catch { _ => fail .Unreachable("otra sesión está renovando la de ChatGPT") }
     defer std.sys.Fs.Lock.release(move lock)
@@ -315,7 +315,7 @@ pub fn login(h: nein.home.Home, s: Servers, show: str -> ()) -> Login needs { ne
     show(authorize_url(s, a))
     let (code, issued) = wait_callback(l, a)?
     if a.known.is_none() && (issued.is_empty() || issued == FIRST_CLIENT) { fail .Refused("OpenAI no registró el programa: prueba otra vez") }
-    if a.known.is_some() && !issued.is_empty() && issued != a.client { fail .Refused("ChatGPT devolvió otro registro; cierra la sesión con «nein logout --olvidar» para empezar de cero") }
+    if a.known.is_some() && !issued.is_empty() && issued != a.client { fail .Refused("ChatGPT devolvió otro registro; cierra la sesión con «nein-blood logout --olvidar» para empezar de cero") }
     let used = if a.known.is_some() { a.client.clone() } else { issued }
     let body = form([("grant_type", "authorization_code"), ("client_id", used.clone()), ("code", code), ("code_verifier", a.verifier.clone()), ("redirect_uri", a.redirect.clone()), ("resource", RESOURCE)])
     let now = nein.home.now_ms()
@@ -323,7 +323,7 @@ pub fn login(h: nein.home.Home, s: Servers, show: str -> ()) -> Login needs { ne
     let keys = http.Client.execute(http.ClientRequest.get("${s.auth}/.well-known/jwks.json").with_timeout(quick())) catch { e => fail failed_request(e) }
     let who = identity(nein.js.text(v, "id_token"), std.text.from_utf8_lossy(keys.body), s.auth, used, a.nonce, now / 1000)?
     let subject = nein.js.text(who, "sub")
-    if a.known is .Some(k) { if !k.subject.is_empty() && k.subject != subject { fail .Refused("has entrado con otra cuenta; para cambiar de cuenta usa antes «nein logout --olvidar»") } }
+    if a.known is .Some(k) { if !k.subject.is_empty() && k.subject != subject { fail .Refused("has entrado con otra cuenta; para cambiar de cuenta usa antes «nein-blood logout --olvidar»") } }
     let fresh = Login { email: nein.js.text(who, "email"), subject, client: used, host: a.host.clone(), id_token: "", access: "", refresh: "", scopes: [], expires: 0 }
     filled(mut fresh, v, now)?
     save(h, fresh) catch { _ => fail .Refused("no se pudo guardar la credencial") }
