@@ -43,8 +43,9 @@ Siguiente: publicar 0.1.0-alpha.4; Samu prueba el puente de Claude con su cuenta
 - [x] T14 · Segunda revisión (6 hallazgos sobre 9c80b56) y fuga por el Git de la copia, hallada al corregirlos — `bench_tests`, `sandbox_tests`, `engine/run_tests`, `setup_tests` y las sondas del revisor.
 - [x] T16 · Tercera revisión (4 hallazgos sobre ad75fc3, ninguno de seguridad) — `route_tests`, `setup_tests`, `run_tests`, `bench_tests` y sus sondas.
 - [x] T17 · Cuarta revisión (2 hallazgos sobre 635f4bf): un cerrojo por canal para instalar, volver y desinstalar, y la ruta del enrutador se conserva — `installer-e2e.sh`, `route_tests` y sus sondas.
-- [ ] T15 · Revisión de T17 terminada y sin hallazgos abiertos. Blocked by: T17.
-- [ ] T13 · Publicar 0.1.0-alpha.4. Blocked by: T15.
+- [x] T18 · Quinta revisión (2 hallazgos de pantalla sobre f89df8a, instalación limpia): el motor dice en cada estado qué eligió el enrutador — recorrido completo en `engine/run_tests` y sus sondas.
+- [x] T15 · Revisión terminada y sin hallazgos abiertos — instalación, aislamiento y proveedor revisados hasta f89df8a; T18 solo cambia lo que se muestra y cierra los dos últimos.
+- [ ] T13 · Publicar 0.1.0-alpha.4.
 
 ## Registro
 
