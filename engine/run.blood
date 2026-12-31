@@ -51,9 +51,11 @@ pub fn Engine.keep(mut e: Engine, p: nein.engine.Port, move entry: nein.store.En
 
 pub fn Engine.model(e: Engine) -> nein.router.Route {
     if e.picked is .Some(r) { return r.clone() }
-    if e.route is .Some(r) { return r.clone() }
+    // Un principal fijo responde siempre él, aunque la sesión guarde lo que eligió el enrutador.
     let principal = e.models.route("principal")
-    if principal.model == nein.router.AUTO { e.models.route("ordinario") } else { principal }
+    if principal.model != nein.router.AUTO { return principal }
+    if e.route is .Some(r) { return r.clone() }
+    e.models.route("ordinario")
 }
 
 fn Engine.context_size(e: Engine) -> u64 { if nein.catalog.find(e.catalog, e.model().model) is .Some(m) { m.context } else { 272_000 } }
@@ -152,8 +154,9 @@ fn Engine.choose(mut e: Engine, p: nein.engine.Port, asked: bool, text: str) -> 
 // UNA PETICIÓN
 // -----------------------------------------------------------------------------
 
-priv fn Engine.request(mut e: Engine, ask: nein.responses.Ask, told: nein.responses.Delta -> ()) -> nein.responses.Reply needs { nein.home.World, http.Client, std.tasks.Tasks } fails { nein.responses.Trouble } {
-    if nein.claude.selected(ask.model) { return e.claude.respond(e.h, ask, { d => told(d) })? }
+/// `model` lleva delante el proveedor. `ask.model` ya no: con él, `openai/claude/x` pasaría por Claude.
+priv fn Engine.request(mut e: Engine, model: str, ask: nein.responses.Ask, told: nein.responses.Delta -> ()) -> nein.responses.Reply needs { nein.home.World, http.Client, std.tasks.Tasks } fails { nein.responses.Trouble } {
+    if nein.claude.selected(model) { return e.claude.respond(e.h, ask, { d => told(d) })? }
     e.claude.reset()
     let token = nein.auth.token(e.h, e.s) catch {
         nein.auth.Fault.Cancelled => fail .Cancelled
@@ -177,7 +180,7 @@ fn Engine.ask_model(mut e: Engine, p: nein.engine.Port, r: nein.router.Route) ->
     let attempt: u64 = 0
     loop {
         let partial: Vec<nein.responses.Block> = []
-        let got = try e.request(ask, { d =>
+        let got = try e.request(r.model, ask, { d =>
             let (block, thinking, text) = match d {
                 .Text { block, text } => (block, false, nein.text.clean(text))
                 .Thinking { block, text } => (block, true, nein.text.clean(text))

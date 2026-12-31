@@ -146,10 +146,10 @@ fn Session.named(s: Session, mut v: ModelsView) -> str {
     ""
 }
 
-// De un modelo que no está en la lista no se sabe qué niveles admite: todos.
+// De un modelo que no está en la lista no se sabe qué niveles admite: todos los de su proveedor.
 fn ModelsView.levels(v: ModelsView, model: str) -> Vec<str> {
     for one in v.catalog { if one.id == model && !one.levels.is_empty() { return one.levels.clone() } }
-    [level.clone() for level in THINKING]
+    if nein.claude.selected(model) { [level.clone() for level in nein.claude.LEVELS] } else { [level.clone() for level in THINKING] }
 }
 
 fn level_rank(level: str) -> Option<u64> {

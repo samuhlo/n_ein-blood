@@ -60,6 +60,22 @@ test "Claude usa el motor de Blood sin cuenta GPT" {
     }
 }
 
+test "el proveedor escrito manda, y el autor es quien responde" {
+    provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.claude.fixture(t.path(), nein.claude.FAKE.replace("\"read\",\"arguments\":{\"path\":\"a.txt\"}", "\"bash\",\"arguments\":{\"command\":\"echo contenido777 $$N_EIN_AUTHOR_MODEL\"}"))?
+        let wrong = play(h, Opening { model: "openai/claude/opus" }, false, ["uno"], quiet)?
+        assert results(wrong).is_empty() && said(wrong).starts_with("error:")
+        let s = nein.store.fresh(h)
+        s.add(.User { text: "antes", at: 1 })?
+        s.add(.Route { clase: "ordinario", motivo: "", fuente: "regla", model: "openai/gpt-6.2-sol", thinking: "medium" })?
+        nein.home.write_private(h.path("models.json"), "{\"schema\":1,\"agents\":{\"principal\":{\"model\":\"claude/opus\",\"thinking\":\"medium\"}}}")?
+        let events = play(h, Opening { resume: s.path.clone() }, false, ["uno"], quiet)?
+        assert results(events) == ["bash: contenido777 claude/opus"]
+    }
+}
+
 test "el motor entero" {
     provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
         let t = std.r#test.TempDir.with_prefix("nein")?

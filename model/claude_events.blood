@@ -49,12 +49,33 @@ priv fn tool_result(v: std.json.Value) -> str {
     if out.is_str() { content.push("{\"type\":\"text\",\"text\":${out.encode()}}") }
     for item in nein.js.items(out) {
         if nein.js.text(item, "type") == "input_image" {
-            let pair = nein.text.after(nein.js.text(item, "image_url"), "data:").split(";base64,")
-            if pair.len() == 2 { content.push("{\"type\":\"image\",\"mimeType\":${nein.js.quoted(pair[0])},\"data\":${nein.js.quoted(pair[1])}}") }
+            if image_in(item) is .Some((mime, data)) { content.push("{\"type\":\"image\",\"mimeType\":${nein.js.quoted(mime)},\"data\":${nein.js.quoted(data)}}") }
         } else { content.push("{\"type\":\"text\",\"text\":${nein.js.quoted(nein.js.text(item, "text"))}}") }
     }
     "{\"content\":${nein.js.array(content)}}"
 }
+
+/// `data:image/png;base64,…` → su tipo y sus bytes.
+priv fn image_in(item: std.json.Value) -> Option<(str, str)> {
+    if nein.js.text(item, "type") != "input_image" { return .None }
+    let pair = nein.text.after(nein.js.text(item, "image_url"), "data:").split(";base64,")
+    if pair.len() == 2 { .Some((pair[0].clone(), pair[1].clone())) } else { .None }
+}
+
+/// Un hecho del historial, contado como texto, y sus imágenes aparte: dentro del texto solo serían letras.
+priv fn retold(item: str, v: std.json.Value) -> (str, Vec<str>) {
+    let text = item.clone()
+    let images: Vec<str> = []
+    for one in nein.js.items(nein.js.child(v, "output")) {
+        if image_in(one) is .Some((mime, data)) {
+            text = text.replace(nein.js.text(one, "image_url"), "attached below")
+            images.push("{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":${nein.js.quoted(mime)},\"data\":${nein.js.quoted(data)}}}")
+        }
+    }
+    (text, images)
+}
+
+priv fn text_block(parts: Vec<str>) -> str { "{\"type\":\"text\",\"text\":${nein.js.quoted(std.text.join(parts, "\n"))}}" }
 
 priv fn submit(mut c: std.sys.IoChild, mut s: State, a: nein.responses.Ask, opening: bool) needs { nein.home.World, std.tasks.Tasks } fails { nein.responses.Trouble } {
     if opening {
@@ -73,15 +94,25 @@ priv fn submit(mut c: std.sys.IoChild, mut s: State, a: nein.responses.Ask, open
         fail .Refused("Falta el resultado de la herramienta de Claude Code.")
     }
     let parts: Vec<str> = []
+    let blocks: Vec<str> = []
     for i in s.history.len()..a.input.len() {
         let v = nein.js.parse(a.input[i])
         if nein.js.text(v, "type") == "reasoning" { continue }
         if i + 1 == a.input.len() && nein.js.text(v, "role") == "user" {
             for chunk in nein.js.list(v, "content") { parts.push(nein.js.text(chunk, "text")) }
-        } else { parts.push(a.input[i].clone()) }
+        } else {
+            let (text, images) = retold(a.input[i], v)
+            parts.push(text)
+            if !images.is_empty() {
+                blocks.push(text_block(parts))
+                blocks.append_move(images)
+                parts.clear()
+            }
+        }
     }
-    let prompt = std.text.join(parts, "\n")
-    send(mut c, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":${nein.js.quoted(prompt)}}}")?
+    if !blocks.is_empty() && !parts.is_empty() { blocks.push(text_block(parts)) }
+    let content = if blocks.is_empty() { nein.js.quoted(std.text.join(parts, "\n")) } else { nein.js.array(blocks) }
+    send(mut c, "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":$content}}")?
 }
 
 priv fn exchange(mut c: std.sys.IoChild, mut s: State, a: nein.responses.Ask, opening: bool, told: nein.responses.Delta -> ()) -> nein.responses.Reply needs { nein.home.World, std.tasks.Tasks } fails { nein.responses.Trouble } {

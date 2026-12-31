@@ -58,6 +58,30 @@ priv fn interrupt(mut link: Link, h: nein.home.Home, ask: nein.responses.Ask, to
     }
 }
 
+test "una imagen del historial sigue siendo una imagen, y el esfuerzo se ajusta" {
+    provide { nein.home.World, std.sys.SystemEnv, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = r#"if [ "$1" = auth ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'; exit; fi
+echo "$*" > "$HOME/argumentos"
+read -r init
+read -r prompt
+printf '%s' "$prompt" > "$HOME/entrada"
+echo '{"type":"result","subtype":"success","result":"veo"}'"#
+        let h = fixture(t.path(), script)?
+        let link = Link.new()
+        defer link.close()
+        let ask = nein.responses.Ask { model: "claude/claude-opus-5-6", effort: "minimal", instructions: "test", input: [nein.responses.user_item("mira"), nein.responses.image_item("c1", "foto.png", "image/png", "QUJD"), nein.responses.user_item("sigue")] }
+        assert link.respond(h, ask, { _ => () })?.blocks[0].text == "veo"
+        assert (nein.home.read(h.path("claude/argumentos")) ?? "").contains("--effort low")
+        let content = nein.js.list(nein.js.child(nein.js.parse(nein.home.read(h.path("claude/entrada")) ?? ""), "message"), "content")
+        assert content.len() == 3 && nein.js.text(content[1], "type") == "image"
+        let source = nein.js.child(content[1], "source")
+        assert nein.js.text(source, "media_type") == "image/png" && nein.js.text(source, "data") == "QUJD"
+        assert !nein.js.text(content[0], "text").contains("QUJD") && nein.js.text(content[0], "text").contains("foto.png") && nein.js.text(content[2], "text") == "sigue"
+    }
+}
+
 test "cancelar Claude detiene la espera sin recibir un evento" {
     provide { nein.home.World, std.sys.SystemEnv, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("bridge")?
