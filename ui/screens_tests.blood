@@ -1,0 +1,234 @@
+// =============================================================================
+// [CHECK] LAS PANTALLAS DE N_EIN
+// Ejecuta sus guiones de sesión y compara celda a celda con las pantallas que
+// él mismo grabó (tests/pantallas). El motor es de mentira: contesta lo que diga
+// el guion y apunta lo que se le pide.
+// =============================================================================
+namespace nein.ui
+
+struct Cell { glyph: str, style: str }
+
+const COLORS: [(str, str); 17] = [
+    (CARBON, "carbon"), (CONCRETE, "concrete"), (YELLOW, "yellow"), (MUTED, "muted"), (FAINT, "faint"), (STRUCTURE, "structure"), (FOCUS_BAND, "focusBand"),
+    (TILE_HIGH, "tileHigh"), (TILE_LOW, "tileLow"), (TILE_CARD, "tileCard"), (ADDED, "added"), (REMOVED, "removed"), (YELLOW_DIM, "yellowDim"),
+    (SYNTAX_COMMENT, "syntaxComment"), (SYNTAX_TYPE, "syntaxType"), (SYNTAX_PUNCT, "syntaxPunct"), ("?", "?")
+]
+
+fn color_name(code: str) -> str {
+    for (rgb, name) in COLORS { if rgb == code { return name.clone() } }
+    code.clone()
+}
+
+fn cells_in(line: str) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    let fg = ""
+    let bg = ""
+    let bold = ""
+    let inverse = ""
+    let at: u64 = 0
+    while at < line.len() {
+        if line.byte(at) == 0x1b {
+            let end = line.find_from("m", at) ?? line.len()
+            let code = line[at + 2..end].clone()
+            at = end + 1
+            if code.starts_with("38;2;") { fg = color_name(code[5..].clone()) } else if code.starts_with("48;2;") { bg = "/${color_name(code[5..].clone())}" } else {
+                match code { "39" => fg = "", "49" => bg = "", "1" => bold = "+", "22" => bold = "", "7" => inverse = "~", "27" => inverse = "", _ => { fg = ""; bg = ""; bold = ""; inverse = "" } }
+            }
+            continue
+        }
+        let end = std.text.next_grapheme(line, at)
+        let glyph = line[at..end].clone()
+        // Un espacio sin fondo es el mismo se pinte con el color que se pinte.
+        out.push(Cell { style: if glyph == " " { "$bg$inverse" } else { "$fg$bg$bold$inverse" }, glyph })
+        at = end
+    }
+    while !out.is_empty() && out[out.len() - 1].glyph == " " && out[out.len() - 1].style.is_empty() { out.truncate(out.len() - 1) }
+    out
+}
+
+fn written(line: str) -> str {
+    let out = ""
+    let style = ""
+    for cell in cells_in(line) {
+        let plain = cell.glyph == " " && cell.style.is_empty() && !style.contains("/") && !style.contains("~")
+        if cell.style != style && !plain { style = cell.style.clone(); out.push("«$style»") }
+        out.push(cell.glyph)
+    }
+    out
+}
+
+struct Fake { log: Vec<str> = [], queue: Vec<str> = [], ids: Vec<str> = [], survey: std.json.Value = .Null, script: std.json.Value = .Null, quit: bool = false }
+
+fn changes_in(v: std.json.Value, key: str) -> Vec<Change> { [Change { path: nein.js.text(one, "path"), from: nein.js.text(one, "from"), added: nein.js.count(one, "added"), removed: nein.js.count(one, "removed") } for one in nein.js.list(v, key)] }
+
+fn survey_in(v: std.json.Value) -> Survey {
+    let tasks: Vec<nein.work.Task> = []
+    for one in nein.js.list(v, "tasks") {
+        let n = tasks.len()
+        tasks.push(nein.work.Task { index: n + 1, line: n, text: nein.js.text(one, "text"), state: match nein.js.text(one, "state") { "done" => .Done, "waiting" => .Waiting, "dropped" => .Dropped, _ => .Open } })
+    }
+    Survey {
+        job: Job { doc: nein.js.flag(v, "doc"), path: nein.js.text(v, "path"), closed: nein.js.flag(v, "closed"), objective: nein.js.text(v, "objective"), tasks }
+        changes: changes_in(v, "changes"), merged: nein.js.text(v, "merged"), branch: nein.js.text(v, "branch")
+        commits: [Commit { id: nein.js.text(one, "id"), title: nein.js.text(one, "title"), when: nein.js.whole(one, "when") ?? 0, changes: changes_in(one, "changes") } for one in nein.js.list(v, "commits")]
+    }
+}
+
+fn stats_in(v: std.json.Value) -> nein.engine.Stats {
+    let s = nein.js.child(v, "stats")
+    let percent = nein.js.number(s, "contextPercent") ?? -1.0
+    nein.engine.Stats { session: nein.js.text(s, "session"), model: nein.js.text(s, "model"), thinking: nein.js.text(s, "thinking"), context_percent: if percent < 0.0 { -1 } else { (percent + 0.5).to_i64() }, output: nein.js.count(s, "output") }
+}
+
+fn Fake.id(mut f: Fake, name: str) -> u64 {
+    if f.ids.find_index({ one => one == name }) is .Some(at) { return at }
+    f.ids.push(name.clone())
+    f.ids.len() - 1
+}
+
+fn Fake.event(mut f: Fake, v: std.json.Value) -> nein.engine.Event {
+    match nein.js.text(v, "type") {
+        "user" => .User(nein.js.text(v, "text"))
+        "route" => .Route { model: nein.js.text(v, "model"), thinking: nein.js.text(v, "thinking"), job: nein.js.text(v, "job") }
+        "queue" => { let all = nein.js.texts(v, "steering"); all.append_move(nein.js.texts(v, "followUp")); .Queue(all) }
+        "text" => .Text { block: nein.js.count(v, "block"), text: nein.js.text(v, "text") }
+        "thinking" => .Thinking { block: nein.js.count(v, "block"), text: nein.js.text(v, "text") }
+        "message" => .Message { blocks: [nein.responses.Block { index: nein.js.count(b, "index"), thinking: nein.js.flag(b, "thinking"), text: nein.js.text(b, "text") } for b in nein.js.list(v, "blocks")], stop: nein.js.text(v, "stop"), error: nein.js.text(v, "error") }
+        "toolStart" => .ToolStart { id: nein.js.text(v, "id"), name: nein.js.text(v, "name"), args: std.json.encode(nein.js.child(v, "args")) }
+        "toolEnd" => .ToolEnd { id: nein.js.text(v, "id"), name: nein.js.text(v, "name"), output: nein.js.text(v, "output"), details: std.json.encode(nein.js.child(v, "details")), failed: nein.js.flag(v, "failed"), ran: nein.js.flag(v, "ran") }
+        "question" => {
+            let q = nein.js.child(v, "question")
+            .Question(nein.engine.Question {
+                id: f.id(nein.js.text(q, "id")), title: nein.js.text(q, "title"), message: nein.js.text(q, "message"), options: nein.js.texts(q, "options"), placeholder: nein.js.text(q, "placeholder"), prefill: nein.js.text(q, "prefill")
+                method: match nein.js.text(q, "method") { "confirm" => .Confirm, "select" => .Select, "input" => .Input, _ => .Editor }
+            })
+        }
+        "withdrawn" => .Withdrawn(f.id(nein.js.text(v, "id")))
+        "notice" => .Notice { level: match nein.js.text(v, "level") { "warning" => .Warning, "error" => .Error, _ => .Info }, text: nein.js.text(v, "text") }
+        "status" => {
+            let key = nein.text.after(nein.js.text(v, "key"), "nein-")
+            .Status { text: nein.text.after(nein.js.text(v, "text"), "rama "), key: if key == "permissions" { "mode" } else { key } }
+        }
+        "retrying" => .Retrying { attempt: nein.js.count(v, "attempt"), max: nein.js.count(v, "max"), delay_ms: nein.js.count(v, "delay"), error: nein.js.text(v, "error") }
+        "retried" => .Retried { success: nein.js.flag(v, "success"), error: nein.js.text(v, "error") }
+        "compacting" => .Compacting
+        "compacted" => .Compacted { aborted: nein.js.flag(v, "aborted"), error: nein.js.text(v, "error"), before: nein.js.count(v, "before"), after: nein.js.count(v, "after") }
+        "settled" => .Settled { aborted: nein.js.flag(v, "aborted") }
+        other => .Exited(other)
+    }
+}
+
+/// Atiende lo que la sesión pide, hasta que no pide nada.
+fn Fake.settle(mut f: Fake, mut s: Session) {
+    while !s.out.is_empty() {
+        for one in std.mem.take(mut s.out) {
+            match one {
+                .Survey { .. } => { s.measured(stats_in(f.survey)); s.surveyed(survey_in(f.survey)) }
+                .Prompt { text, steer } => f.log.push("${if steer { "cola" } else { "encargo" }} $text")
+                .Order(text) => f.log.push("encargo $text")
+                .Abort => { let back = std.mem.take(mut f.queue); s.unqueued(back) }
+                .Answer { id, answer } => f.log.push("responde ${f.ids[id]} ${match answer { .None => "nada", .Confirmed(yes) => if yes { "sí" } else { "no" }, .Value(text) => text.clone() }}")
+                .NewSession | .Open(_) => s.receive(f.history())
+                .Files => s.filed(nein.js.texts(f.script, "files"))
+                .Diff { path, commit, .. } => s.diffed(path, commit, parse_patch(nein.js.text(f.script, "patch")))
+                .Sessions => s.listed([nein.store.Saved { id: nein.js.text(one, "id"), path: nein.js.text(one, "path"), last: nein.text.one_line(nein.js.text(one, "last")), when: nein.js.whole(one, "when") ?? 0 } for one in nein.js.list(f.script, "sessions")], 0)
+                .Copy(text) => f.log.push("copia $text")
+                .Notify(text) => f.log.push("avisa $text")
+                .Quit => s.receive(.Exited(""))
+                .Leave => f.quit = true
+                _ => ()
+            }
+        }
+    }
+}
+
+fn Fake.history(mut f: Fake) -> nein.engine.Event {
+    let events: Vec<nein.engine.Event> = []
+    for one in nein.js.list(f.script, "history") { events.push(f.event(one)) }
+    .History { stats: stats_in(f.survey), events }
+}
+
+fn Fake.step(mut f: Fake, mut s: Session, step: std.json.Value) {
+    let at = nein.js.list(step, "at")
+    let (x, y): (u64, u64) = if at.len() == 2 { (at[0].as_u64() ?? 0, at[1].as_u64() ?? 0) } else { (0, 0) }
+    let size = nein.js.list(step, "resize")
+    if size.len() == 2 { s.resize(size[0].as_u64() ?? 0, size[1].as_u64() ?? 0) }
+    else if nein.js.has(step, "key") { let name = nein.js.text(step, "key"); s.key(Key { text: if letters(name).len() == 1 { name.clone() } else { "" }, name }) }
+    else if nein.js.has(step, "text") { for c in letters(nein.js.text(step, "text")) { s.key(Key { name: if c == " " { "space" } else { c.clone() }, text: c.clone() }); f.settle(mut s) } }
+    else if nein.js.has(step, "paste") { s.paste(nein.js.text(step, "paste")) }
+    else if nein.js.has(step, "wait") { s.now += nein.js.whole(step, "wait") ?? 0; s.tick() }
+    else if nein.js.has(step, "event") {
+        let v = nein.js.child(step, "event")
+        s.receive(f.event(v))
+        s.limit_ask(nein.js.whole(nein.js.child(v, "question"), "timeout") ?? 0)
+    }
+    else if nein.js.has(step, "survey") { f.survey = nein.js.child(step, "survey"); s.measure() }
+    else if nein.js.has(step, "mouse") { s.mouse(match nein.js.text(step, "mouse") { "press" => .Down, "drag" => .Drag, _ => .Up }, x, y) }
+    else if nein.js.has(step, "wheel") { s.wheel(x, (nein.js.whole(step, "wheel") ?? 0) > 0) }
+    else if nein.js.has(step, "focus") { s.focused(nein.js.flag(step, "focus")) }
+    else if nein.js.has(step, "queue") { f.queue = nein.js.texts(step, "queue") }
+    f.settle(mut s)
+}
+
+/// Lo que cambia la pantalla en cada paso, como lo escribe n_ein.
+fn played(script: std.json.Value) -> Vec<str> {
+    let motion = motion_named(nein.js.text(script, "motion")) ?? .Full
+    let f = Fake { script: script.clone(), survey: nein.js.child(script, "survey") }
+    let resumed = nein.js.flag(script, "resumed")
+    let s = Session { o: Options { project: "/home/samu/proyecto", user: "/home/samu", channel: "preview", lang: nein.js.text(script, "lang"), motion, resumed }, p: Painter { color: nein.js.flag(script, "color") }, now: 1796979600000 }
+    s.start()
+    s.receive(.Commands([nein.engine.Command { name: nein.js.text(one, "name"), description: nein.js.text(one, "description") } for one in nein.js.list(script, "commands")]))
+    s.receive(f.history())
+    f.settle(mut s)
+    let blocks: Vec<str> = []
+    let before: Vec<str> = []
+    let title = ""
+    let cursor = "null"
+    for step in nein.js.list(script, "steps") {
+        if f.quit { break }
+        f.step(mut s, step)
+        let shown = s.screen()
+        let out: Vec<str> = []
+        let lines = [written(line) for line in shown.lines]
+        if lines.len() != before.len() { out.push("${lines.len()} filas") }
+        for i in 0..lines.len() { if i >= before.len() || lines[i] != before[i] { out.push("${nein.text.pad_left("$i", 2)}│${lines[i]}") } }
+        if s.title() != title { title = s.title(); out.push("título $title") }
+        let at = if shown.cursor is .Some((column, row)) { "[$column,$row]" } else { "null" }
+        if at != cursor { cursor = at.clone(); out.push("cursor $at") }
+        for one in std.mem.take(mut f.log) { out.push("→ ${nein.js.quoted(one)}") }
+        if f.quit { out.push("sale") }
+        before = lines
+        blocks.push(std.text.join(out, "\n"))
+    }
+    blocks
+}
+
+test "las pantallas son las de n_ein" {
+    provide { std.sys.SystemFs, std.sys.SystemStdio } {
+        let wrong: u64 = 0
+        for file in std.sys.Fs.list("tests/pantallas")? {
+            if !file.name.ends_with(".json") { continue }
+            let name = file.name[0..file.name.len() - 5].clone()
+            let script = nein.js.parse(std.sys.Fs.read_text("tests/pantallas/${file.name}")?)
+            let want: Vec<str> = []
+            for line in std.sys.Fs.read_text("tests/pantallas/$name.txt")?.trim_end().split("\n") { if line.starts_with("── ") { want.push("") } else { let n = want.len() - 1; want[n].push("$line\n") } }
+            let got = played(script)
+            let steps = nein.js.list(script, "steps")
+            let bad: u64 = 0
+            for i in 0..want.len() {
+                if i < got.len() && got[i] == rtrim_newlines(want[i]) { continue }
+                bad += 1
+                if bad > 1 { continue }
+                std.sys.Stdio.eprintln("× $name paso ${i + 1} ${nein.text.limit_runes(std.json.encode(steps[i]), 160)}")
+                let a = want[i].split("\n")
+                let b = if i < got.len() { got[i].split("\n") } else { [] }
+                let shown: u64 = 0
+                for one in a { if !one.is_empty() && !b.contains(one) && shown < 4 { shown += 1; std.sys.Stdio.eprintln("  - $one") } }
+                shown = 0
+                for one in b { if !one.is_empty() && !a.contains(one) && shown < 4 { shown += 1; std.sys.Stdio.eprintln("  + $one") } }
+            }
+            if bad > 0 { wrong += 1; std.sys.Stdio.eprintln("  $bad de ${want.len()} pasos") }
+        }
+        assert wrong == 0
+    }
+}

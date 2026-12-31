@@ -186,8 +186,11 @@ fn consult(j: Judge, text: str) -> Option<(bool, str)> needs { nein.home.World, 
 pub fn set_mode(p: nein.engine.Port, mut g: Gate, mode: nein.guard.Mode, lang: str) {
     p.desk.with { d => d.mode = mode }
     g.in_a_row = 0
-    p.status("mode", mode_words(mode, lang).0)
+    p.status("mode", mode_label(mode, lang))
 }
+
+/// El modo tal como se ve al pie de la sesión.
+pub fn mode_label(mode: nein.guard.Mode, lang: str) -> str { "// ${std.text.upper(mode_words(mode, lang).0)}" }
 
 fn ask(p: nein.engine.Port, mut g: Gate, j: Judge, call: nein.guard.Call, args: std.json.Value, key: str, about: nein.guard.About, danger: Option<nein.guard.Danger>, note: str) -> str needs { std.sys.Random } {
     let w = words(j.lang)

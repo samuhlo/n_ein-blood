@@ -1,0 +1,273 @@
+// =============================================================================
+// [FLOW] LA SESIÓN EN LA TERMINAL
+// Un solo bucle espera a la vez teclas, eventos del motor y lo que se mide
+// aparte, y pinta una vez por vuelta. Nada de aquí bloquea: Git y el disco van
+// en otra tarea, así que escribir va igual de suelto con ein trabajando.
+// =============================================================================
+namespace nein.app
+
+/// Lo que se hace fuera del bucle.
+enum Errand {
+    Survey { current: str, visited: Vec<str>, last: nein.ui.Job }
+    Diff { root: str, path: str, from: str, commit: str }
+    Files(str)
+    Sessions
+}
+
+enum Done { Survey(nein.ui.Survey), Diff { path: str, commit: str, rows: Vec<nein.ui.DiffRow> }, Files(Vec<str>), Sessions(Vec<nein.store.Saved>) }
+
+const KEYS_TOKEN: u64 = 2
+const SIGNALS_TOKEN: u64 = 3
+/// El tamaño de la terminal no avisa: se mira de vez en cuando.
+const LOOK_MS: i64 = 150
+/// Lo que se espera al resto de una secuencia antes de darla por la tecla esc.
+const ESC_MS: i64 = 30
+
+fn runner(h: nein.home.Home, errands: std.sync.Channel<Errand>, done: std.sync.Channel<Done>, wake: std.sys.Waker) needs { nein.home.World } {
+    let cache = nein.survey.Cache {}
+    while (try errands.recv()).ok() is .Some(one) {
+        let result: Done = match move one {
+            .Survey { current, visited, last } => .Survey(nein.survey.measure(current, visited, last, h.var("N_EIN_WORK_DOC"), mut cache))
+            .Diff { root, path, from, commit } => .Diff { rows: nein.survey.diff(root, path, from, commit), path, commit }
+            .Files(root) => .Files(nein.survey.files(root))
+            .Sessions => .Sessions(nein.store.list(h, h.cwd))
+        }
+        let _ = done.send(result)
+        wake.wake()
+    }
+}
+
+struct Taste { hide_thinking: bool = false, motion: nein.ui.Motion = .Full }
+
+fn taste(h: nein.home.Home) -> Taste needs { std.sys.Fs } {
+    let v = nein.js.parse(nein.home.read(h.path("tui.json")) ?? "")
+    Taste { hide_thinking: nein.js.flag(v, "hideThinking"), motion: nein.ui.motion_named(nein.js.text(v, "motion")) ?? .Full }
+}
+
+fn save_taste(h: nein.home.Home, t: Taste) needs { std.sys.Fs } {
+    let o = nein.js.obj()
+    o.num("schema", 1)
+    o.bool("hideThinking", t.hide_thinking)
+    o.str("motion", match t.motion { .Full => "full", .Calm => "calm", .Off => "off" })
+    // Recordarlo es una comodidad: si falla, la sesión sigue.
+    let _ = try nein.home.write_private(h.path("tui.json"), "${o.end()}\n")
+}
+
+pub fn colors(h: nein.home.Home) -> bool { h.env.get("NO_COLOR").is_none() && h.var("TERM") != "dumb" }
+
+/// El editor de quien mira, con su línea. Hereda la terminal: quien lo abre la ha soltado antes.
+fn edit(h: nein.home.Home, path: str, line: u64) -> str needs { std.sys.Process } {
+    let named = if h.var("VISUAL").trim().is_empty() { h.var("EDITOR") } else { h.var("VISUAL") }
+    let words = (if named.trim().is_empty() { "vi" } else { named }).split_whitespace()
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    std.sys.arg(mut cmd, "+$line")
+    std.sys.arg(mut cmd, path)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { std.sys.IoError { kind, .. } => return "${words[0]}: ${kind.message()}" }
+    let status = child.wait() ?? .Unknown
+    if status is .Code(0) { "" } else { "${words[0]} terminó con un error" }
+}
+
+/// Una orden de `/`: su nombre y lo que sigue.
+fn order_in(text: str) -> (str, str) {
+    let end = 1
+    while end < text.len() && text.byte(end) != ' ' && text.byte(end) != '\n' { end += 1 }
+    (text[1..end].clone(), text[end..].clone().trim())
+}
+
+struct Front { h: nein.home.Home, taste: Taste, over: bool = false, edit: Option<(str, u64)> = .None }
+
+/// Lo que vale por una orden del motor. Con un turno en marcha, el modo de permisos se cambia al momento.
+fn slash(mut s: nein.ui.Session, p: nein.engine.Port, name: str, args: str) {
+    let (mode, bypass, busy) = p.desk.with { d => (d.mode, d.bypass, d.busy) }
+    if name == "permisos" && args.is_empty() { s.open_modes(mode, bypass); return }
+    if name == "permisos" && busy {
+        let next: Option<nein.guard.Mode> = if args == "siguiente" { .Some(nein.guard.next_mode(mode, bypass)) } else { nein.guard.mode_named(args) }
+        let .Some(wanted) = next else { p.notice(.Warning, s.l("no existe ese modo: $args", "no such mode: $args")); return }
+        if wanted == .DontAsk || (wanted == .Bypass && !bypass) { p.notice(.Warning, s.l("ese modo solo se elige al abrir la sesión", "that mode can only be chosen when opening the session")); return }
+        p.desk.with { d => d.mode = wanted }
+        p.status("mode", nein.gate.mode_label(wanted, s.o.lang))
+        return
+    }
+    if busy { s.say(.Info, s.l("/$name se hará al terminar el turno", "/$name will run when the turn ends")) }
+    let _ = p.orders.send(.Slash { name: name.clone(), args: args.clone() })
+}
+
+/// Hace lo que la sesión pidió. Devuelve lo que haya que escribir en la terminal.
+fn attend(mut f: Front, mut s: nein.ui.Session, p: nein.engine.Port, errands: std.sync.Channel<Errand>) -> str needs { nein.home.World } {
+    let wire = ""
+    while !s.out.is_empty() {
+        for one in move std.mem.take(mut s.out) {
+            match move one {
+                .Order(text) => { let (name, args) = order_in(text); slash(mut s, p, name, args) }
+                .Prompt { text, steer } => {
+                    let (name, args) = if text.starts_with("/") { order_in(text) } else { ("", "") }
+                    if !name.is_empty() && !name.starts_with("skill:") && s.commands.any({ c => c.name == name }) {
+                        slash(mut s, p, name, args)
+                        // Un encargo nuevo abre su propio turno; lo demás ya está atendido.
+                        if !steer && name != "nein:nuevo" { s.handled() }
+                        continue
+                    }
+                    let waiting = p.desk.with { d => { d.waiting.push(text.clone()); d.waiting.clone() } }
+                    if steer { p.tell(.Queue(waiting)) }
+                    let _ = p.orders.send(.Go)
+                }
+                .Abort => {
+                    let (queued, busy) = p.desk.with { d => (std.mem.take(mut d.waiting), d.busy) }
+                    let _ = p.stops.send(())
+                    // El turno aún no había empezado: no habrá quien diga que terminó.
+                    s.queue = []
+                    if busy { s.unqueued(queued) } else { s.unqueued(queued); s.receive(.Settled { aborted: true }) }
+                }
+                .Answer { id, answer } => { let _ = p.answers.send((id, answer)) }
+                .NewSession => { let _ = p.orders.send(.NewSession) }
+                .Open(path) => { let _ = p.orders.send(.Open(path)) }
+                .Compact => { let _ = p.orders.send(.Compact("")) }
+                .Model { id, thinking } => { let _ = p.orders.send(.Model { id, thinking }) }
+                .SaveModels(m) => {
+                    let saved = try nein.settings.save(f.h, m)
+                    if saved is .Err(e) { s.models_saved("${e.kind.message()} · ${e.path}") } else { s.models_saved(""); let _ = p.orders.send(.Reload) }
+                }
+                .Survey { current, visited } => { let _ = errands.send(.Survey { current, visited, last: s.rail.job.clone() }) }
+                .Diff { root, path, from, commit } => { let _ = errands.send(.Diff { root, path, from, commit }) }
+                .Files => { let _ = errands.send(.Files(if s.rail.root.is_empty() { f.h.cwd.clone() } else { s.rail.root.clone() })) }
+                .Sessions => { let _ = errands.send(.Sessions) }
+                .SaveHide(on) => { f.taste.hide_thinking = on; save_taste(f.h, f.taste) }
+                .SaveMotion(level) => { f.taste.motion = level; save_taste(f.h, f.taste) }
+                .Copy(text) => if s.o.copy_to.is_empty() { wire.push(nein.ui.copy_text(text)) } else { let _ = try nein.home.write_private(s.o.copy_to, text) }
+                .Notify(text) => wire.push(nein.ui.notify_text(text))
+                .Edit { path, line } => f.edit = .Some((path, line))
+                .Quit => { let _ = p.stops.send(()); let _ = p.orders.send(.Quit) }
+                .Leave => f.over = true
+            }
+        }
+    }
+    wire
+}
+
+fn typed(mut s: nein.ui.Session, mut t: nein.ui.Terminal, all: Vec<nein.ui.Input>) needs { std.sys.Stdio } {
+    for one in all {
+        match one {
+            .Key(k) => s.key(k)
+            .Paste(text) => s.paste(text)
+            .Wheel { x, down } => s.wheel(x, down)
+            .Mouse { action, x, y } => s.mouse(action, x, y)
+            .Focus(on) => s.focused(on)
+            .Kitty => t.speaks_kitty()
+            .Known => t.known()
+        }
+    }
+}
+
+fn size_of(tty: std.os.Fd) -> (u64, u64) needs { std.sys.Tty } {
+    if (try std.sys.Tty.winsize(tty)) is .Ok(w) { let cols: u16 = w.cols; let rows: u16 = w.rows; if cols > 0 && rows > 0 { return (cols.to_u64(), rows.to_u64()) } }
+    (80, 24)
+}
+
+/// Abre la sesión y no vuelve hasta que se cierra.
+pub fn session(move h: nein.home.Home, o: nein.run.Opening) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll, std.sys.Tty, std.sys.Signals } fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) || h.var("TERM") == "dumb" {
+        std.sys.Stdio.eprintln("[ERR] :: TTY_MISSING :: reason: la sesión necesita una terminal | fix: nein -p \"encargo\"")
+        return 64
+    }
+    let tty = std.sys.Fs.open("/dev/tty", .Read)?
+    defer std.sys.Fs.close_quiet(move tty)
+    let signals = std.sys.Signals.open([.Term, .Hup, .Int])?
+    defer { let _ = try std.sys.Signals.close(move signals) }
+    let errands: std.sync.Channel<Errand> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move errands)
+    let done: std.sync.Channel<Done> = std.sync.Channel.unbounded()
+    defer std.sync.Channel.release(move done)
+    let raw = std.sys.Tty.raw_mode(tty)?
+    let color = colors(h)
+    let t = nein.ui.Terminal { mouse: h.var("N_EIN_MOUSE") != "off", color }
+    let resumed = !o.resume.is_empty()
+    let f = Front { taste: taste(h), h: h.clone() }
+    let s = nein.ui.Session {
+        o: nein.ui.Options { project: h.cwd.clone(), user: h.user.clone(), channel: h.channel.clone(), lang: nein.settings.lang(h).chat, motion: f.taste.motion, hide_thinking: f.taste.hide_thinking, resumed, mouse: t.mouse, copy_to: h.var("N_EIN_COPY_TO") }
+        p: nein.ui.Painter { color }, now: nein.home.now_ms()
+    }
+    match try nein.settings.load(h) { .Ok(m) => s.settings = m, .Err(e) => s.broken = e.why.clone() }
+    t.enter()
+    let ran = try nein.run.host(h, o, true) { mut poller, p =>
+        scope {
+            let helper = fork { runner(h, errands, done, p.wake) }
+            let watched = try watch(mut poller, signals)
+            if watched is .Err(e) { p.notice(.Error, "la terminal no se puede escuchar: ${e.kind.message()}") }
+            loop_on(mut poller, mut f, mut s, mut t, p, tty, raw, signals, errands, done)
+            std.sync.Channel.close(errands)
+            std.tasks.Task.join_ok(move helper)
+        }
+    }
+    t.leave()
+    let _ = try std.sys.Tty.restore(tty, raw)
+    ran?
+    // Lo último que hace falta para volver aquí.
+    if !s.stats.path.is_empty() { let _ = try std.sys.Stdio.write_out("nein tui --session ${s.stats.session}\n") }
+    0
+}
+
+fn watch(mut poller: std.sys.Poller, signals: std.sys.SignalWatcher) needs { std.sys.Poll, std.sys.Signals } fails { std.sys.IoError } {
+    std.sys.Poll.register(mut poller, 0, std.sys.Token { raw: KEYS_TOKEN }, std.sys.Interest.of(.Readable))?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) { std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: SIGNALS_TOKEN }, std.sys.Interest.of(.Readable))? }
+}
+
+fn loop_on(mut poller: std.sys.Poller, mut f: Front, mut s: nein.ui.Session, mut t: nein.ui.Terminal, p: nein.engine.Port, tty: std.os.Fd, raw: std.sys.TtyMode, signals: std.sys.SignalWatcher, errands: std.sync.Channel<Errand>, done: std.sync.Channel<Done>) needs { nein.home.World, std.sys.Poll, std.sys.Tty, std.sys.Signals } {
+    let d = nein.ui.Decoder {}
+    let events: Vec<std.sys.PollEvent> = []
+    let (width, height) = size_of(tty)
+    let ticked = nein.home.now_ms()
+    s.start()
+    s.resize(width, height)
+    let zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
+    loop {
+        let wire = attend(mut f, mut s, p, errands)
+        if f.over { return }
+        if move std.mem.take(mut f.edit) is .Some((path, line)) {
+            t.leave()
+            let _ = try std.sys.Tty.restore(tty, raw)
+            let why = edit(f.h, path, line)
+            let _ = try std.sys.Tty.raw_mode(tty)
+            t.enter()
+            if !why.is_empty() { s.say(.Warning, why) }
+            s.measure()
+            continue
+        }
+        let title = s.title()
+        let frame = t.frame(s.screen(), title)
+        if !frame.is_empty() || !wire.is_empty() { nein.ui.send("$wire$frame") }
+        let now = nein.home.now_ms()
+        let rest = LOOK_MS
+        if s.animated() { let left = ticked + s.pace() - now; rest = if left < 0 { 0 } else if left < rest { left } else { rest } }
+        if d.waiting() && rest > ESC_MS { rest = ESC_MS }
+        events.clear()
+        let got = std.sys.Poll.wait(mut poller, mut events, .Some(rest.to_u64() * 1_000_000)) ?? 0
+        s.now = nein.home.now_ms()
+        let (w, h) = size_of(tty)
+        if w != s.width || h != s.height { t.forget(); s.resize(w, h); nein.ui.send("\u{1b}[2J") }
+        let keyed = false
+        for one in events {
+            let token = one.token.raw
+            if token == KEYS_TOKEN {
+                keyed = true
+                let into = std.bytes.Bytes.new()
+                let n = std.sys.Stdio.read_in_max(mut into, 65_536) ?? 0
+                // La terminal se cerró: se guarda igual que al salir a mano.
+                if n == 0 { let _ = try std.sys.Poll.deregister(mut poller, 0); s.quit(); continue }
+                typed(mut s, mut t, d.feed_bytes(into))
+            }
+            if token == SIGNALS_TOKEN { while (std.sys.Signals.try_recv(signals) ?? .None).is_some() { s.quit() } }
+        }
+        if !keyed && d.waiting() && got == 0 { typed(mut s, mut t, d.flush()) }
+        while p.out.try_recv() is .Ok(ev) { s.receive(ev) }
+        while done.try_recv() is .Ok(one) {
+            match move one {
+                .Survey(found) => { s.receive(.Status { key: "branch", text: found.branch.clone() }); s.surveyed(found) }
+                .Diff { path, commit, rows } => s.diffed(path, commit, rows)
+                .Files(list) => s.filed(list)
+                .Sessions(all) => s.listed(all, zone)
+            }
+        }
+        if s.now - ticked >= s.pace() || s.now < ticked { ticked = s.now; s.tick() }
+    }
+}

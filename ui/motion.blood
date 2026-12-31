@@ -1,0 +1,195 @@
+// =============================================================================
+// [UI] MOVIMIENTO
+// Se anima lo que cambia de estado y el trabajo en curso, nunca por adorno. Por
+// SSH lo que cuesta son las celdas que cambian: hay tres niveles y un solo
+// reloj que late según el nivel. Cada animación es una función del tiempo, no
+// guarda fotogramas; en calma, cada cosa aparece ya asentada.
+// =============================================================================
+namespace nein.ui
+
+const TICK_MS: i64 = 80
+/// Lo que tarda una marca en girar a su visto: tres pasos del reloj.
+const SETTLE_MS: i64 = 240
+/// Lo que gira el número del título de una pregunta al abrirse.
+const SPIN_MS: i64 = 320
+/// Lo que tardan en asentarse las letras del modo de permisos cuando cambia.
+const TURN_MS: i64 = 400
+const FLAPS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+const EASE_MS: i64 = 400
+// El final de un aviso pasajero, cuando se apaga; uno más ancho se va sin más, porque repinta sus celdas.
+const FADE_MS: i64 = 400
+const FADE_CELLS: u64 = 40
+const TOAST_CELLS: u64 = 60
+/// Entre dos trozos del texto que llega: treinta por segundo, para que avance seguido.
+const REVEAL_MS: i64 = 33
+
+/// Pide el reloj durante lo que dura una transición.
+fn Session.animate(mut s: Session, lasts: i64) { if s.motion == .Full && s.now + lasts > s.until { s.until = s.now + lasts } }
+
+/// En qué paso va lo que empezó a asentarse en `since`: 0, 1 o 2, o 3 si ya terminó.
+fn Session.settle_step(s: Session, since: i64) -> u64 {
+    let elapsed = s.now - since
+    if s.motion != .Full || since == 0 || elapsed < 0 || elapsed >= SETTLE_MS { 3 } else { (elapsed / TICK_MS).to_u64() }
+}
+
+/// La marca de algo que se asienta: `▸`, `▪` y la final en el tono de lo vivo; después, `final` tal cual.
+fn Session.settling(s: Session, since: i64, glyph: str, done: str) -> str {
+    match s.settle_step(since) {
+        0 => s.p.fg(YELLOW, "▸")
+        1 => s.p.fg(CONCRETE, "▪")
+        2 => s.p.fg(CONCRETE, glyph)
+        _ => done.clone()
+    }
+}
+
+/// El número de un título mientras gira al abrirse.
+fn Session.spin(s: Session, since: i64, number: u64) -> u64 {
+    let elapsed = s.now - since
+    if s.motion != .Full || since == 0 || elapsed < 0 || elapsed >= SPIN_MS { return number }
+    100 + ((elapsed / TICK_MS).to_u64() * 397 + 211) % 900
+}
+
+/// Un nombre que cambia como las palas de la marca: las letras giran y se asientan de izquierda a derecha.
+fn Session.turning(s: Session, since: i64, name: str, color: str) -> str {
+    let elapsed = s.now - since
+    if s.motion != .Full || since == 0 || elapsed < 0 || elapsed >= TURN_MS { return s.p.fg(color, name) }
+    let chars = letters(name)
+    let step = (elapsed / TICK_MS).to_u64()
+    let settled = chars.len() * step / 5
+    let loose = ""
+    for i in settled..chars.len() {
+        let at = (step * 7 + i * 11) % 26
+        loose.push(if chars[i] == " " { " " } else { FLAPS[at..at + 1] })
+    }
+    "${s.p.fg(color, joined_letters(chars.slice(0, settled)))}${s.p.fg(FAINT, loose)}"
+}
+
+/// Si la entrada es texto del mensaje que sigue llegando y se enseña a ritmo.
+fn Session.pacing(s: Session, i: u64) -> bool {
+    s.motion == .Full && s.working() && (s.entries[i].kind == .Text || s.entries[i].kind == .Thinking) && s.entries[i].message == s.message
+}
+
+/// Enseña un tercio de lo que falta cada 80 ms, y su parte si pasó menos: alcanza al proveedor sin saltos.
+fn Session.advance(mut s: Session) {
+    if s.motion != .Full || !s.working() { return }
+    // BLINDAJE -> El reloj del sistema puede atrasarse a media respuesta: lo ya enseñado no retrocede.
+    let passed = (s.now - s.revealed).to_f64() / TICK_MS.to_f64()
+    let part = if passed < 0.0 { 0.0 } else if passed > 1.0 { 1.0 } else { passed }
+    let share = 1.0 - (2.0f64 / 3.0).pow(part)
+    let least = (6.0 * part).ceil().to_u64()
+    s.revealed = s.now
+    for i in s.turn_at..s.entries.len() {
+        let size = s.entries[i].text.len()
+        if !s.pacing(i) || s.entries[i].seen >= size { continue }
+        let left = size - s.entries[i].seen
+        let next = nein.text.least(size, s.entries[i].seen + nein.text.most(least, (left.to_f64() * share + 0.000001).to_u64()))
+        // El corte no parte una letra.
+        while next < size && !s.entries[i].text.is_char_boundary(next) { next += 1 }
+        s.entries[i].seen = next
+        s.entries[i].rev += 1
+    }
+}
+
+/// El contexto que enseña el medidor: va de donde estaba a su valor nuevo, frenando al llegar.
+fn Session.context_shown(s: Session) -> i64 {
+    let to = s.stats.context_percent
+    let progress = (s.now - s.meter_at).to_f64() / EASE_MS.to_f64()
+    if s.motion != .Full || s.meter_at == 0 || to < 0 || progress < 0.0 || progress >= 1.0 { return to }
+    let left = 1.0 - progress
+    (s.meter_from.to_f64() + (to - s.meter_from).to_f64() * (1.0 - left * left) + 0.5).to_i64()
+}
+
+fn Session.ease_meter(mut s: Session, from: i64) {
+    if s.motion != .Full || from < 0 || s.stats.context_percent < 0 || from == s.stats.context_percent { return }
+    s.meter_from = from
+    s.meter_at = s.now
+    s.animate(EASE_MS)
+}
+
+/// Por lo que se reconoce una tarea entre dos medidas: el resto de su línea cambia al cerrarla.
+fn task_key(text: str) -> str {
+    let (key, title) = nein.work.parts(text)
+    if key.is_empty() { title } else { key }
+}
+
+/// Apunta qué tarea se acaba de cerrar entre dos medidas del carril.
+fn Session.ease_tasks(mut s: Session, old: Survey) {
+    if s.motion != .Full { return }
+    let .Some(current) = nein.work.focus(old.job.tasks).current else { return }
+    let key = task_key(current.text)
+    if s.rail.job.tasks.any({ one => one.state == .Done && task_key(one.text) == key }) {
+        s.flipped = key
+        s.flipped_at = s.now
+        s.animate(SETTLE_MS)
+    }
+}
+
+fn Session.toasting(s: Session) -> bool { !s.toast.text.is_empty() && s.now - s.toast.at < s.toast.lasts }
+
+fn Session.toast_line(s: Session) -> str {
+    if !s.toasting() { return "" }
+    let warning = s.toast.level == .Warning
+    let line = "${if warning { "?" } else { "·" }} ${nein.text.truncate(s.toast.text, TOAST_CELLS - 2)}"
+    let left = s.toast.lasts - (s.now - s.toast.at)
+    let color = if warning { YELLOW } else { MUTED }
+    // Antes de irse se apaga por la escala de grises, si es corto.
+    if s.motion == .Full && nein.text.width(line) <= FADE_CELLS && left < FADE_MS { color = if left < FADE_MS / 2 { STRUCTURE } else { FAINT } }
+    s.p.fg(color, line)
+}
+
+/// La palabra de la línea de trabajo, con un brillo de tres celdas que la recorre.
+fn Session.shimmer(s: Session, word: str, elapsed: f64) -> str {
+    if s.motion != .Full { return s.p.fg(CONCRETE, word) }
+    let chars = letters(word)
+    let head = (elapsed * 12.0).to_u64() % (chars.len() + 6)
+    let from = nein.text.less(head, 2)
+    let to = nein.text.least(chars.len(), head + 1)
+    if from >= to { return s.p.fg(MUTED, word) }
+    "${s.p.fg(MUTED, joined_letters(chars.slice(0, from)))}${s.p.fg(CONCRETE, joined_letters(chars.slice(from, to)))}${s.p.fg(MUTED, joined_letters(chars.slice(to, chars.len())))}"
+}
+
+fn Session.open_seconds(s: Session) -> f64 { (s.now - s.opened).to_f64() / 1000.0 }
+
+/// Si la marca de la sesión vacía sigue asentándose.
+fn Session.opening(s: Session) -> bool { s.motion == .Full && s.welcoming() && s.open_seconds() < INTRO_SECONDS }
+
+/// Si hay algo en pantalla que cambia solo con el tiempo.
+pub fn Session.animated(s: Session) -> bool {
+    s.working() || s.compacting || s.recovering > 0 || (s.closing && !s.exited) || s.opening() || (s.motion == .Full && s.now < s.until) || s.toasting() || s.asks.any({ ask => ask.deadline > 0 })
+}
+
+/// Si queda texto llegado por enseñar.
+fn Session.revealing(s: Session) -> bool {
+    if s.motion != .Full || !s.working() { return false }
+    for i in s.turn_at..s.entries.len() { if s.pacing(i) && s.entries[i].seen < s.entries[i].text.len() { return true } }
+    false
+}
+
+/// Cada cuánto late el reloj, en milisegundos: treinta veces por segundo con texto llegando, doce con
+/// movimiento, dos en calma y una, para los segundos, con él apagado.
+pub fn Session.pace(s: Session) -> i64 {
+    if s.revealing() {
+        let left = REVEAL_MS - (s.now - s.revealed)
+        return if left < 0 { 0 } else if left > REVEAL_MS { REVEAL_MS } else { left }
+    }
+    match s.motion { .Full => TICK_MS, .Calm => TICK_MS * 6, .Off => TICK_MS * 12 }
+}
+
+pub fn motion_named(name: str) -> Option<Motion> {
+    match nein.text.fold(name) {
+        "full" | "completo" => .Some(.Full)
+        "calm" | "calmado" => .Some(.Calm)
+        "off" | "apagado" => .Some(.Off)
+        _ => .None
+    }
+}
+
+/// Cambia al nivel nombrado o, sin nombre, al siguiente. Lo dice y lo guarda.
+fn Session.set_motion(mut s: Session, name: str) {
+    let next: Option<Motion> = if name.is_empty() { .Some(match s.motion { .Full => .Calm, .Calm => .Off, .Off => .Full }) } else { motion_named(name) }
+    let .Some(level) = next else { s.say(.Warning, s.l("niveles: completo, calmado o apagado", "levels: full, calm or off")); return }
+    s.motion = level
+    let word = match level { .Full => s.l("completo", "full"), .Calm => s.l("calmado", "calm"), .Off => s.l("apagado", "off") }
+    s.say(.Info, s.l("movimiento $word", "motion $word"))
+    s.ask_out(.SaveMotion(level))
+}

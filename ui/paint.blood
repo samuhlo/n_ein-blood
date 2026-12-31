@@ -1,0 +1,162 @@
+// =============================================================================
+// [UI] COLORES Y MARCA
+// La escala de n_ein y las palas 004 Panel, que giran hasta asentarse en su
+// nombre con el `_` como único amarillo. Un color es su `r;g;b`.
+// =============================================================================
+namespace nein.ui
+
+pub const CARBON: str = "11;11;11"
+pub const CONCRETE: str = "250;243;240"
+pub const YELLOW: str = "255;202;64"
+pub const MUTED: str = "154;154;154"
+pub const FAINT: str = "90;90;90"
+pub const STRUCTURE: str = "58;58;58"
+const FOCUS_BAND: str = "31;26;15"
+const TILE_HIGH: str = "26;26;26"
+const TILE_LOW: str = "20;20;20"
+const TILE_CARD: str = "22;22;22"
+pub const ADDED: str = "163;184;108"
+pub const REMOVED: str = "217;108;95"
+const YELLOW_DIM: str = "217;177;92"
+const SYNTAX_COMMENT: str = "110;104;96"
+const SYNTAX_TYPE: str = "201;185;143"
+const SYNTAX_PUNCT: str = "142;135;136"
+
+@derive(Copy)
+pub struct Painter { pub color: bool }
+
+pub fn Painter.fg(p: Painter, color: str, text: str) -> str { if p.color && !text.is_empty() { "\u{1b}[38;2;${color}m$text\u{1b}[39m" } else { text.clone() } }
+
+pub fn Painter.bg(p: Painter, color: str, text: str) -> str { if p.color && !text.is_empty() { "\u{1b}[48;2;${color}m$text\u{1b}[49m" } else { text.clone() } }
+
+pub fn Painter.bold(p: Painter, text: str) -> str { if p.color && !text.is_empty() { "\u{1b}[1m$text\u{1b}[22m" } else { text.clone() } }
+
+fn three(n: u64) -> str { nein.text.pad_left("$n", 3).replace(" ", "0") }
+
+pub fn heading(p: Painter, number: u64, title: str) -> str { "${p.fg(YELLOW, "//")} ${p.fg(STRUCTURE, three(number))}  ${p.fg(CONCRETE, title)}" }
+
+pub fn wordmark(p: Painter) -> str { "${p.fg(CONCRETE, "n")}${p.fg(YELLOW, "_")}${p.fg(CONCRETE, "ein")}" }
+
+/// Un título de sección escrito sin su marca de Markdown («// 001 Qué cambia»), limpio; vacío si no lo es.
+fn section_heading(raw: str) -> str {
+    let line = raw.trim_start()
+    // Con cuatro espacios o un tabulador es código.
+    if raw.len() - line.len() > 3 || raw.starts_with("\t") { return "" }
+    line = line.trim_end()
+    for mark in ["**", "__"] {
+        if !line.starts_with(mark) { continue }
+        let rest = line[2..].clone()
+        let at = rest.find(mark) ?? rest.len()
+        line = if at < rest.len() { "${rest[0..at]}${rest[at + 2..]}".trim() } else { rest.trim() }
+    }
+    let b: [u8] = line
+    let i: u64 = 2
+    if !line.starts_with("//") { return "" }
+    if i < b.len() && b[i] == ' ' { i += 1 }
+    let digits: u64 = 0
+    while i < b.len() && std.text.is_ascii_digit(b[i]) { i += 1; digits += 1 }
+    if digits < 2 || digits > 3 || (i < b.len() && (std.text.is_ascii_alnum(b[i]) || b[i] == '_')) { "" } else { line }
+}
+
+// -----------------------------------------------------------------------------
+// LAS PALAS
+// -----------------------------------------------------------------------------
+
+pub const INTRO_SECONDS: f64 = 2.2
+pub const LARGE_WIDTH: u64 = 39
+pub const LARGE_HEIGHT: u64 = 6
+const WORD: [str; 5] = ["n", "_", "e", "i", "n"]
+const POOL: [str; 10] = ["a", "o", "s", "t", "r", "u", "n", "e", "i", "_"]
+const ALPHABET: str = "abcdefghijklmnopqrstuvwxyz"
+
+// Letras de 5 × 7 píxeles (la i mide 3); un píxel es una celda de ancho y media de alto.
+fn font(letter: str) -> str {
+    match letter {
+        "n" => "..... ..... ####. #...# #...# #...# #...#"
+        "e" => "..... ..... .###. #...# ##### #.... .###."
+        "i" => ".#. ... ##. .#. .#. .#. ###"
+        "_" => "..... ..... ..... ..... ..... ..... #####"
+        "o" => "..... ..... .###. #...# #...# #...# .###."
+        "a" => "..... ..... .###. ....# .#### #...# .####"
+        "s" => "..... ..... .#### #.... .###. ....# ####."
+        "t" => ".#... .#... ####. .#... .#... .#... ..##."
+        "r" => "..... ..... #.##. ##..# #.... #.... #...."
+        _ => "..... ..... #...# #...# #...# #...# .####"
+    }
+}
+
+/// Pseudoaleatorio pero determinista: la misma apertura gira siempre igual.
+@overflow(wrap)
+fn scatter(x: u32, y: u32, seed: u32) -> u64 {
+    let h: u32 = (x * 374_761_393) ^ (y * 668_265_263) ^ (seed * 982_451_653)
+    h = (h ^ (h >> 13)) * 1_274_126_177
+    h ^= h >> 16
+    h.to_u64()
+}
+
+struct Flap { visible: bool, letter: str, settled: bool }
+
+fn flap(k: u64, t: f64) -> Flap {
+    let at = k.to_f64()
+    if t <= 0.1 + 0.06 * at { return Flap { visible: false, letter: "", settled: false } }
+    if t >= 0.55 + 0.3 * at { return Flap { visible: true, letter: WORD[k].clone(), settled: true } }
+    let pick = scatter(k.to_u32(), (t * 16.0).to_u32(), 5) * 10 / 4_294_967_296
+    Flap { visible: true, letter: POOL[pick].clone(), settled: false }
+}
+
+fn flap_tone(f: Flap) -> str { if !f.settled { MUTED } else if f.letter == "_" { YELLOW } else { CONCRETE } }
+
+/// Las seis filas del Panel grande en el instante `t`, en segundos desde la apertura.
+pub fn panel_large(p: Painter, t: f64) -> Vec<str> {
+    let flaps: Vec<Flap> = [flap(k, t) for k in 0..5u64]
+    let out: Vec<str> = []
+    for y in 0..LARGE_HEIGHT {
+        let row = ""
+        for k in 0..5u64 {
+            if k > 0 { row.push(" ") }
+            let f = flaps[k]
+            if !f.visible { row.push("       "); continue }
+            let glyph = font(f.letter).split(" ")
+            let offset = (7 - glyph[0].len()) / 2
+            let tile = if y < 3 { TILE_HIGH } else { TILE_LOW }
+            for x in 0..7u64 {
+                // La letra empieza dos píxeles por debajo del borde: queda centrada en la pala.
+                let top = pixel(glyph, x, offset, y * 2)
+                let bottom = pixel(glyph, x, offset, y * 2 + 1)
+                let mark = if top && bottom { "█" } else if top { "▀" } else if bottom { "▄" } else { " " }
+                row.push(p.bg(tile, if top || bottom { p.fg(flap_tone(f), mark) } else { mark }))
+            }
+        }
+        out.push(row.trim_end())
+    }
+    out
+}
+
+fn pixel(glyph: Vec<str>, x: u64, offset: u64, y: u64) -> bool {
+    if y < 2 || y - 2 >= glyph.len() || x < offset { return false }
+    let row = glyph[y - 2]
+    x - offset < row.len() && row.byte(x - offset) == '#'
+}
+
+/// Las tres filas de la marca pequeña: palas de 3 × 3 con la letra en medio.
+pub fn panel_small(p: Painter, t: f64) -> Vec<str> {
+    let out: Vec<str> = []
+    for y in 0..3u64 {
+        let tile = if y == 0 { TILE_HIGH } else if y == 1 { TILE_CARD } else { TILE_LOW }
+        let row = ""
+        for k in 0..5u64 {
+            if k > 0 { row.push(" ") }
+            let f = flap(k, t)
+            row.push(if !f.visible { "   " } else if y == 1 { p.bg(tile, " ${p.fg(flap_tone(f), f.letter)} ") } else { p.bg(tile, "   ") })
+        }
+        out.push(row)
+    }
+    out
+}
+
+/// Indicador de trabajo: una pala que sigue girando.
+fn flap_indicator(p: Painter, seconds: f64) -> str {
+    let at = (seconds * 12.0).to_u64() % 26
+    let letter = ALPHABET[at..at + 1].clone()
+    if p.color { p.bg(TILE_CARD, p.fg(YELLOW, letter)) } else { letter }
+}

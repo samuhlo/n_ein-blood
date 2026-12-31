@@ -3,6 +3,7 @@
 // volver `body`, el motor cierra: no queda ningún proceso ni nada a medias.
 namespace nein.run
 
+@inline
 pub fn host(h: nein.home.Home, o: Opening, ui: bool, body: (mut std.sys.Poller, nein.engine.Port) -> ()) needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll } fails { std.sys.IoError } {
     let poller = std.sys.Poll.open()?
     defer { let _ = try std.sys.Poll.close(mut poller) }

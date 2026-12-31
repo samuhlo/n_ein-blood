@@ -1,0 +1,369 @@
+// =============================================================================
+// [UI] AYUDA, LISTAS, BÚSQUEDA Y CAMBIOS
+// Lo que se abre sobre la conversación. La lista filtrable es la paleta de
+// acciones y, con otros datos, el selector de sesiones y el de permisos.
+// =============================================================================
+namespace nein.ui
+
+const HELP_KEYS: u64 = 30
+
+/// Recorta las líneas a `rows` conservando la marcada a la vista.
+fn windowed(lines: Vec<str>, marked: Option<u64>, rows: u64) -> (Vec<str>, Option<u64>) {
+    if lines.len() <= rows || rows == 0 { return (lines.clone(), marked) }
+    let at = marked ?? 0
+    let top = nein.text.least(nein.text.less(at + 1, rows), lines.len() - rows)
+    (lines.slice(top, top + rows), if marked.is_some() { .Some(at - top) } else { .None })
+}
+
+// -----------------------------------------------------------------------------
+// AYUDA
+// -----------------------------------------------------------------------------
+
+const HELP_ES: str = "entrada
+enter|envía; con ein trabajando, encola
+alt+enter · shift+enter · ctrl+j|salto de línea
+ctrl+p · ctrl+n|lo ya enviado
+↑ ↓|mueven el cursor; en el borde, la conversación
+/ · @|comandos, skills y plantillas · un fichero del proyecto
+esc|interrumpe el turno
+conversación
+rueda · mayús+↑ ↓|desplaza tres líneas
+arrastrar con el ratón|copia lo elegido al soltar
+re pág · av pág · inicio · fin|media pantalla, principio y final
+ctrl+↑ · ctrl+↓|encargo anterior y siguiente
+ctrl+f|busca en la conversación
+ctrl+t · ctrl+o|oculta el razonamiento · despliega la salida de las herramientas
+bloques
+tab|lleva el foco a los bloques, a los cambios y de vuelta
+j k · [ ]|bloque siguiente y anterior · encargo anterior y siguiente
+y · c|copia el bloque · solo su código
+enter · ←|despliega un recibo o abre una racha · la pliega
+sesión
+alt+k|lista de acciones
+ctrl+b|oculta o muestra el carril
+mayús+tab · alt+p|siguiente modo de permisos · elegirlo en una lista
+alt+t · clic en ellas|despliega o pliega las tareas del carril
+alt+c · clic en CAMBIOS|abre o pliega los pasos; un clic en uno, solo ese
+/modelos · /movimiento|modelos · cuánto se mueve la interfaz
+/nuevo · /compactar · /sesiones|otra conversación · libera contexto · otra sesión guardada
+ctrl+c dos veces · /salir|sale"
+const HELP_EN: str = "input
+enter|sends; queues while ein works
+alt+enter · shift+enter · ctrl+j|new line
+ctrl+p · ctrl+n|what you already sent
+↑ ↓|move the cursor; at the edge, the conversation
+/ · @|commands, skills and templates · a file of the project
+esc|interrupts the turn
+conversation
+wheel · shift+↑ ↓|scrolls three lines
+drag with the mouse|copies the selection on release
+pgup · pgdn · home · end|half a screen, start and end
+ctrl+↑ · ctrl+↓|previous and next request
+ctrl+f|searches the conversation
+ctrl+t · ctrl+o|hides the thinking · unfolds the output of the tools
+blocks
+tab|moves the focus to the blocks, the changes and back
+j k · [ ]|next and previous block · previous and next request
+y · c|copies the block · only its code
+enter · ←|unfolds a receipt or opens a run · folds it
+session
+alt+k|list of actions
+ctrl+b|hides or shows the rail
+shift+tab · alt+p|next permission mode · choose it from a list
+alt+t · click on them|unfolds or folds the tasks in the rail
+alt+c · click on CHANGES|unfolds or folds the steps; a click on one, only it
+/models · /motion|models · how much the interface moves
+/new · /compact · /sessions|another conversation · frees context · another saved session
+ctrl+c twice · /quit|quits"
+
+fn Session.help_lines(s: Session, width: u64) -> Vec<str> {
+    let p = s.p
+    let keys = nein.text.least(HELP_KEYS, nein.text.most(8, width / 2))
+    let out: Vec<str> = [heading(p, 1, s.l("TECLAS", "KEYS"))]
+    for line in s.l(HELP_ES, HELP_EN).split("\n") {
+        let cut = std.text.rfind(line, "|") ?? { out.push(""); out.push(p.fg(FAINT, line)); continue }
+        out.push("${p.fg(CONCRETE, nein.text.pad(nein.text.truncate(line[0..cut].clone(), keys - 2), keys))}${p.fg(MUTED, nein.text.truncate(line[cut + 1..].clone(), nein.text.most(1, nein.text.less(width, keys))))}")
+    }
+    out
+}
+
+fn Session.scroll_help(mut s: Session, by: i64) {
+    let most = nein.text.less(s.help_lines(s.total()).len(), s.room()).to_i64()
+    let to = s.help_top.to_i64() + by
+    s.help_top = if to < 0 { 0 } else if to > most { most.to_u64() } else { to.to_u64() }
+}
+
+fn Session.help_key(mut s: Session, k: Key) {
+    let half = nein.text.most(1, s.room() / 2).to_i64()
+    match k.name {
+        "esc" | "?" | "q" | "f1" => { s.help = false; s.help_top = 0 }
+        "down" | "j" => s.scroll_help(1)
+        "up" | "k" => s.scroll_help(-1)
+        "pgdown" | "space" => s.scroll_help(half)
+        "pgup" => s.scroll_help(0 - half)
+        _ => ()
+    }
+}
+
+// -----------------------------------------------------------------------------
+// LISTA FILTRABLE
+// -----------------------------------------------------------------------------
+
+/// Lo que hace una fila al elegirla.
+enum Act { Own(Own), Press(str), Type(str), Open(str), Mode(str), Nothing }
+
+struct Pick { label: str, note: str, act: Act }
+
+pub struct Picker { title: str, heading: str, empty: str, items: Vec<Pick>, query: str = "", cursor: u64 = 0 }
+
+/// Las filas que contienen todas las palabras escritas.
+fn Picker.matching(q: Picker) -> Vec<Pick> {
+    let words = std.text.lower(q.query).split_whitespace()
+    q.items.filter { one => { let text = std.text.lower("${one.label} ${one.note}"); words.all({ word => text.contains(word) }) } }
+}
+
+/// Los comandos propios, lo que hacen las teclas de la sesión y los comandos del motor.
+fn Session.open_palette(mut s: Session) {
+    let items: Vec<Pick> = [Pick { label: one.0.clone(), note: one.1.clone(), act: .Own(one.2) } for one in s.own_commands()]
+    let keys: Vec<(str, str)> = [
+        ("alt+p", s.l("elegir el modo de permisos", "choose the permission mode")), ("ctrl+b", s.l("ocultar o mostrar el carril", "hide or show the rail"))
+        ("ctrl+t", s.l("ocultar o mostrar el razonamiento", "hide or show the thinking")), ("ctrl+o", s.l("desplegar o plegar la salida de las herramientas", "unfold or fold the output of the tools"))
+        ("alt+t", s.l("desplegar o plegar las tareas del carril", "unfold or fold the tasks in the rail")), ("alt+c", s.l("abrir o plegar los pasos de CAMBIOS", "unfold or fold the steps in CHANGES")), ("?", s.l("todas las teclas", "every key"))
+    ]
+    for (key, note) in keys { items.push(Pick { label: key.clone(), note: note.clone(), act: .Press(key.clone()) }) }
+    // Un comando del motor puede pedir argumentos: queda preparado en la entrada y lo envía quien lo completa.
+    for one in s.other_commands() { items.push(Pick { label: one.label.clone(), note: one.note.clone(), act: .Type("${one.label} ") }) }
+    s.picker = .Some(Picker { title: s.l("acciones", "actions"), heading: s.l("ACCIONES", "ACTIONS"), empty: s.no_matches(), items })
+}
+
+fn Session.no_matches(s: Session) -> str { s.l("sin coincidencias", "no matches") }
+
+fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+fn date_label(ms: i64, offset_s: i64) -> str {
+    let d = std.time.at_offset(std.time.Timestamp { ns: ms * 1_000_000 }, offset_s)
+    let day: u8 = d.date.day
+    let month: u8 = d.date.month
+    let hour: u8 = d.time.hour
+    let minute: u8 = d.time.minute
+    "${two(day.to_u64())}/${two(month.to_u64())} ${two(hour.to_u64())}:${two(minute.to_u64())}"
+}
+
+/// Las sesiones guardadas, para elegir una.
+pub fn Session.listed(mut s: Session, all: Vec<nein.store.Saved>, offset_s: i64) {
+    if !s.choosing { return }
+    s.choosing = false
+    let items: Vec<Pick> = []
+    for one in all {
+        // La abierta lo dice, y elegirla no hace nada.
+        let open = !one.id.is_empty() && one.id == s.stats.session
+        items.push(Pick { label: date_label(one.when, offset_s), note: if open { "${one.last} · ${s.l("abierta", "open")}".trim() } else { one.last.clone() }, act: if open { .Nothing } else { .Open(one.path.clone()) } })
+    }
+    s.picker = .Some(Picker { title: s.l("sesiones", "sessions"), heading: s.l("SESIONES", "SESSIONS"), empty: s.l("sin sesiones guardadas de este proyecto", "no saved sessions for this project"), items })
+}
+
+/// Los modos de permisos, el vigente primero: enter no cambia nada.
+pub fn Session.open_modes(mut s: Session, mode: nein.guard.Mode, bypass: bool) {
+    let list: Vec<nein.guard.Mode> = [mode]
+    for one in nein.guard.available(bypass) { if one != mode { list.push(one) } }
+    let items: Vec<Pick> = [Pick { label: nein.gate.mode_words(one, s.o.lang).0, note: nein.gate.mode_words(one, s.o.lang).1, act: .Mode(nein.gate.mode_words(one, "en").0) } for one in list]
+    s.picker = .Some(Picker { title: s.l("permisos", "permissions"), heading: std.text.upper(nein.gate.words(s.o.lang).choose), empty: s.no_matches(), items })
+}
+
+fn Session.picker_move(mut s: Session, by: i64) {
+    let .Some(q) = std.mem.take(mut s.picker) else { return }
+    let last = nein.text.less(q.matching().len(), 1).to_i64()
+    let to = q.cursor.to_i64() + by
+    q.cursor = if to < 0 { 0 } else if to > last { last.to_u64() } else { to.to_u64() }
+    s.picker = .Some(q)
+}
+
+/// Añade a lo escrito y deja el cursor en una fila que exista.
+fn Session.picker_filter(mut s: Session, more: str) {
+    if move std.mem.take(mut s.picker) is .Some(q) { q.query.push(more); s.picker = .Some(q) }
+    s.picker_move(0)
+}
+
+fn Session.picker_key(mut s: Session, k: Key) {
+    match k.name {
+        "esc" => s.picker = .None
+        "up" | "ctrl+p" => s.picker_move(-1)
+        "down" | "ctrl+n" => s.picker_move(1)
+        "pgup" => s.picker_move(-8)
+        "pgdown" => s.picker_move(8)
+        "backspace" => {
+            if move std.mem.take(mut s.picker) is .Some(q) { q.query = nein.text.drop_last(q.query); s.picker = .Some(q) }
+            s.picker_move(0)
+        }
+        "enter" => {
+            let .Some(q) = s.picker.clone() else { return }
+            let list = q.matching()
+            if q.cursor >= list.len() { return }
+            s.picker = .None
+            match list[q.cursor].act {
+                .Own(own) => s.run_own(own)
+                .Press(key) => if key == "?" { s.open_help() } else { let _ = s.session_key(key) }
+                .Type(text) => s.editor.replace(text)
+                .Open(path) => { s.recovering = s.now; s.o.resumed = true; s.loaded = false; s.ask_out(.Open(path.clone())) }
+                .Mode(name) => s.ask_out(.Order("/permisos ${name.replace(" ", "")}"))
+                .Nothing => ()
+            }
+        }
+        _ => if !k.text.is_empty() { s.picker_filter(k.text) }
+    }
+}
+
+fn Session.picker_body(s: Session, width: u64, rows: u64) -> Body {
+    let .Some(q) = s.picker.clone() else { return Body {} }
+    let p = s.p
+    let items = q.matching()
+    let place = if items.is_empty() { "" } else { p.fg(FAINT, "  ${s.position(q.cursor + 1, items.len())}") }
+    let head: Vec<str> = [nein.text.truncate("${heading(p, 1, q.heading)}$place", width), ""]
+    // Una lista vacía dice por qué; una que el filtro dejó sin filas, que nada coincide.
+    if items.is_empty() { head.push(p.fg(FAINT, if q.items.is_empty() { q.empty.clone() } else { s.no_matches() })); return Body { lines: head } }
+    let widest: u64 = 0
+    for one in items { widest = nein.text.most(widest, nein.text.width(one.label)) }
+    let labels = nein.text.least(widest, nein.text.most(8, width / 2))
+    let list: Vec<str> = ["${p.fg(if i == q.cursor { CONCRETE } else { MUTED }, nein.text.pad(items[i].label, labels))}${p.fg(FAINT, "  ${nein.text.truncate(nein.text.one_line(items[i].note), nein.text.less(width, labels + 2))}")}" for i in 0..items.len()]
+    let (lines, marked) = windowed(list, .Some(q.cursor), nein.text.most(1, nein.text.less(rows, 2)))
+    head.append_move(lines)
+    Body { lines: head, marked: .Some((marked ?? 0) + 2) }
+}
+
+// -----------------------------------------------------------------------------
+// BUSCAR EN LA CONVERSACIÓN
+// -----------------------------------------------------------------------------
+
+/// Lo escrito, las líneas que lo contienen (la más reciente primero) y en cuál se está.
+pub struct Search { query: str = "", hits: Vec<u64> = [], at: u64 = 0 }
+
+fn Session.find_text(mut s: Session, query: str) {
+    let wanted = std.text.lower(query)
+    let page = s.page(s.total())
+    let hits: Vec<u64> = []
+    if !wanted.trim().is_empty() { for i in 0..page.total { if std.text.lower(nein.text.strip(s.line_at(page, i))).contains(wanted) { hits.push(i) } } }
+    hits.reverse()
+    s.search = .Some(Search { query: query.clone(), hits })
+    s.show_hit(0)
+}
+
+// La coincidencia en curso, con algo de lo anterior por encima.
+fn Session.show_hit(mut s: Session, to: u64) {
+    let .Some(q) = std.mem.take(mut s.search) else { return }
+    q.at = nein.text.least(to, nein.text.less(q.hits.len(), 1))
+    let hit = q.hits.get_cloned(q.at)
+    s.search = .Some(q)
+    let .Some(line) = hit else { return }
+    let lines = s.body_lines()
+    let rows = s.room()
+    s.scroll = nein.text.least(nein.text.less(lines, rows + nein.text.less(line, rows / 3)), s.max_scroll())
+}
+
+fn Session.search_key(mut s: Session, k: Key) {
+    let .Some(q) = s.search.clone() else { return }
+    match k.name {
+        // La lectura se queda donde la dejó la búsqueda.
+        "esc" | "ctrl+f" => { s.search = .None; return }
+        "enter" | "down" | "ctrl+n" => { s.show_hit(q.at + 1); return }
+        "up" | "ctrl+p" => { s.show_hit(nein.text.less(q.at, 1)); return }
+        "backspace" => { if !q.query.is_empty() { s.find_text(nein.text.drop_last(q.query)) }; return }
+        _ => ()
+    }
+    if !s.scroll_key(k.name) && !k.text.is_empty() { s.find_text("${q.query}${k.text}") }
+}
+
+// -----------------------------------------------------------------------------
+// VISTA DE CAMBIOS
+// El diff de un fichero en el sitio de la conversación, que sigue debajo.
+// -----------------------------------------------------------------------------
+
+// La cabecera de la pantalla, el pie de la vista y la del fichero.
+const AROUND: u64 = 12
+
+/// Pasa a la línea siguiente que no sea cabecera de bloque.
+fn Session.move_line(mut s: Session, down: bool) {
+    let at = s.line
+    loop {
+        if (down && at + 1 >= s.diff_rows.len()) || (!down && at == 0) { return }
+        at = if down { at + 1 } else { at - 1 }
+        if s.diff_rows[at].kind != .Hunk { s.line = at; return }
+    }
+}
+
+fn Session.load_diff(mut s: Session) {
+    let list = s.changes_shown()
+    if s.picked >= list.len() { return }
+    let f = list[s.picked]
+    s.ask_out(.Diff { root: if s.rail.root.is_empty() { s.o.project.clone() } else { s.rail.root.clone() }, path: f.path.clone(), from: f.from.clone(), commit: f.commit.clone() })
+}
+
+pub fn Session.diffed(mut s: Session, path: str, commit: str, move rows: Vec<DiffRow>) {
+    // CORTE -> Mientras se cargaba pudo elegirse otro fichero, o guardarse este en un commit.
+    let list = s.changes_shown()
+    if !s.changes || s.picked >= list.len() || list[s.picked].path != path || list[s.picked].commit != commit { return }
+    let fresh = s.diff_path != path || s.diff_commit != commit
+    s.diff_commit = commit.clone()
+    s.diff_path = path.clone()
+    s.diff_rows = rows
+    if fresh || s.line >= s.diff_rows.len() { s.line = s.diff_rows.find_index({ row => row.kind != .Hunk }) ?? 0 }
+}
+
+fn Session.pick_change(mut s: Session, index: u64) {
+    s.picked = index
+    s.diff_rows = []
+    s.line = 0
+    s.load_diff()
+}
+
+fn Session.open_changes(mut s: Session, index: u64) {
+    s.changes = true
+    s.focus = false
+    s.pick_change(nein.text.least(index, nein.text.less(s.changes_shown().len(), 1)))
+}
+
+fn Session.changes_key(mut s: Session, k: Key) {
+    // Las teclas de la sesión valen también aquí; las de desplazar son del diff.
+    if s.session_key(k.name) { return }
+    let half = nein.text.most(1, nein.text.most(1, nein.text.less(s.viewport(), AROUND)) / 2)
+    match k.name {
+        "esc" => s.changes = false
+        "j" => if s.picked + 1 < s.changes_shown().len() { s.pick_change(s.picked + 1) }
+        "k" => if s.picked > 0 { s.pick_change(s.picked - 1) }
+        "down" => s.move_line(true)
+        "up" => s.move_line(false)
+        "pgdown" => for _ in 0..half { s.move_line(true) }
+        "pgup" => for _ in 0..half { s.move_line(false) }
+        "c" => if s.line < s.diff_rows.len() && s.diff_rows[s.line].kind != .Hunk {
+            let text = s.diff_rows[s.line].text.trim()
+            s.editor.quote("${s.diff_path}:${s.diff_rows[s.line].line}${if text.is_empty() { "" } else { " `$text`" }}")
+            s.changes = false
+        }
+        "enter" => if !s.diff_path.is_empty() {
+            let line = if s.line < s.diff_rows.len() { nein.text.most(1, s.diff_rows[s.line].line) } else { 1 }
+            s.ask_out(.Edit { path: std.path.join(if s.rail.root.is_empty() { s.o.project.clone() } else { s.rail.root.clone() }, s.diff_path), line })
+        }
+        _ => ()
+    }
+}
+
+fn Session.changes_body(s: Session, width: u64, rows: u64) -> Body {
+    let p = s.p
+    let list = s.changes_shown()
+    if s.picked >= list.len() { return Body { lines: [p.fg(FAINT, s.no_changes())] } }
+    let f = list[s.picked]
+    let added = if f.added > 0 { p.fg(ADDED, "   +${f.added}") } else { "" }
+    let removed = if f.removed > 0 { p.fg(REMOVED, "${if added.is_empty() { "   " } else { " " }}−${f.removed}") } else { "" }
+    // De qué paso es: el diff de un commit es lo que cambió en él, no lo que hay ahora.
+    let from = s.unsaved_yet()
+    for c in s.rail.commits { if c.id == f.commit { from = "${s.ago(s.now - c.when)} · ${c.title}" } }
+    let lines: Vec<str> = ["${p.bold(p.fg(CONCRETE, nein.text.truncate(f.path, nein.text.most(8, nein.text.less(width, 24)))))}$added$removed${p.fg(FAINT, "   ${s.position(s.picked + 1, list.len())}")}", p.fg(FAINT, nein.text.truncate(from, width)), ""]
+    let room = nein.text.most(1, nein.text.less(rows, 3))
+    // La cabecera de bloque que precede a la línea se ve con ella.
+    let top = nein.text.least(if s.line >= room { s.line + 1 - room } else { 0 }, nein.text.less(s.diff_rows.len(), room))
+    let marked: Option<u64> = .None
+    for i in top..nein.text.least(top + room, s.diff_rows.len()) {
+        if i == s.line && s.diff_rows[i].kind != .Hunk { marked = .Some(lines.len()) }
+        lines.push(diff_row(p, s.diff_rows[i], width))
+    }
+    Body { lines, marked }
+}

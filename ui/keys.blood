@@ -1,0 +1,224 @@
+// =============================================================================
+// [UI] LO QUE LLEGA DE LA TERMINAL
+// Convierte los bytes de la entrada en teclas, pegado, ratón y foco. Entiende el
+// protocolo de Kitty, el de xterm y las secuencias de siempre. Una secuencia
+// puede llegar partida en dos lecturas: lo incompleto espera al siguiente trozo.
+// =============================================================================
+namespace nein.ui
+
+pub enum Input {
+    Key(Key)
+    Paste(str)
+    Wheel { x: u64, down: bool }
+    Mouse { action: Press, x: u64, y: u64 }
+    Focus(bool)
+    /// La terminal habla el protocolo de teclado de Kitty.
+    Kitty
+    /// Contestó quién es: lo que no haya dicho antes ya no lo dirá.
+    Known
+}
+
+pub struct Decoder { buf: str = "", cut: Vec<u8> = [], pasting: bool = false }
+
+const PASTE_END: str = "\u{1b}[201~"
+
+fn mods_of(code: u64) -> str {
+    let bits = nein.text.less(code, 1)
+    // Bloqueo de mayúsculas y de números no cambian la tecla.
+    "${if bits & 4 != 0 { "ctrl+" } else { "" }}${if bits & 1 != 0 { "shift+" } else { "" }}${if bits & 2 != 0 { "alt+" } else { "" }}${if bits & 8 != 0 { "super+" } else { "" }}"
+}
+
+fn special(code: u64) -> str {
+    match code { 27 => "esc", 13 | 57414 => "enter", 9 => "tab", 8 | 127 => "backspace", 32 => "space", 57417 => "left", 57418 => "right", 57419 => "up", 57420 => "down", 57421 => "pgup", 57422 => "pgdown", 57423 => "home", 57424 => "end", 57426 => "delete", _ => "" }
+}
+
+fn letter_key(c: u8) -> str { match c { 'A' => "up", 'B' => "down", 'C' => "right", 'D' => "left", 'H' => "home", 'F' => "end", 'P' => "f1", 'Q' => "f2", 'R' => "f3", 'S' => "f4", 'Z' => "shift+tab", 'M' => "enter", _ => "" } }
+
+fn number_key(n: u64) -> str { match n { 1 | 7 => "home", 2 => "insert", 3 => "delete", 4 | 8 => "end", 5 => "pgup", 6 => "pgdown", 11 => "f1", 12 => "f2", 13 => "f3", 14 => "f4", 15 => "f5", _ => "" } }
+
+fn key(name: str) -> Option<Input> { if name.is_empty() || name.ends_with("+") { .None } else { .Some(.Key(Key { name: name.clone(), text: "" })) } }
+
+fn char_of(code: u64) -> str { if code > 0x10ffff || (code >= 0xd800 && code < 0xe000) { "" } else { std.text.from_scalar(code.to_u32()) } }
+
+/// Una tecla dicha por su código y sus modificadores (`CSI código;modificadores u`).
+fn coded(code: u64, mods: u64) -> Option<Input> {
+    let named = special(code)
+    let held = mods_of(mods)
+    if !named.is_empty() { return if named == "space" && held.is_empty() { .Some(.Key(Key { name: "space", text: " " })) } else { key("$held$named") } }
+    let glyph = char_of(code)
+    if glyph.is_empty() || code < 32 || (code >= 57344 && code <= 63743) { return .None }
+    // Mayúsculas sola escribe: la terminal manda ya la letra que toca, salvo que solo diga la base.
+    if held.is_empty() { return .Some(.Key(Key { name: glyph.clone(), text: glyph })) }
+    if held == "shift+" { let up = std.text.upper(glyph); return .Some(.Key(Key { name: up.clone(), text: up })) }
+    // `alt+<` se escribe con mayúsculas en muchos teclados: el signo ya lo dice.
+    key("${if std.text.is_ascii_alnum(glyph.byte(0)) { held } else { held.replace("shift+", "") }}$glyph")
+}
+
+fn pointer(body: str, up: bool) -> Option<Input> {
+    let parts = body.split(";")
+    if parts.len() != 3 { return .None }
+    let code = std.text.parse_u64(parts[0]) ?? return .None
+    let x = nein.text.less(std.text.parse_u64(parts[1]) ?? 1, 1)
+    let y = nein.text.less(std.text.parse_u64(parts[2]) ?? 1, 1)
+    // Los bits 4, 8 y 16 son mayúsculas, alt y ctrl; el 32, movimiento; el 64, rueda.
+    let button = code & 0xffff_ffe3
+    if button == 64 || button == 65 { return .Some(.Wheel { x, down: button == 65 }) }
+    if button == 32 { return .Some(.Mouse { action: .Drag, x, y }) }
+    if button == 0 { .Some(.Mouse { action: if up { .Up } else { .Down }, x, y }) } else { .None }
+}
+
+/// Una secuencia CSI entera, sin su `ESC [`; `end` es su letra final.
+fn sequence(body: str, end: u8) -> Option<Input> {
+    if body.starts_with("<") { return pointer(body[1..].clone(), end == 'm') }
+    if body.starts_with("?") { return if end == 'u' { .Some(.Kitty) } else if end == 'c' { .Some(.Known) } else { .None } }
+    if body.is_empty() { if end == 'I' { return .Some(.Focus(true)) }; if end == 'O' { return .Some(.Focus(false)) } }
+    let parts = body.split(";")
+    // Cada campo puede traer variantes tras `:`; en los modificadores, la segunda dice si se suelta.
+    let first = parts[0].split(":")
+    let second: Vec<str> = if parts.len() > 1 { parts[1].split(":") } else { ["1"] }
+    if second.len() > 1 && second[1] == "3" { return .None }
+    let number = std.text.parse_u64(first[0]) ?? 1
+    let mods = std.text.parse_u64(second[0]) ?? 1
+    if end == 'u' { return coded(if first.len() > 1 && mods & 1 == 0 { std.text.parse_u64(first[1]) ?? number } else { number }, mods) }
+    if end == '~' { return if number == 27 && parts.len() == 3 { coded(std.text.parse_u64(parts[2]) ?? 0, mods) } else { let named = number_key(number); if named.is_empty() { .None } else { key("${mods_of(mods)}$named") } } }
+    let named = letter_key(end)
+    if named.is_empty() { .None } else { key("${mods_of(mods)}$named") }
+}
+
+fn control(c: u8) -> str {
+    match c {
+        // Sin el protocolo de Kitty, ctrl+j es un salto de línea y no se distingue de otra forma.
+        '\n' => "ctrl+j"
+        '\r' => "enter"
+        '\t' => "tab"
+        0x7f => "backspace"
+        0x00 => "ctrl+space"
+        0x1b => "esc"
+        _ => if c <= 26 { "ctrl+${char_of(c.to_u64() + 96)}" } else { "" }
+    }
+}
+
+/// Una letra partida entre dos lecturas espera a su final.
+pub fn Decoder.feed_bytes(mut d: Decoder, more: [u8]) -> Vec<Input> {
+    let all: Vec<u8> = std.mem.take(mut d.cut)
+    for c in more { all.push(c) }
+    let end = all.len()
+    let back: u64 = 1
+    while back <= 3 && back <= all.len() {
+        let c = all[all.len() - back]
+        if c >= 0xc0 { if std.text.scalar_len(c) > back { end = all.len() - back }; break }
+        if c < 0x80 { break }
+        back += 1
+    }
+    d.cut = all.slice(end, all.len())
+    all.truncate(end)
+    d.feed(std.text.from_utf8_lossy(all))
+}
+
+/// Añade lo leído y devuelve lo que ya está completo.
+pub fn Decoder.feed(mut d: Decoder, more: str) -> Vec<Input> {
+    d.buf.push(more)
+    d.take(false)
+}
+
+/// Lo que esperaba al resto de una secuencia que no llegó: un esc suelto es la tecla.
+pub fn Decoder.flush(mut d: Decoder) -> Vec<Input> { if d.pasting { [] } else { d.take(true) } }
+
+pub fn Decoder.waiting(d: Decoder) -> bool { !d.buf.is_empty() && !d.pasting }
+
+fn Decoder.take(mut d: Decoder, last: bool) -> Vec<Input> {
+    let out: Vec<Input> = []
+    let s = std.mem.take(mut d.buf)
+    let at: u64 = 0
+    while at < s.len() {
+        if d.pasting {
+            let end = s.find_from(PASTE_END, at) ?? break
+            out.push(.Paste(s[at..end].clone()))
+            d.pasting = false
+            at = end + PASTE_END.len()
+            continue
+        }
+        let c = s.byte(at)
+        if c != 0x1b {
+            if c < 0x20 || c == 0x7f { if key(control(c)) is .Some(k) { out.push(k) }; at += 1; continue }
+            let end = std.text.next_grapheme(s, at)
+            let glyph = s[at..end].clone()
+            out.push(.Key(Key { name: if glyph == " " { "space" } else { glyph.clone() }, text: glyph }))
+            at = end
+            continue
+        }
+        if at + 1 >= s.len() { if !last { break }; if key("esc") is .Some(k) { out.push(k) }; at += 1; continue }
+        let next = s.byte(at + 1)
+        if next == '[' {
+            let i = at + 2
+            while i < s.len() && (s.byte(i) < 0x40 || s.byte(i) > 0x7e) { i += 1 }
+            if i >= s.len() { if !last { break }; at = s.len(); continue }
+            let body = s[at + 2..i].clone()
+            let end = s.byte(i)
+            at = i + 1
+            if body == "200" && end == '~' { d.pasting = true; continue }
+            if sequence(body, end) is .Some(k) { out.push(k) }
+            continue
+        }
+        if next == 'O' {
+            if at + 2 >= s.len() { if !last { break }; if key("alt+O") is .Some(k) { out.push(k) }; at += 2; continue }
+            if key(letter_key(s.byte(at + 2))) is .Some(k) { out.push(k) }
+            at += 3
+            continue
+        }
+        if next == ']' || next == 'P' || next == '_' {
+            // Una respuesta larga de la terminal, hasta su terminador: no es una tecla.
+            let i = at + 2
+            while i < s.len() && s.byte(i) != 0x07 && !(s.byte(i) == 0x1b && i + 1 < s.len() && s.byte(i + 1) == '\\') { i += 1 }
+            if i >= s.len() { if !last { break }; at = s.len(); continue }
+            at = if s.byte(i) == 0x07 { i + 1 } else { i + 2 }
+            continue
+        }
+        if next == 0x1b { if key("esc") is .Some(k) { out.push(k) }; at += 1; continue }
+        let end = if next < 0x80 { at + 2 } else { std.text.next_grapheme(s, at + 1) }
+        if key("alt+${if next < 0x20 || next == 0x7f { control(next) } else { let glyph = s[at + 1..end].clone(); if glyph == " " { "space" } else { glyph } }}") is .Some(k) { out.push(k) }
+        at = end
+    }
+    if at < s.len() { d.buf = s[at..].clone() }
+    out
+}
+
+fn said(all: Vec<Input>) -> str {
+    let out: Vec<str> = []
+    for one in all {
+        out.push(match one {
+            .Key(k) => if k.text.is_empty() { k.name.clone() } else { "'${k.text}'" }
+            .Paste(text) => "pega[$text]"
+            .Wheel { x, down } => "rueda $x $down"
+            .Mouse { action, x, y } => "${match action { .Down => "pulsa", .Drag => "arrastra", .Up => "suelta" }} $x,$y"
+            .Focus(on) => "foco $on"
+            .Kitty => "kitty"
+            .Known => "sabe"
+        })
+    }
+    std.text.join(out, " ")
+}
+
+test "las teclas de cada protocolo dan el mismo nombre" {
+    for (bytes, want) in [
+        ("a ñ", "'a' ' ' 'ñ'"), ("\r\n\t\u{7f}\u{08}", "enter ctrl+j tab backspace ctrl+h"), ("\u{03}\u{0b}", "ctrl+c ctrl+k")
+        ("\u{1b}[A\u{1b}OB\u{1b}[1;5A\u{1b}[1;2B", "up down ctrl+up shift+down"), ("\u{1b}[Z\u{1b}[3~\u{1b}[5~\u{1b}[H\u{1b}[4~", "shift+tab delete pgup home end")
+        ("\u{1b}p\u{1b}\r\u{1b}\u{7f}\u{1b}<", "alt+p alt+enter alt+backspace alt+<"), ("\u{1b}[13;2u\u{1b}[27u\u{1b}[106;5u\u{1b}[112;3u", "shift+enter esc ctrl+j alt+p")
+        ("\u{1b}[97;5:3u\u{1b}[97;65u\u{1b}[27;2;13~", "'a' shift+enter"), ("\u{1b}[200~uno\ndos\u{1b}[201~x", "pega[uno\ndos] 'x'")
+        ("\u{1b}[<0;10;5M\u{1b}[<32;11;5M\u{1b}[<0;11;5m\u{1b}[<65;3;4M", "pulsa 9,4 arrastra 10,4 suelta 10,4 rueda 2 true"), ("\u{1b}[I\u{1b}[O", "foco true foco false")
+        ("\u{1b}[?1u\u{1b}[?62;c", "kitty sabe"), ("\u{1b}]11;rgb:0b0b/0b0b/0b0b\u{07}q", "'q'"),
+    ] {
+        let d = Decoder {}
+        assert said(d.feed(bytes)) == want
+        assert !d.waiting()
+        // Partido byte a byte da lo mismo.
+        let slow = Decoder {}
+        let all: Vec<Input> = []
+        let from: u64 = 0
+        for i in 1..bytes.len() + 1 { if bytes.is_char_boundary(i) { all.append_move(slow.feed(bytes[from..i].clone())); from = i } }
+        assert said(all) == want
+    }
+    let d = Decoder {}
+    assert d.feed("\u{1b}").is_empty() && d.waiting()
+    assert said(d.flush()) == "esc" && !d.waiting()
+}

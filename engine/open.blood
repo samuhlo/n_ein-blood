@@ -15,7 +15,7 @@ pub struct Opening {
     pub bad_mode: bool = false
 }
 
-/// Dónde está CodeGraph: el que diga el entorno, el de n_ein o el del PATH.
+/// Dónde está CodeGraph: el que diga el entorno, el del PATH o el que instala n_ein.
 pub fn find_graph(h: nein.home.Home) -> str needs { std.sys.Fs } {
     let named = h.var("N_EIN_CODEGRAPH_BIN")
     if named == "off" { return "" }
@@ -24,23 +24,45 @@ pub fn find_graph(h: nein.home.Home) -> str needs { std.sys.Fs } {
         let path = std.path.join(dir, "codegraph")
         if !dir.is_empty() && nein.home.exists(path) { return path }
     }
+    let installed = std.path.join(h.user, ".n_ein/runtimes/codegraph")
+    for one in std.sys.Fs.list(installed) ?? [] {
+        let path = std.path.join(installed, "${one.name}/bin/codegraph")
+        if nein.home.exists(path) { return path }
+    }
     ""
 }
 
-/// El índice queda fuera de Git: si el proyecto no lo ignora ya, se añade a su exclude local.
+/// Por qué no se indexa esta carpeta, si no se debe.
+fn unfit(h: nein.home.Home, root: str) -> str {
+    // GUARD -> Nunca el hogar ni temporales: no son proyectos y el índice crecería sin control.
+    if root == "/" || root == h.user { return "no se indexa el hogar: $root" }
+    if h.var("N_EIN_CODEGRAPH_ALLOW_TEMP") != "1" && nein.re.hits(r"^/(private/)?(tmp|var/folders)/", root) { "no se indexan temporales: $root" } else { "" }
+}
+
+/// Deja listo el índice del proyecto. Devuelve por qué no, o nada.
 fn index(h: nein.home.Home, graph: str) -> str needs { std.sys.Fs, std.sys.Process } {
     if graph.is_empty() { return "" }
-    let root = nein.home.git(h.cwd, ["rev-parse", "--show-toplevel"])
-    if root.is_empty() || nein.home.exists(std.path.join(root, ".codegraph")) { return "" }
-    let common = nein.home.absolute(nein.home.git(root, ["rev-parse", "--git-common-dir"]), root, h.user)
-    if !nein.home.git_ok(root, ["check-ignore", "-q", ".codegraph/"]) {
-        let path = std.path.join(common, "info/exclude")
+    let root = nein.home.real(nein.home.git(h.cwd, ["rev-parse", "--show-toplevel"]))
+    if root.is_empty() || !root.starts_with("/") || !unfit(h, root).is_empty() { return "" }
+    if !nein.home.git_ok(root, ["check-ignore", "-q", "--no-index", ".codegraph/.gitignore"]) {
+        // El exclude local lo oculta sin tocar archivos con seguimiento, y los worktrees enlazados lo comparten.
+        let path = nein.home.git(root, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"])
         let _ = try std.sys.Fs.make_dir_all(nein.home.parent(path))
         let _ = try nein.home.append(path, "\n.codegraph/\n")
     }
-    let out = nein.home.run_within(graph, ["init", "--quiet"], root, 300_000)
-    if nein.home.ok(out) { return "" }
-    "CODEGRAPH_SKIP: ${nein.text.last_line("${out.stdout}\n${out.stderr}")}"
+    // Quien consulta ya lo pone al día: con uno hecho por este mismo CodeGraph no hay nada que hacer.
+    let stamp = std.path.join(root, ".codegraph/n-ein-binary")
+    if nein.home.exists(std.path.join(root, ".codegraph/codegraph.db")) && (nein.home.read(stamp) ?? "").trim() == graph { return "" }
+    let told = nein.js.parse(nein.home.run(graph, ["status", "--json", root.clone()], root).stdout)
+    // Un estado vacío o ilegible no autoriza a crear: podría pisar un índice que sí existe.
+    if !nein.js.has(told, "initialized") { return "CodeGraph: estado ilegible en $root" }
+    // Busca índices en los padres: que haya uno no implica que sea el de este repositorio.
+    let own = nein.js.flag(told, "initialized") && nein.js.text(told, "projectPath") == root
+    let args: Vec<str> = if !own { ["init", "--yes", root.clone()] } else if nein.js.flag(nein.js.child(told, "index"), "reindexRecommended") { ["index", root.clone()] } else { ["sync", "--quiet", root.clone()] }
+    let out = nein.home.run_within(graph, args, root, 300_000)
+    if !nein.home.ok(out) { return "CodeGraph: ${args[0]} falló en $root: ${nein.text.last_line("${out.stdout}\n${out.stderr}")}" }
+    let _ = try std.sys.write_text(stamp, "$graph\n")
+    ""
 }
 
 pub fn child_env(h: nein.home.Home, session: str) -> Vec<str> {

@@ -67,7 +67,7 @@ pub fn Engine.stats(e: Engine) -> nein.engine.Stats {
     }
     let r = e.model()
     let percent: i64 = if !any || compacted { -1 } else { nein.text.least(100, nein.context.tokens(e.session.entries) * 100 / e.context_size()).to_i64() }
-    let auto = e.picked.is_none() && e.models.route("principal").model == nein.router.AUTO && e.route.is_none()
+    let auto = e.picked.is_none() && e.models.route("principal").model == nein.router.AUTO
     nein.engine.Stats { session: e.session.id.clone(), path: if e.session.saved { e.session.path.clone() } else { "" }, model: if auto { nein.router.AUTO } else { r.model.clone() }, thinking: if auto { "" } else { r.thinking }, context_percent: percent, output }
 }
 

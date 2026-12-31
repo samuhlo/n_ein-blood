@@ -1,0 +1,213 @@
+// =============================================================================
+// [DATA] LO QUE SALE DEL PROYECTO
+// El documento de trabajo, los cambios de Git y en qué worktree trabaja el
+// agente. Una sesión se abre en una carpeta, pero el encargo puede vivir en otro
+// worktree del repositorio: se sigue por lo que el agente edita y por dónde
+// ejecuta. Todo es texto ajeno: se limpia antes de pintarse.
+// =============================================================================
+namespace nein.survey
+
+// Lo que se lee de un fichero nuevo para contar sus líneas, y las que se enseñan de él.
+const UNTRACKED_BYTES: u64 = 1_048_576
+const NEW_FILE_LINES: u64 = 2_000
+const FILES: u64 = 20_000
+const COMMITS: u64 = 100
+const DAY_MS: i64 = 86_400_000
+
+/// Un tramo entre dos commits no cambia, y esto corre tras cada herramienta.
+pub struct Cache { range: str = "", commits: Vec<nein.ui.Commit> = [] }
+
+fn git(root: str, args: Vec<str>) -> str needs { std.sys.Process } { nein.home.git(root, args) }
+
+fn existing(path: str) -> str needs { std.sys.Fs } {
+    // La ruta puede no existir todavía: vale su primera carpeta que exista.
+    let at = path.clone()
+    while at != nein.home.parent(at) && !nein.home.exists(at) { at = nein.home.parent(at) }
+    nein.home.real(at)
+}
+
+/// El worktree del repositorio donde se trabaja: el de la última ruta visitada que caiga en uno, o el de antes.
+fn workplace(current: str, visited: Vec<str>) -> (str, str) needs { std.sys.Fs, std.sys.Process } {
+    let roots: Vec<str> = []
+    for line in nein.home.lines(git(current, ["worktree", "list", "--porcelain"])) { if line.starts_with("worktree ") { roots.push(nein.home.real(line[9..].clone())) } }
+    let root = ""
+    let places: Vec<str> = [current.clone()]
+    places.append_cloned(visited)
+    for place in places {
+        let real = existing(place)
+        let best = ""
+        for one in roots { if (one == real || nein.home.inside(real, one)) && one.len() > best.len() { best = one.clone() } }
+        if !best.is_empty() { root = best }
+    }
+    if root.is_empty() { return (current.clone(), "") }
+    // El principal no se nombra: es donde se está si no se dice otra cosa.
+    let name = if root == roots[0] { "" } else { nein.text.clean(nein.home.base(root)) }
+    (root, name)
+}
+
+/// Los cambios de un `--numstat -z`: los nombres llegan enteros y un movimiento trae los dos.
+fn counted(fields: Vec<str>) -> Vec<nein.ui.Change> {
+    let out: Vec<nein.ui.Change> = []
+    let at: u64 = 0
+    while at < fields.len() {
+        let parts = fields[at].trim_matches("\n").split("\t")
+        at += 1
+        if parts.len() < 3 { continue }
+        // Un binario cuenta como cambiado, sin líneas.
+        let added = std.text.parse_u64(parts[0]) ?? 0
+        let removed = std.text.parse_u64(parts[1]) ?? 0
+        let path = std.text.join(parts.slice(2, parts.len()), "\t")
+        if !path.is_empty() { out.push(nein.ui.Change { path: nein.text.clean(path), added, removed }); continue }
+        if at + 1 >= fields.len() { break }
+        out.push(nein.ui.Change { from: nein.text.clean(fields[at]), path: nein.text.clean(fields[at + 1]), added, removed })
+        at += 2
+    }
+    out
+}
+
+/// Los ficheros que Git todavía no sigue.
+fn untracked(root: str) -> Vec<nein.ui.Change> needs { std.sys.Fs, std.sys.Process } {
+    let out: Vec<nein.ui.Change> = []
+    for path in nein.home.lines(git(root, ["ls-files", "-o", "--exclude-standard"])) {
+        let file = std.path.join(root, path)
+        let small = if (try std.sys.Fs.stat(file)) is .Ok(st) { st.len <= UNTRACKED_BYTES } else { false }
+        out.push(nein.ui.Change { path: nein.text.clean(path), added: if small { nein.text.line_count(nein.home.read(file) ?? "") } else { 0 }, removed: 0 })
+    }
+    out
+}
+
+/// Los commits de un tramo con lo que cambió cada uno, el más reciente primero; las fusiones no cuentan nada propio.
+fn commits_of(root: str, range: str, mut c: Cache) -> Vec<nein.ui.Commit> needs { std.sys.Process } {
+    if c.range == range { return c.commits.clone() }
+    let text = git(root, ["log", "--no-merges", "-M", "--numstat", "-z", "--max-count=$COMMITS", "--format=%x01%H%x1f%ct%x1f%s", range.clone(), "--"])
+    let out: Vec<nein.ui.Commit> = []
+    for block in text.split("\u{1}") {
+        let fields = block.split("\0")
+        let head = fields[0].split("\u{1f}")
+        if head.len() < 3 { continue }
+        let changes = counted(fields.slice(1, fields.len()))
+        if changes.is_empty() { continue }
+        out.push(nein.ui.Commit { id: head[0].clone(), title: nein.ui.title_of(nein.text.clean(std.text.join(head.slice(2, head.len()), " "))), when: (std.text.parse_u64(head[1]) ?? 0).to_i64() * 1000, changes })
+    }
+    c.range = range.clone()
+    c.commits = out.clone()
+    out
+}
+
+fn rows_of(text: str) -> Vec<Vec<str>> { [line.split(" ") for line in nein.home.lines(text)] }
+
+/// El tramo de lo último que entró en la rama principal: su última fusión o, sin ella, los commits seguidos hasta la anterior.
+fn last_landed(root: str) -> str needs { std.sys.Process } {
+    let chain = rows_of(git(root, ["rev-list", "--first-parent", "--parents", "--max-count=$COMMITS", "HEAD"]))
+    if chain.is_empty() { return "HEAD" }
+    if chain[0].len() > 2 { return "${chain[0][1]}..${chain[0][0]}" }
+    for row in chain { if row.len() > 2 { return "${row[0]}..${chain[0][0]}" } }
+    chain[0][0].clone()
+}
+
+/// `fresh`: la rama acaba de salir de la principal, así que lo que se enseña lo hizo otra.
+struct Steps { commits: Vec<nein.ui.Commit> = [], merged: str = "", fresh: bool = false }
+
+/// Los pasos que se enseñan: los de la rama; si ya se fusionó, los mismos; y si no tiene ninguno, lo último que entró en la principal.
+fn steps_of(root: str, mut c: Cache) -> Steps needs { std.sys.Process } {
+    let head = git(root, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    if head.is_empty() { return Steps {} }
+    let holding: Vec<str> = []
+    let shared: Vec<str> = []
+    for ref in nein.home.lines(git(root, ["for-each-ref", "--format=%(refname)", "refs/heads/main", "refs/heads/master", "refs/remotes/origin/main", "refs/remotes/origin/master"])) {
+        let base = git(root, ["merge-base", "HEAD", ref.clone()])
+        if base == head { holding.push(ref.clone()) }
+        if !base.is_empty() && !shared.contains(base) { shared.push(base) }
+    }
+    if shared.is_empty() { return Steps {} }
+    let base = shared[0].clone()
+    if shared.len() > 1 {
+        // BLINDAJE -> La copia local de main puede ir por detrás: vale la más cercana, o la rama cargaría con lo que solo se trajo.
+        let ask: Vec<str> = ["rev-list", "--topo-order", "--max-count=1"]
+        ask.append_cloned(shared)
+        base = git(root, ask)
+    }
+    if base != head { return Steps { commits: commits_of(root, "$base..$head", mut c) } }
+    let merged = if holding.is_empty() { "" } else { nein.home.base(holding[0]) }
+    for ref in holding {
+        // La fusión que trajo esta rama: la primera de la principal que desciende de ella sin tenerla en su línea.
+        let below = nein.home.lines(git(root, ["rev-list", "--ancestry-path", "HEAD..$ref"]))
+        let brought: Vec<str> = []
+        for row in rows_of(git(root, ["rev-list", "--first-parent", "--parents", "HEAD..$ref"])) { if below.contains(row[0]) { brought = row.clone() } }
+        if brought.len() > 2 && brought[1] != head { return Steps { commits: commits_of(root, "${brought[1]}..$head", mut c), merged } }
+    }
+    let commits = commits_of(root, last_landed(root), mut c)
+    let newest: i64 = if commits.is_empty() { 0 } else { commits[0].when }
+    // Sin fusiones que lo delimiten, lo último es lo de un día: el resto es historia.
+    commits.retain { one => newest - one.when < DAY_MS }
+    Steps { commits, merged, fresh: true }
+}
+
+/// El encargo que se enseña; si su documento no está en esta rama, lo último que se supo de él.
+fn job_of(root: str, last: nein.ui.Job, configured: str) -> (nein.ui.Job, str) needs { std.sys.Fs } {
+    let path = nein.work.shown(root, if last.doc { last.path.clone() } else { "" }, configured)
+    if path.is_empty() { return (nein.ui.Job {}, "") }
+    let content = nein.home.read(path) ?? return (if last.doc && path == last.path { last.clone() } else { nein.ui.Job {} }, "")
+    let head = nein.work.header(content)
+    (nein.ui.Job { doc: true, closed: nein.work.finished(path, head.status), path, objective: nein.text.first_line(head.objective), tasks: nein.work.tasks(content) }, head.branch.clone())
+}
+
+pub fn measure(current: str, visited: Vec<str>, last: nein.ui.Job, configured: str, mut c: Cache) -> nein.ui.Survey needs { std.sys.Fs, std.sys.Process } {
+    let (root, worktree) = workplace(current, visited)
+    let (job, on) = job_of(root, last, configured)
+    let changes = counted(git(root, ["diff", "--numstat", "-z", "-M", "HEAD"]).split("\0"))
+    changes.append_move(untracked(root))
+    let steps = steps_of(root, mut c)
+    let branch = nein.text.clean(nein.work.branch(root))
+    // Con otro encargo ya abierto en una rama recién sacada, lo del anterior deja de verse.
+    if steps.fresh && !job.closed && branch != steps.merged && on == branch { steps = Steps {} }
+    nein.ui.Survey { job, changes, commits: steps.commits, merged: steps.merged, branch, root, worktree }
+}
+
+/// Las filas del diff de un fichero en su commit, o de lo que tiene sin guardar; si Git no lo sigue, su contenido.
+pub fn diff(root: str, path: str, from: str, commit: str) -> Vec<nein.ui.DiffRow> needs { std.sys.Fs, std.sys.Process } {
+    let args: Vec<str> = if commit.is_empty() { ["diff", "HEAD"] } else { ["show", "--format=", commit.clone()] }
+    args.append_move(["-M", "--no-color", "--unified=3", "--"])
+    if !from.is_empty() { args.push(from.clone()) }
+    args.push(path.clone())
+    let patch = git(root, args)
+    let rows = nein.ui.parse_patch(patch)
+    // Un binario, o un movimiento sin más, tiene parche pero no líneas.
+    if patch.is_empty() && commit.is_empty() {
+        if nein.home.read(std.path.join(root, path)) is .Some(content) {
+            let lines = content.trim_end().split("\n")
+            rows = [nein.ui.DiffRow { kind: .Added, text: lines[i].clone(), line: i + 1 } for i in 0..nein.text.least(NEW_FILE_LINES, lines.len())]
+        }
+    }
+    for i in 0..rows.len() { rows[i].text = nein.text.clean(rows[i].text) }
+    rows
+}
+
+/// Lo que Git conoce del proyecto: lo seguido y lo nuevo que no se ignora.
+pub fn files(root: str) -> Vec<str> needs { std.sys.Process } {
+    let all = nein.home.lines(nein.text.clean(git(root, ["ls-files", "-co", "--exclude-standard"])))
+    all.truncate(FILES)
+    all
+}
+
+test "los pasos son los de la rama, y lo suelto va aparte" {
+    provide { nein.home.World, std.sys.SystemEnv } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let root = nein.home.real(t.path())
+        let run = "git init -qb main && git config user.email a@b.c && git config user.name yo && echo uno > a && git add . && git commit -qm 'feat: primero' && git switch -qc feat/x && printf 'dos\\ntres\\n' > 'b ñ.txt' && git add . && git commit -qm 'fix(ui): segundo paso' && echo mas >> a && echo nuevo > c && mkdir -p docs/work && printf '# X\\n\\nEstado: activo · Rama: feat/x\\nObjetivo: algo\\n\\n## Tareas\\n\\n- [x] T1 · una\\n- [ ] T2 · dos\\n' > docs/work/x.md"
+        assert nein.home.ok(nein.home.run("bash", ["-c", run], root))
+        let c = Cache {}
+        let s = measure(root, [], nein.ui.Job {}, "", mut c)
+        assert s.branch == "feat/x" && s.worktree.is_empty() && s.root == root && s.merged.is_empty()
+        assert s.commits.len() == 1 && s.commits[0].title == "segundo paso" && s.commits[0].changes[0].path == "b ñ.txt" && s.commits[0].changes[0].added == 2
+        assert [one.path.clone() for one in s.changes] == ["a", "c", "docs/work/x.md"]
+        assert s.job.doc && s.job.objective == "algo" && s.job.tasks.len() == 2
+        assert diff(root, "a", "", "").len() == 3 && diff(root, "c", "", "").len() == 1 && diff(root, "b ñ.txt", "", s.commits[0].id).len() == 3
+        assert files(root).contains("b ñ.txt")
+        // Fusionada, sigue enseñando lo suyo.
+        assert nein.home.ok(nein.home.run("bash", ["-c", "git stash -qu && git switch -q main && git merge -q --no-ff -m junta feat/x && git switch -q feat/x"], root))
+        let after = measure(root, [], nein.ui.Job {}, "", mut c)
+        assert after.merged == "main" && after.commits.len() == 1
+    }
+}

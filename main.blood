@@ -14,7 +14,7 @@ pub fn main() -> u8 needs { std.sys.Stdio } {
         if !nein.home.is_dir(h.cwd) { std.sys.Stdio.eprintln("[ERR] :: NO_PROJECT :: path: ${o.project}"); return 66 }
         if nein.app.early(h, o) is .Some(code) { return code }
         let local = nein.auth.servers(h).auth.starts_with("http://")
-        provide { nein.web.Net, std.sys.Unix.Live, std.sys.Tty.Live, http.Client.Reactor(nein.web.config(local)) } {
+        provide { nein.web.Net, std.sys.Unix.Live, std.sys.Tty.Live, std.sys.Signals.Live, http.Client.Reactor(nein.web.config(local)) } {
             nein.app.start(h, o) catch { std.sys.IoError { path, kind } => { std.sys.Stdio.eprintln("[ERR] :: IO_FAIL :: reason: ${kind.message()} | path: $path"); 74 } }
         }
     }

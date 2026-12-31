@@ -1,0 +1,222 @@
+// =============================================================================
+// [UI] CAMBIOS POR PASOS
+// Los cambios se leen como un diario: arriba lo que está sin guardar y debajo
+// cada commit con su título en palabras, el más reciente primero. Un paso se
+// abre y enseña sus ficheros, con las pruebas y la documentación en una línea.
+// =============================================================================
+namespace nein.ui
+
+/// Un cambio y el commit que lo trae, o vacío si está sin guardar.
+struct Shown { path: str, from: str, added: u64, removed: u64, commit: str }
+
+struct RailLine {
+    text: str
+    /// Qué cambio hay en la línea, para abrirlo con un clic, y cuántos resume si no es uno.
+    file: Option<u64> = .None
+    span: u64 = 1
+    /// El commit que abre o pliega.
+    step: str = ""
+    /// Es de las tareas.
+    task: bool = false
+    /// Abre o pliega todos los pasos.
+    scope: bool = false
+}
+
+/// Las filas que ocupan los cambios sin abrir nada: se leen de un vistazo.
+const STEP_ROWS: u64 = 9
+const LOOSE_FILES: u64 = 4
+const TITLE_LINES: u64 = 2
+/// Lo que suelen ocupar las cifras: cuatro celdas para lo añadido y cinco para lo quitado.
+const COUNTS: u64 = 9
+const ALL: u64 = 1_000_000
+
+/// El título en palabras, sin el tipo de Conventional Commits.
+pub fn title_of(subject: str) -> str { nein.re.drop(r"(?i)^(?:feat|fix|docs|chore|refactor|test|perf|style|build|ci|revert)(?:\([^)]*\))?!?:\s*", subject) }
+
+fn is_test(path: str) -> bool { nein.re.hits(r"(?i)(?:^|/)(?:tests?|__tests__|spec|testdata|fixtures|e2e)/|[._-](?:test|spec)\.[^/]+$", path) }
+
+fn is_doc(path: str) -> bool { nein.re.hits(r"(?i)(?:^|/)docs?/|\.(?:md|mdx|rst|adoc)$", path) }
+
+/// Aparta las pruebas y la documentación, salvo que no haya otra cosa o que apartarlas no ahorre ninguna fila.
+fn sorted(changes: Vec<Change>) -> (Vec<Change>, u64, u64) {
+    let code: Vec<Change> = []
+    let tests: Vec<Change> = []
+    let docs: Vec<Change> = []
+    for one in changes { if is_test(one.path) { tests.push(one.clone()) } else if is_doc(one.path) { docs.push(one.clone()) } else { code.push(one.clone()) } }
+    let aside = !(code.is_empty() || tests.len() + docs.len() < 2)
+    let (t, d): (u64, u64) = if aside { (tests.len(), docs.len()) } else { (0, 0) }
+    code.append_move(tests)
+    code.append_move(docs)
+    (code, t, d)
+}
+
+/// Todos los cambios, en el orden en que se enseñan.
+fn Session.changes_shown(s: Session) -> Vec<Shown> {
+    let out: Vec<Shown> = []
+    for one in sorted(s.rail.changes).0 { out.push(Shown { path: one.path.clone(), from: one.from.clone(), added: one.added, removed: one.removed, commit: "" }) }
+    for c in s.rail.commits { for one in sorted(c.changes).0 { out.push(Shown { path: one.path.clone(), from: one.from.clone(), added: one.added, removed: one.removed, commit: c.id.clone() }) } }
+    out
+}
+
+fn Session.is_open(s: Session, id: str) -> bool { s.steps_open != s.turned.contains(id) }
+
+/// Las cifras alineadas; las de cuatro dígitos piden más sitio y no se pegan.
+fn figures(added: u64, removed: u64) -> (str, str) {
+    let plus = nein.text.pad_left(if added > 0 { "+$added" } else { "" }, 4)
+    let minus = nein.text.pad_left(if removed > 0 { "−$removed" } else { "" }, COUNTS - 4)
+    (plus, if added > 0 && removed > 999 { " $minus" } else { minus })
+}
+
+fn counts_width(added: u64, removed: u64) -> u64 { let (a, b) = figures(added, removed); nein.text.width(a) + nein.text.width(b) }
+
+fn Session.count_row(s: Session, text: str, color: str, added: u64, removed: u64, width: u64) -> str {
+    let (plus, minus) = figures(added, removed)
+    let span = nein.text.less(width, counts_width(added, removed))
+    "${s.p.fg(color, nein.text.pad(text, span))}${s.p.fg(ADDED, plus)}${s.p.fg(REMOVED, minus)}".trim_end()
+}
+
+fn total_of(changes: Vec<Change>) -> (u64, u64) {
+    let a: u64 = 0
+    let r: u64 = 0
+    for one in changes { a += one.added; r += one.removed }
+    (a, r)
+}
+
+fn Session.change_row(s: Session, one: Change, width: u64) -> str {
+    // De una ruta larga importa el final.
+    let span = nein.text.less(width, counts_width(one.added, one.removed) + 2)
+    let size = nein.text.width(one.path)
+    s.count_row("  ${if size > span { "…${nein.text.truncate_left(one.path, size + 1 - span, "")}" } else { one.path.clone() }}", MUTED, one.added, one.removed, width)
+}
+
+/// Los ficheros de un paso; `first` es el puesto del primero entre todos los cambios.
+fn Session.file_rows(s: Session, changes: Vec<Change>, first: u64, width: u64, most: u64) -> Vec<RailLine> {
+    let p = s.p
+    let (list, tests, docs) = sorted(changes)
+    let own = list.len() - tests - docs
+    let fits = if own > most { most - 1 } else { own }
+    let lines: Vec<RailLine> = [RailLine { text: s.change_row(list[i], width), file: .Some(first + i) } for i in 0..fits]
+    if fits < own { lines.push(RailLine { text: p.fg(FAINT, "  ${s.others(own - fits)}"), file: .Some(first + fits), span: own - fits }) }
+    if tests + docs > 0 {
+        let parts: Vec<str> = []
+        if tests > 0 { parts.push(s.l("$tests de pruebas", "$tests for tests")) }
+        if docs > 0 { parts.push(s.l("$docs de documentación", "$docs for docs")) }
+        lines.push(RailLine { text: p.fg(FAINT, nein.text.truncate("  + ${std.text.join(parts, " · ")}", width)), file: .Some(first + own), span: tests + docs })
+    }
+    lines
+}
+
+fn Session.others(s: Session, n: u64) -> str { s.l("… $n más", "… $n more") }
+
+fn Session.ago(s: Session, ms: i64) -> str {
+    let m = ms / 60_000
+    if m < 1 { return s.l("ahora", "now") }
+    let text = if m < 60 { "$m min" } else if m < 1440 { "${m / 60} h" } else { "${m / 1440} d" }
+    s.l("hace $text", "$text ago")
+}
+
+fn Session.commit_rows(s: Session, c: Commit, first: u64, width: u64, open: bool) -> Vec<RailLine> {
+    let p = s.p
+    let color = if open { CONCRETE } else { MUTED }
+    let wrapped = nein.text.wrap(c.title, width - 2)
+    let title = wrapped.slice(0, nein.text.least(TITLE_LINES, wrapped.len()))
+    if wrapped.len() > TITLE_LINES { title[TITLE_LINES - 1].push("…") }
+    // Las cifras van en la última línea del título: si no caben a su lado, bajan a otra o el título se corta.
+    let (added, removed) = total_of(c.changes)
+    let room = nein.text.less(width, 2 + counts_width(added, removed))
+    let last = title.len() - 1
+    if nein.text.width(title[last]) > room {
+        if title.len() < TITLE_LINES { title.push("") } else { title[last] = nein.text.truncate("${title[last]}…", room) }
+    }
+    let lines: Vec<RailLine> = []
+    for i in 0..title.len() {
+        let mark = if i == 0 { p.fg(FAINT, if open { "▾ " } else { "▸ " }) } else { "  " }
+        lines.push(RailLine { text: "$mark${if i + 1 == title.len() { s.count_row(title[i], color, added, removed, width - 2) } else { p.fg(color, title[i]) }}", step: c.id.clone() })
+    }
+    if !open { return lines }
+    let files = s.plural(c.changes.len(), "archivo", "archivos", "file", "files")
+    lines.push(RailLine { text: p.fg(FAINT, nein.text.truncate("  $files · ${s.ago(s.now - c.when)}", width)), step: c.id.clone() })
+    lines.append_move(s.file_rows(c.changes, first, width, ALL))
+    lines
+}
+
+/// Las filas de CAMBIOS. Con todo plegado caben en `room`; con algo abierto o un fichero elegido van enteras.
+fn Session.step_rows(s: Session, width: u64, room: u64, chosen: Option<u64>) -> Vec<RailLine> {
+    let p = s.p
+    let whole = chosen.is_some() || s.steps_open || s.rail.commits.any({ c => s.is_open(c.id) })
+    let blocks: Vec<Vec<RailLine>> = []
+    let first: u64 = 0
+    if !s.rail.changes.is_empty() {
+        let (added, removed) = total_of(s.rail.changes)
+        let block: Vec<RailLine> = [RailLine { text: s.count_row(s.unsaved_yet(), CONCRETE, added, removed, width) }]
+        block.append_move(s.file_rows(s.rail.changes, 0, width, if whole { ALL } else { LOOSE_FILES }))
+        blocks.push(block)
+        first = s.rail.changes.len()
+    }
+    for i in 0..s.rail.commits.len() {
+        let c = s.rail.commits[i]
+        let next = first + c.changes.len()
+        let here = if chosen is .Some(n) { n >= first && n < next } else { false }
+        let lines = s.commit_rows(c, first, width, s.is_open(c.id) || here)
+        // Con algo sin guardar encima, lo de «ya en main» se dice donde empieza a ser verdad.
+        if i == 0 && !s.rail.merged.is_empty() && !s.rail.changes.is_empty() { let _ = try lines.insert(0, RailLine { text: p.fg(FAINT, s.landed()) }) }
+        blocks.push(lines)
+        first = next
+    }
+    if blocks.is_empty() { return [RailLine { text: p.fg(FAINT, s.no_changes()) }] }
+    let count: u64 = 0
+    for one in blocks { count += one.len() }
+    let most = nein.text.most(1, nein.text.least(STEP_ROWS, room))
+    if whole || count <= most {
+        let all: Vec<RailLine> = []
+        for one in move blocks { all.append_move(one) }
+        if whole && s.steps_open { all.push(RailLine { text: p.fg(FAINT, s.l("alt+c pliega", "alt+c folds")) }) }
+        return all
+    }
+    // Un paso entra entero o no entra; la última fila cuenta los que faltan.
+    let lines: Vec<RailLine> = []
+    let taken: u64 = 0
+    while taken < blocks.len() && lines.len() + blocks[taken].len() < most { lines.append_cloned(blocks[taken]); taken += 1 }
+    if taken == 0 {
+        lines.append_move(blocks[0].slice(0, most - 1))
+        if blocks.len() == 1 {
+            if most == 1 { return blocks[0].slice(0, 1) }
+            lines.push(RailLine { text: p.fg(FAINT, "  …") })
+            return lines
+        }
+        taken = 1
+    }
+    let left = blocks.len() - taken
+    lines.push(RailLine { text: p.fg(FAINT, "${s.plural(left, "paso más", "pasos más", "more step", "more steps")} · alt+c"), scope: true })
+    lines
+}
+
+fn Session.unsaved_yet(s: Session) -> str { s.l("sin guardar todavía", "not committed yet") }
+fn Session.no_changes(s: Session) -> str { s.l("sin cambios", "no changes") }
+fn Session.landed(s: Session) -> str { s.l("ya en ${s.rail.merged}", "already in ${s.rail.merged}") }
+
+/// Lo que dice la cabecera de CAMBIOS a su lado.
+fn Session.scope_of(s: Session) -> str {
+    if s.rail.commits.is_empty() { return "" }
+    if s.rail.merged.is_empty() { return s.l("rama", "branch") }
+    if s.rail.changes.is_empty() { s.landed() } else { "" }
+}
+
+fn Session.toggle_step(mut s: Session, id: str) { if !s.turned.remove(id) { let _ = s.turned.insert(id.clone()) } }
+
+/// Abre todos los pasos, con CAMBIOS arriba del carril, o los pliega.
+fn Session.toggle_steps(mut s: Session) {
+    if s.rail.commits.is_empty() { s.say(.Warning, s.l("no hay pasos que abrir", "no steps to open")); return }
+    if s.width < RAIL_FROM { s.say(.Warning, s.l("los pasos se ven en el carril, desde $RAIL_FROM columnas", "steps show in the rail, from $RAIL_FROM columns")); return }
+    if s.rail_hidden {
+        s.rail_hidden = false
+        s.steps_open = false
+        s.measure()
+    }
+    s.steps_open = !s.steps_open
+    s.turned = Set.new()
+    s.rail_top = 0
+    if !s.steps_open { return }
+    let r = s.rail_of(s.rail_room())
+    s.rail_top = nein.text.least(nein.text.less(r.scope, 1), r.over)
+}

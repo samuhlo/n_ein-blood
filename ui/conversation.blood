@@ -1,0 +1,398 @@
+// =============================================================================
+// [UI] LA CONVERSACIÓN
+// Compone las entradas en líneas y sabe dónde cae cada una: de ahí salen el
+// desplazamiento, el foco y los saltos. Lo que no ha cambiado reutiliza sus
+// líneas, y de una respuesta que llega solo se vuelve a componer el final.
+// =============================================================================
+namespace nein.ui
+
+/// Lo que se pintó a medio asentar no vale para la vez siguiente.
+const UNSETTLED: u64 = 0xffff_ffff_ffff
+
+/// Lo que desplaza un paso de rueda o una flecha con mayúsculas.
+const WHEEL_LINES: u64 = 3
+const LABEL_CELLS: u64 = 9
+const OUTPUT_LINES: u64 = 40
+/// Lo menos que mide una racha de recibos para plegarse.
+const RUN_LEAST: u64 = 3
+
+@derive(Copy)
+struct Visit { index: u64, end: u64, count: u64 }
+
+/// Dónde cae cada entrada: su primera línea y cuántas tiene.
+@derive(Copy)
+struct Place { entry: u64, start: u64, size: u64 }
+
+struct Page { places: Vec<Place> = [], total: u64 = 0 }
+
+/// El ancho de la conversación: el de la terminal menos el margen y, si está, el carril.
+fn Session.total(s: Session) -> u64 {
+    let width = nein.text.less(if s.width == 0 { 80 } else { s.width }, if s.rail_shown() { s.rail_width() + RAIL_GAP } else { 0 })
+    nein.text.most(20, nein.text.less(width, 4))
+}
+
+/// El alto que le queda a la conversación con lo de debajo.
+fn Session.room(mut s: Session) -> u64 {
+    let height = s.viewport()
+    let width = s.total()
+    nein.text.less(height, 2 + s.foot(width, height).lines.len())
+}
+
+// -----------------------------------------------------------------------------
+// BLOQUES
+// -----------------------------------------------------------------------------
+
+fn Session.receipt_line(s: Session, e: Entry, width: u64) -> str {
+    let p = s.p
+    // El recibo del comando por el que pregunta la guarda: el único en marcha.
+    let awaiting = !e.done && s.tools.len() == 1 && !s.asks.is_empty() && s.asks[0].method == .Confirm
+    let glyph = p.fg(YELLOW, if awaiting { "?" } else { "▸" })
+    let live = true
+    let meta = ""
+    if e.done {
+        let bad = is_bad(e)
+        let mark = if bad { "×" } else { "✓" }
+        live = s.settle_step(e.ended) < 3
+        // Recién terminado, su marca gira hasta el visto y sigue con el tono de lo vivo.
+        glyph = s.settling(e.ended, mark, p.fg(if bad { REMOVED } else { ADDED }, mark))
+        meta = "  · ${nein.text.one_line(s.outcome_of(e))}"
+    }
+    let (verb, object) = s.receipt_of(e)
+    let label = nein.text.truncate(verb, LABEL_CELLS - 1)
+    let fixed = 2 + LABEL_CELLS + 1
+    // El objeto es lo que se recorta: el verbo y el resultado se leen de un vistazo.
+    meta = nein.text.truncate(meta, nein.text.least(nein.text.width(meta), nein.text.less(width, fixed + 12)))
+    let target = nein.text.truncate(object, nein.text.less(width, fixed + nein.text.width(meta)))
+    "$glyph ${p.fg(MUTED, nein.text.pad(label, LABEL_CELLS))} ${p.fg(if live { CONCRETE } else { MUTED }, target)}${p.fg(FAINT, meta)}"
+}
+
+fn trimmed_lines(text: str) -> Vec<str> {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '\n' { end -= 1 }
+    text[0..end].clone().replace("\t", "    ").split("\n")
+}
+
+/// Las líneas, ya pintadas, de lo que hizo una herramienta.
+fn Session.tool_output(s: Session, e: Entry) -> Vec<str> {
+    let p = s.p
+    let diff = nein.js.text(e.details, "diff")
+    if e.tool == "edit" && !diff.trim().is_empty() { return [diff_line(p, line) for line in trimmed_lines(diff)] }
+    let written = nein.js.text(e.args, "content")
+    let code = if e.failed { "" } else if e.tool == "read" { e.output.clone() } else if e.tool == "write" { written } else { "" }
+    if !code.is_empty() {
+        let lang = family_of(raw_path(e.args))
+        let inside = false
+        let out: Vec<str> = []
+        // Un fichero que no es código conocido va en el tono de cualquier salida.
+        for line in trimmed_lines(code) { out.push(if lang == .None { p.fg(MUTED, line) } else { highlight(p, lang, line, mut inside) }) }
+        return out
+    }
+    let out: Vec<str> = []
+    for line in trimmed_lines(e.output) {
+        if e.tool == "grep" {
+            if nein.re.groups(r"^([^:\s][^:]*:\d+:)(.*)$", line) is .Some(g) { out.push("${p.fg(FAINT, g[1])}${p.fg(CONCRETE, g[2])}"); continue }
+        }
+        out.push(p.fg(MUTED, line))
+    }
+    out
+}
+
+fn rtrim_newlines(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '\n' { end -= 1 }
+    text[0..end].clone()
+}
+
+/// Pinta una entrada en líneas de `width`.
+fn Session.block(s: Session, i: u64, width: u64) -> Vec<str> {
+    let p = s.p
+    let e = s.entries[i]
+    let out: Vec<str> = []
+    match e.kind {
+        // El encargo es el ancla del turno: una banda que cruza la conversación.
+        .User => for line in nein.text.wrap(rtrim_newlines(e.text), width - 2) {
+            let row = "${p.fg(FAINT, "▏")} ${p.fg(CONCRETE, line)}"
+            out.push(if p.color { p.bg(TILE_CARD, nein.text.pad(row, width)) } else { row })
+        }
+        .Close => {
+            let parts: Vec<str> = [s.seconds(e.took)]
+            if e.used > 0 { parts.push(s.tools_word(e.used)) }
+            if e.context >= 0 { parts.push("ctx ${e.context}%") }
+            out.push("${p.fg(STRUCTURE, "✓")} ${p.fg(FAINT, nein.text.truncate(std.text.join(parts, " · "), nein.text.most(1, width - 2)))}")
+        }
+        .Text => if !e.text.trim().is_empty() { out = markdown(p, e.text, width, false) }
+        .Thinking => if !e.text.trim().is_empty() {
+            if s.hide_thinking { out.push(p.fg(FAINT, nein.text.truncate("· ${s.l("razonamiento oculto · ctrl+t lo muestra", "thinking hidden · ctrl+t shows it")}", width))) }
+            else { out = markdown(p, e.text.trim(), width, true) }
+        }
+        .Tool => {
+            out.push(s.receipt_line(e, width))
+            if e.open || s.unfolded {
+                let all = s.tool_output(e)
+                for k in 0..nein.text.least(OUTPUT_LINES, all.len()) { out.push("  ${p.fg(STRUCTURE, "│")} ${nein.text.truncate(all[k], nein.text.most(1, nein.text.less(width, 4)))}") }
+                if all.len() > OUTPUT_LINES { let more = all.len() - OUTPUT_LINES; out.push("  ${p.fg(FAINT, "… ${s.plural(more, "línea más", "líneas más", "more line", "more lines")}")}") }
+            }
+        }
+        .Note => {
+            let (glyph, color) = match e.level { .Info => ("·", FAINT), .Warning => ("?", YELLOW), .Error => ("×", REMOVED) }
+            let first = true
+            for line in nein.text.wrap(rtrim_newlines(e.text), width - 2) { out.push(p.fg(color, "${if first { glyph } else { " " }} $line")); first = false }
+        }
+    }
+    out
+}
+
+fn Session.tools_word(s: Session, n: u64) -> str { s.plural(n, "herramienta", "herramientas", "tool", "tools") }
+
+// -----------------------------------------------------------------------------
+// RESPUESTA QUE LLEGA
+// -----------------------------------------------------------------------------
+
+// El último sitio donde el markdown no arrastra nada: tras una línea en blanco, fuera de un bloque.
+fn settled_cut(text: str) -> u64 {
+    let cut: u64 = 0
+    let at: u64 = 0
+    let fenced = false
+    let b: [u8] = text
+    loop {
+        let end = std.bytes.find_byte(b, at, b.len(), '\n')
+        // Una línea sin terminar todavía puede cambiar.
+        if end == b.len() { return cut }
+        let line = text[at..end].clone().trim()
+        at = end + 1
+        if line.starts_with("```") { fenced = !fenced } else if line.is_empty() && !fenced { cut = at }
+    }
+}
+
+fn join_blocks(move above: Vec<str>, move below: Vec<str>) -> Vec<str> {
+    if above.is_empty() { return below }
+    if below.is_empty() { return above }
+    above.push("")
+    above.append_move(below)
+    above
+}
+
+// Da las mismas líneas que componer el texto entero, reutilizando su principio.
+fn Session.streamed(mut s: Session, index: u64, text: str, width: u64, dim: bool) -> Vec<str> {
+    let at = s.streams.find_index({ one => one.entry == index }) ?? s.streams.len()
+    if at == s.streams.len() { s.streams.push(Stream { entry: index, width, style: s.style, dim, source: "", lines: [] }) }
+    let p = s.p
+    let kept = s.streams[at]
+    if kept.width != width || kept.style != s.style || kept.dim != dim || !text.starts_with(kept.source) { s.streams[at] = Stream { entry: index, width, style: s.style, dim, source: "", lines: [] } }
+    let done = s.streams[at].source.len()
+    let cut = settled_cut(text[done..].clone())
+    if cut > 0 {
+        let above = std.mem.take(mut s.streams[at].lines)
+        s.streams[at].lines = join_blocks(above, markdown(p, text[done..done + cut].clone(), width, dim))
+        s.streams[at].source = text[0..done + cut].clone()
+    }
+    join_blocks(s.streams[at].lines.clone(), markdown(p, text[done + cut..].clone(), width, dim))
+}
+
+fn Session.block_at(mut s: Session, i: u64, width: u64) -> Vec<str> {
+    let kind = s.entries[i].kind
+    let thinking = kind == .Thinking
+    if !(kind == .Text || thinking) || s.entries[i].message != s.message {
+        s.streams.retain { one => one.entry != i }
+        return s.block(i, width)
+    }
+    if thinking && s.hide_thinking { return s.block(i, width) }
+    // Con todo el movimiento, de lo que llegó a ráfagas se ve solo lo ya enseñado.
+    let paced = s.pacing(i)
+    let source = if paced { s.entries[i].text[0..nein.text.least(s.entries[i].seen, s.entries[i].text.len())].clone() } else { s.entries[i].text.clone() }
+    if source.trim().is_empty() { return [] }
+    let lines = s.streamed(i, if thinking { source.trim() } else { source }, width, thinking)
+    let n = lines.len()
+    // Una marca dice dónde se escribe. Un bloque recién abierto, sin lenguaje, no ocupa ninguna línea todavía.
+    if !thinking && paced && n > 0 && nein.text.width(lines[n - 1]) < width { lines[n - 1].push(s.p.fg(MUTED, "▍")) }
+    lines
+}
+
+// -----------------------------------------------------------------------------
+// RACHAS DE RECIBOS
+// -----------------------------------------------------------------------------
+
+// Lo anterior al turno en marcha ya no cambia.
+fn Session.settled_until(s: Session) -> u64 { if s.working() { nein.text.least(s.turn_at, s.entries.len()) } else { s.entries.len() } }
+
+// Dónde acaba la racha que empieza en `start` y cuántos recibos tiene. El razonamiento oculto y los
+// bloques vacíos van dentro; un recibo fallido o con su salida abierta la cortan.
+fn Session.run_at(s: Session, start: u64, limit: u64) -> (u64, u64) {
+    let end = start
+    let count: u64 = 0
+    for i in start..limit {
+        let e = s.entries[i]
+        if e.kind == .Tool && e.done && !e.open && !is_bad(e) { end = i + 1; count += 1; continue }
+        let silent = (e.kind == .Thinking && s.hide_thinking) || ((e.kind == .Thinking || e.kind == .Text) && e.text.trim_view().is_empty())
+        if !silent { break }
+    }
+    (end, count)
+}
+
+/// Las entradas como se ven: de una racha plegada, solo su primer recibo, con dónde acaba y cuántos tiene.
+fn Session.walk(s: Session) -> Vec<Visit> {
+    let out: Vec<Visit> = []
+    let limit = s.settled_until()
+    let spread: u64 = 0
+    let i: u64 = 0
+    while i < s.entries.len() {
+        if s.entries[i].kind != .Tool || s.unfolded || i < spread || i >= limit { out.push(Visit { index: i, end: i + 1, count: 0 }); i += 1; continue }
+        let (end, count) = s.run_at(i, limit)
+        if count < RUN_LEAST { out.push(Visit { index: i, end: i + 1, count: 0 }); i += 1 }
+        // Abierta, sus recibos se ven uno a uno hasta el final de la racha.
+        else if s.entries[i].spread { spread = end; out.push(Visit { index: i, end: i + 1, count: 0 }); i += 1 }
+        else { out.push(Visit { index: i, end, count }); i = end }
+    }
+    out
+}
+
+fn Session.fold_line(s: Session, v: Visit, width: u64) -> str {
+    let p = s.p
+    let counts: Vec<(str, u64)> = []
+    let lasted: i64 = 0
+    for i in v.index..v.end {
+        if s.entries[i].kind != .Tool { continue }
+        let (verb, _) = s.receipt_of(s.entries[i])
+        if counts.find_index({ one => one.0 == verb }) is .Some(at) { counts[at].1 += 1 } else { counts.push((verb, 1)) }
+        lasted += s.entries[i].lasted
+    }
+    let head = s.tools_word(v.count)
+    // De una sesión reanudada no se sabe cuánto tardó cada herramienta.
+    let meta = if lasted >= 1000 { "  · ${s.seconds(((lasted + 500) / 1000).to_u64())}" } else { "" }
+    let verbs = nein.text.truncate(std.text.join(["${one.1} ${one.0}" for one in counts], " · "), nein.text.less(width, 5 + nein.text.width(head) + nein.text.width(meta)))
+    "${p.fg(ADDED, "✓")} ${p.fg(MUTED, head)}   ${p.fg(FAINT, verbs)}${p.fg(FAINT, meta)}"
+}
+
+fn Session.folded_at(s: Session, index: u64) -> bool { s.walk().any({ v => v.index == index && v.count > 0 }) }
+
+/// Abre la racha plegada que empieza en `index`; dice si lo era.
+fn Session.spread_run(mut s: Session, index: u64) -> bool {
+    if !s.folded_at(index) { return false }
+    s.entries[index].spread = true
+    s.entries[index].rev += 1
+    true
+}
+
+/// Pliega la racha abierta a la que pertenece `index` y devuelve su primer recibo.
+fn Session.fold_run(mut s: Session, index: u64) -> Option<u64> {
+    let at = index + 1
+    while at > 0 {
+        at -= 1
+        if s.entries[at].kind != .Tool || !s.entries[at].spread { continue }
+        if index >= s.run_at(at, s.settled_until()).0 { return .None }
+        s.entries[at].spread = false
+        s.entries[at].rev += 1
+        return .Some(at)
+    }
+    .None
+}
+
+// -----------------------------------------------------------------------------
+// LA PÁGINA
+// -----------------------------------------------------------------------------
+
+/// Compone lo que haya cambiado y dice dónde cae cada entrada en líneas de `width`.
+fn Session.page(mut s: Session, width: u64) -> Page {
+    let page = Page {}
+    let compact_before = false
+    for v in s.walk() {
+        let i = v.index
+        // Lo que está en marcha, se asienta o se enseña a ritmo cambia solo: se vuelve a componer siempre.
+        let settled = (s.entries[i].kind != .Tool || s.entries[i].done) && s.settle_step(s.entries[i].ended) == 3 && !s.pacing(i)
+        let same = if s.kept[i] is .Some(k) { settled && k.rev == s.entries[i].rev && k.width == width && k.style == s.style && k.fold == v.count } else { false }
+        if !same {
+            let lines: Vec<str> = if v.count > 0 { [s.fold_line(v, width)] } else { s.block_at(i, width) }
+            s.kept[i] = .Some(Kept { rev: if settled { s.entries[i].rev } else { UNSETTLED }, width, style: s.style, fold: v.count, lines })
+        }
+        let size = if s.kept[i] is .Some(k) { k.lines.len() } else { 0 }
+        if size == 0 { continue }
+        // Los recibos y los avisos seguidos van juntos, con el razonamiento oculto entre ellos; lo demás respira.
+        let kind = s.entries[i].kind
+        let compact = kind == .Tool || kind == .Note || (kind == .Thinking && s.hide_thinking)
+        if page.total > 0 && !(compact && compact_before) { page.total += 1 }
+        page.places.push(Place { entry: i, start: page.total, size })
+        page.total += size
+        compact_before = compact
+    }
+    page
+}
+
+fn Session.body_lines(mut s: Session) -> u64 { s.page(s.total()).total }
+
+/// La línea `n` de una página recién compuesta; vacía entre dos bloques.
+fn Session.line_at(s: Session, page: Page, n: u64) -> str {
+    let lo: u64 = 0
+    let hi = page.places.len()
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if page.places[mid].start + page.places[mid].size <= n { lo = mid + 1 } else { hi = mid }
+    }
+    if lo == page.places.len() || n < page.places[lo].start { return "" }
+    let one = page.places[lo]
+    if s.kept[one.entry] is .Some(k) { k.lines[n - one.start].clone() } else { "" }
+}
+
+fn Page.place(p: Page, entry: u64) -> Option<Place> {
+    for one in p.places { if one.entry == entry { return .Some(one) } }
+    .None
+}
+
+/// La primera línea a la vista de una página, con `rows` filas para ella.
+fn Session.top_of(s: Session, lines: u64, rows: u64) -> u64 { nein.text.less(nein.text.less(lines, rows), s.scroll) }
+
+fn Session.max_scroll(mut s: Session) -> u64 {
+    let lines = s.body_lines()
+    let was = s.scroll
+    // Una pregunta cede sitio a quien sube a leer: el tope se mide con ese sitio.
+    s.scroll = 1
+    let most = nein.text.less(lines, s.room())
+    s.scroll = 0
+    let hides = most == 0 && lines > s.room()
+    s.scroll = was
+    // Si con eso ya cabe todo, un paso basta para enseñar lo que la pregunta tapaba.
+    if hides { 1 } else { most }
+}
+
+fn Session.scroll_up(mut s: Session, lines: u64) { s.scroll = nein.text.least(s.scroll + lines, s.max_scroll()) }
+
+fn Session.scroll_down(mut s: Session, lines: u64) { s.scroll = nein.text.least(nein.text.less(s.scroll, lines), s.max_scroll()) }
+
+/// Los bloques por los que pasa el foco: las respuestas y los recibos que se ven.
+fn Session.stops(s: Session) -> Vec<u64> {
+    [v.index for v in s.walk() if s.entries[v.index].kind == .Tool || (s.entries[v.index].kind == .Text && !s.entries[v.index].text.trim_view().is_empty())]
+}
+
+/// El bloque que lleva el foco: el elegido o, si quedó dentro de una racha plegada, el que la encabeza.
+fn Session.anchored(s: Session) -> u64 {
+    let list = s.stops()
+    let found = list.get_cloned(0) ?? s.selected
+    for one in list { if one <= s.selected { found = one } }
+    found
+}
+
+/// Mueve la vista lo justo para que el bloque elegido se vea entero, si cabe.
+fn Session.reveal(mut s: Session) {
+    let page = s.page(s.total())
+    let place = page.place(s.selected) ?? Place { entry: 0, start: 0, size: 0 }
+    let rows = s.room().to_i64()
+    let total = page.total.to_i64()
+    let start = place.start.to_i64()
+    let end = start + place.size.to_i64()
+    let top = total - rows - s.scroll.to_i64()
+    if start < top { top = start } else if end > top + rows { top = if start < end - rows { start } else { end - rows } } else { return }
+    let wanted = total - rows - top
+    s.scroll = nein.text.least(if wanted > 0 { wanted.to_u64() } else { 0 }, s.max_scroll())
+}
+
+/// Lleva la lectura al encargo anterior o al siguiente; pasado el último, al final.
+fn Session.jump_turn(mut s: Session, down: bool) {
+    let page = s.page(s.total())
+    let rows = s.room()
+    let top = s.top_of(page.total, rows)
+    let target: Option<u64> = .None
+    for one in page.places {
+        if s.entries[one.entry].kind != .User { continue }
+        if down { if one.start > top && target.is_none() { target = .Some(one.start) } } else if one.start < top { target = .Some(one.start) }
+    }
+    if target is .Some(at) { s.scroll = nein.text.least(nein.text.less(page.total, rows + at), s.max_scroll()) } else if down { s.scroll = 0 }
+}

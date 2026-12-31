@@ -1,0 +1,272 @@
+// =============================================================================
+// [UI] ENTRADA DE VARIAS LÍNEAS
+// El texto que se escribe, el cursor y sus teclas de edición. Parte las líneas
+// por palabras al ancho que se le dé y enseña una ventana de pocas filas que
+// sigue al cursor. No sabe de encargos: eso es de editor.blood.
+// =============================================================================
+namespace nein.ui
+
+const AREA_ROWS: u64 = 6
+const INPUT_LIMIT: u64 = 8_000
+
+pub struct Textarea {
+    /// Cada línea, letra a letra: una letra puede ser varios puntos de código.
+    lines: Vec<Vec<str>> = [[]]
+    line: u64 = 0
+    column: u64 = 0
+    room: u64 = 80
+    top: u64 = 0
+    /// La columna a la que se quiere volver al pasar por filas más cortas.
+    wanted: Option<u64> = .None
+}
+
+struct AreaRow { line: u64, from: u64, chars: Vec<str> }
+
+struct AreaView { rows: Vec<str>, top: u64, row: u64, column: u64 }
+
+fn letters(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < s.len() {
+        let end = std.text.next_grapheme(s, at)
+        out.push(s[at..end].clone())
+        at = end
+    }
+    out
+}
+
+fn is_blank(c: str) -> bool { c == " " || c == "\t" || c == "\n" || c == "\r" || c == "\u{a0}" || c == "\u{3000}" }
+
+fn cells_of(chars: Vec<str>) -> u64 {
+    let n: u64 = 0
+    for c in chars { n += nein.text.width(c) }
+    n
+}
+
+// La última fila lleva siempre sitio para el cursor: si el texto llena la línea, abre otra.
+fn wrap_letters(line: Vec<str>, room: u64) -> Vec<Vec<str>> {
+    let rows: Vec<Vec<str>> = [[]]
+    let used: u64 = 0
+    let word: Vec<str> = []
+    let long: u64 = 0
+    for c in line {
+        let last = rows.len() - 1
+        if is_blank(c) {
+            if used + long + 1 > room { rows.push([]); used = 0; last += 1 }
+            rows[last].append_move(std.mem.take(mut word))
+            rows[last].push(c.clone())
+            used += long + nein.text.width(c)
+            long = 0
+            continue
+        }
+        let size = nein.text.width(c)
+        word.push(c.clone())
+        long += size
+        if long + size > room {
+            if !rows[last].is_empty() { rows.push([]); last += 1 }
+            rows[last].append_move(std.mem.take(mut word))
+            used = long
+            long = 0
+        }
+    }
+    if used + long >= room { rows.push(word) } else { let last = rows.len() - 1; rows[last].append_move(word) }
+    rows
+}
+
+fn joined_letters(chars: Vec<str>) -> str { std.text.join(chars, "") }
+
+pub fn Textarea.value(a: Textarea) -> str { std.text.join([joined_letters(line) for line in a.lines], "\n") }
+
+/// Lo escrito en la línea del cursor, hasta él.
+fn Textarea.before(a: Textarea) -> str { joined_letters(a.lines[a.line].slice(0, a.column)) }
+
+fn Textarea.set(mut a: Textarea, text: str) {
+    a.lines = [[]]
+    a.line = 0
+    a.column = 0
+    a.top = 0
+    a.wanted = .None
+    a.insert(text)
+}
+
+fn Textarea.size(a: Textarea) -> u64 { a.lines[a.line].len() }
+
+fn Textarea.move_to(mut a: Textarea, column: u64) {
+    a.column = nein.text.least(column, a.size())
+    a.wanted = .None
+}
+
+fn Textarea.to_end(mut a: Textarea) {
+    a.line = a.lines.len() - 1
+    a.move_to(a.size())
+}
+
+fn Textarea.insert(mut a: Textarea, text: str) {
+    let used = nein.text.runes(a.value())
+    if used >= INPUT_LIMIT { return }
+    let parts = nein.text.limit_runes(text.replace("\t", "    "), INPUT_LIMIT - used).split("\n")
+    let tail = a.lines[a.line].slice(a.column, a.size())
+    a.lines[a.line].truncate(a.column)
+    a.lines[a.line].append_move(letters(parts[0]))
+    for i in 1..parts.len() { let _ = try a.lines.insert(a.line + i, letters(parts[i])) }
+    a.line += parts.len() - 1
+    let end = a.size()
+    a.lines[a.line].append_move(tail)
+    a.move_to(end)
+    a.follow()
+}
+
+/// Quita letras de la línea del cursor.
+fn Textarea.cut(mut a: Textarea, from: u64, to: u64) {
+    let rest = a.lines[a.line].slice(to, a.size())
+    a.lines[a.line].truncate(from)
+    a.lines[a.line].append_move(rest)
+}
+
+/// Cambia las `count` letras anteriores al cursor por `text`.
+fn Textarea.replace_before(mut a: Textarea, count: u64, text: str) {
+    let from = nein.text.less(a.column, count)
+    a.cut(from, a.column)
+    a.move_to(from)
+    a.insert(text)
+}
+
+fn Textarea.resize(mut a: Textarea, width: u64) {
+    a.room = nein.text.most(1, width)
+    a.follow()
+}
+
+fn Textarea.join_above(mut a: Textarea) {
+    if a.line == 0 { return }
+    let line = a.lines.try_remove(a.line) ?? []
+    a.line -= 1
+    let end = a.size()
+    a.lines[a.line].append_move(line)
+    a.move_to(end)
+}
+
+fn Textarea.join_below(mut a: Textarea) {
+    if a.line + 1 >= a.lines.len() { return }
+    let line = a.lines.try_remove(a.line + 1) ?? []
+    a.lines[a.line].append_move(line)
+}
+
+fn Textarea.word_start(a: Textarea) -> u64 {
+    let at = a.column
+    while at > 0 && is_blank(a.lines[a.line][at - 1]) { at -= 1 }
+    while at > 0 && !is_blank(a.lines[a.line][at - 1]) { at -= 1 }
+    at
+}
+
+fn Textarea.word_end(a: Textarea) -> u64 {
+    let at = a.column
+    let n = a.size()
+    while at < n && is_blank(a.lines[a.line][at]) { at += 1 }
+    while at < n && !is_blank(a.lines[a.line][at]) { at += 1 }
+    at
+}
+
+/// Atiende una tecla de edición; dice si lo era.
+fn Textarea.key(mut a: Textarea, name: str, text: str) -> bool {
+    let size = a.size()
+    match name {
+        "alt+enter" | "shift+enter" | "ctrl+j" => a.insert("\n")
+        "backspace" | "ctrl+h" => if a.column > 0 { a.cut(a.column - 1, a.column); a.move_to(a.column - 1) } else { a.join_above() }
+        "delete" | "ctrl+d" => if a.column < size { a.cut(a.column, a.column + 1) } else { a.join_below() }
+        "alt+backspace" | "ctrl+w" | "ctrl+backspace" => if a.column == 0 { a.join_above() } else {
+            let from = a.word_start()
+            a.cut(from, a.column)
+            a.move_to(from)
+        }
+        "alt+delete" | "alt+d" | "ctrl+delete" => if a.column >= size { a.join_below() } else { a.cut(a.column, a.word_end()) }
+        "ctrl+k" => if a.column >= size { a.join_below() } else { a.cut(a.column, size) }
+        "ctrl+u" => if a.column == 0 { a.join_above() } else { a.cut(0, a.column); a.move_to(0) }
+        "ctrl+a" => a.move_to(0)
+        "ctrl+e" => a.move_to(size)
+        "ctrl+home" | "alt+<" => { a.line = 0; a.move_to(0) }
+        "ctrl+end" | "alt+>" => a.to_end()
+        "left" => if a.column > 0 { a.move_to(a.column - 1) } else if a.line > 0 { a.line -= 1; a.move_to(a.size()) }
+        "right" => if a.column < size { a.move_to(a.column + 1) } else if a.line + 1 < a.lines.len() { a.line += 1; a.move_to(0) }
+        "alt+left" | "ctrl+left" | "alt+b" => {
+            if a.column == 0 && a.line > 0 { a.line -= 1; a.move_to(a.size()) }
+            a.move_to(a.word_start())
+        }
+        "alt+right" | "ctrl+right" | "alt+f" => {
+            if a.column >= size && a.line + 1 < a.lines.len() { a.line += 1; a.move_to(0) }
+            a.move_to(a.word_end())
+        }
+        "up" => a.jump(false)
+        "down" => a.jump(true)
+        _ => {
+            if text.is_empty() { return false }
+            a.insert(text)
+            return true
+        }
+    }
+    a.follow()
+    true
+}
+
+fn Textarea.rows(a: Textarea) -> Vec<AreaRow> {
+    let out: Vec<AreaRow> = []
+    for line in 0..a.lines.len() {
+        let from: u64 = 0
+        for chars in wrap_letters(a.lines[line], a.room) {
+            let n = chars.len()
+            out.push(AreaRow { line, from, chars: chars.clone() })
+            from += n
+        }
+    }
+    out
+}
+
+/// En qué fila está el cursor y en qué celda.
+fn Textarea.locate(a: Textarea, rows: Vec<AreaRow>) -> (u64, u64) {
+    let index: u64 = 0
+    // Al final de una fila partida el cursor está ya al principio de la siguiente.
+    for i in 0..rows.len() { if rows[i].line == a.line && rows[i].from <= a.column { index = i } }
+    (index, cells_of(rows[index].chars.slice(0, nein.text.least(a.column - rows[index].from, rows[index].chars.len()))))
+}
+
+/// Si el cursor está en la primera y en la última fila del texto.
+fn Textarea.edges(a: Textarea) -> (bool, bool) {
+    let rows = a.rows()
+    let (index, _) = a.locate(rows)
+    (index == 0, index + 1 == rows.len())
+}
+
+fn Textarea.jump(mut a: Textarea, down: bool) {
+    let rows = a.rows()
+    let (index, column) = a.locate(rows)
+    if (down && index + 1 >= rows.len()) || (!down && index == 0) { return }
+    let to = if down { index + 1 } else { index - 1 }
+    let wanted = a.wanted ?? column
+    let at: u64 = 0
+    let used: u64 = 0
+    while at < rows[to].chars.len() {
+        used += nein.text.width(rows[to].chars[at])
+        if used > wanted { break }
+        at += 1
+    }
+    // Una fila que sigue en otra no admite el cursor en su final: ahí ya es la siguiente.
+    if to + 1 < rows.len() && rows[to + 1].line == rows[to].line { at = nein.text.least(at, nein.text.less(rows[to].chars.len(), 1)) }
+    a.line = rows[to].line
+    a.move_to(rows[to].from + at)
+    a.wanted = .Some(wanted)
+}
+
+fn Textarea.follow(mut a: Textarea) {
+    let rows = a.rows()
+    let (index, _) = a.locate(rows)
+    a.top = nein.text.least(a.top, nein.text.less(rows.len(), AREA_ROWS))
+    if index < a.top { a.top = index } else if index >= a.top + AREA_ROWS { a.top = index + 1 - AREA_ROWS }
+}
+
+fn Textarea.shown(mut a: Textarea) -> AreaView {
+    a.follow()
+    let rows = a.rows()
+    let (index, column) = a.locate(rows)
+    let out: Vec<str> = []
+    for i in a.top..nein.text.least(a.top + AREA_ROWS, rows.len()) { out.push(joined_letters(rows[i].chars)) }
+    AreaView { rows: out, top: a.top, row: index - a.top, column }
+}

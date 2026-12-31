@@ -1,0 +1,343 @@
+// =============================================================================
+// [LAYOUT] LA PANTALLA
+// Del estado y el tamaño sale la pantalla entera, con tantas filas como la
+// terminal: la cabecera, la conversación o la vista abierta, la línea de
+// trabajo, la entrada y las teclas, siempre en el mismo sitio.
+// =============================================================================
+namespace nein.ui
+
+// Por debajo de este tamaño no cabe ni la entrada con su regla: se dice y se espera.
+const LEAST_WIDTH: u64 = 40
+const LEAST_HEIGHT: u64 = 10
+// Menos columnas que estas para las teclas las cortan a la segunda palabra.
+const LEAST_KEYS: u64 = 12
+
+/// Las líneas de abajo y en cuál empieza el editor, que es la siguiente a la regla.
+struct Foot { lines: Vec<str>, offset: u64 }
+
+/// Lo que pinta una vista en el sitio de la conversación, y qué línea lleva el foco.
+struct Body { lines: Vec<str> = [], marked: Option<u64> = .None }
+
+/// Las líneas a la vista, cuál es la primera entre las `count` que hay y si es la conversación.
+struct View { lines: Vec<str>, marked: Option<u64>, top: u64, count: u64, paged: bool }
+
+pub struct Screen { pub lines: Vec<str>, pub cursor: Option<(u64, u64)> }
+
+fn Session.viewport(s: Session) -> u64 { if s.height == 0 { 24 } else { s.height } }
+
+fn Session.too_small(s: Session) -> bool { s.width > 0 && (s.width < LEAST_WIDTH || s.viewport() < LEAST_HEIGHT) }
+
+/// El ancho de lo que cruza la pantalla entera, también sobre el carril.
+fn Session.across(s: Session, width: u64) -> u64 { width + (if s.rail_shown() { RAIL_GAP + s.rail_width() } else { 0 }) }
+
+fn Session.rule(s: Session, width: u64) -> str { s.p.fg(STRUCTURE, std.text.repeat("─", width)) }
+
+/// Una fila con el foco: la banda cálida cruza el ancho que se le dé.
+fn Session.band(s: Session, line: str, width: u64) -> str { if s.p.color { s.p.bg(FOCUS_BAND, "$line${nein.text.space(nein.text.less(width, nein.text.width(line)))}") } else { line.clone() } }
+
+/// Deja las teclas que caben. Van de más a menos necesaria y ceden enteras: una a medias no dice nada.
+pub fn fit_keys(keys: str, width: u64) -> str {
+    let parts = keys.split(" · ")
+    while parts.len() > 1 && nein.text.width(std.text.join(parts, " · ")) > width { parts.truncate(parts.len() - 1) }
+    nein.text.truncate(std.text.join(parts, " · "), width)
+}
+
+fn Session.cursor_mark(s: Session) -> str { if s.p.color { s.p.bg(CONCRETE, " ") } else { "█" } }
+
+/// La entrada de una línea de un panel: `▸`, lo escrito y el cursor, o su texto de ayuda.
+fn Session.field(s: Session, value: str, placeholder: str, width: u64) -> str {
+    let span = nein.text.most(1, nein.text.less(width, 3))
+    let prompt = "${s.p.fg(YELLOW, "▸")} "
+    if value.is_empty() && !placeholder.is_empty() { return "$prompt${s.p.fg(FAINT, nein.text.truncate(placeholder, span))}" }
+    // De un texto largo se ve el final, que es donde se escribe.
+    let size = nein.text.width(value)
+    "$prompt${s.p.fg(CONCRETE, if size > span { "…${nein.text.truncate_left(value, size - span + 1, "")}" } else { value.clone() })}${s.cursor_mark()}"
+}
+
+// -----------------------------------------------------------------------------
+// LÍNEA DE TRABAJO
+// -----------------------------------------------------------------------------
+
+fn short_count(n: u64) -> str {
+    if n < 1000 { return "$n" }
+    if n < 9950 { return "${std.text.fmt_f64_fixed(n.to_f64() / 1000.0, 1)}k" }
+    if n < 999_500 { return "${std.text.fmt_f64_fixed(n.to_f64() / 1000.0, 0)}k" }
+    "${std.text.fmt_f64_fixed(n.to_f64() / 1_000_000.0, 1)}M"
+}
+
+/// La pala, lo que se hace y su detalle.
+fn Session.flap_line(s: Session, word: str, elapsed: f64, rest: str) -> str {
+    let p = s.p
+    // Sin movimiento la pala se queda en la marca: se reconoce el estado y no gira nada.
+    let flap = if s.motion == .Off { if p.color { p.bg(TILE_CARD, p.fg(YELLOW, "_")) } else { "_" } } else { flap_indicator(p, elapsed) }
+    let edge = if p.color { p.bg(TILE_CARD, " ") } else { " " }
+    "$edge$flap$edge  ${s.shimmer("$word…", elapsed)}${if rest.is_empty() { "" } else { "  ${p.fg(FAINT, rest)}" }}"
+}
+
+fn Session.work_line(s: Session) -> str {
+    if s.closing { return s.p.fg(MUTED, s.l("cerrando la sesión…", "closing the session…")) }
+    // Sin esto, una conversación que aún no ha llegado parece una sesión colgada.
+    if s.recovering > 0 {
+        let waited = s.now - s.recovering
+        return s.flap_line(s.l("recuperando la sesión", "recovering the session"), waited.to_f64() / 1000.0, s.seconds(waited.to_u64() / 1000))
+    }
+    if !s.working() && !s.compacting { return "" }
+    let since = if s.now > s.since { s.now - s.since } else { 0 }
+    let elapsed = since.to_f64() / 1000.0
+    let word = s.doing()
+    let took = s.seconds(since.to_u64() / 1000)
+    // Lo que el modelo lleva escrito en el turno, desde la última medida.
+    if s.stats.output > s.turn_output { let n = short_count(s.stats.output - s.turn_output); took.push(" · ↓ ${if s.o.lang == "en" { n } else { n.replace(".", ",") }}") }
+    let rest = "$took · ${s.l("esc interrumpe", "esc interrupts")}"
+    if s.stopping { word = s.l("interrumpiendo", "interrupting"); rest = took }
+    else if s.compacting {
+        word = s.l("compactando el contexto", "compacting the context")
+        if !s.working() { elapsed = (s.now % 60_000).to_f64() / 1000.0; rest = "" }
+    }
+    s.flap_line(word, elapsed, rest)
+}
+
+/// La fila sobre la entrada: qué hace ein y, a su lado o solo, el aviso pasajero que haya.
+fn Session.working_line(s: Session) -> str { std.text.join([one.clone() for one in [s.work_line(), s.toast_line()] if !one.is_empty()], "   ") }
+
+// -----------------------------------------------------------------------------
+// LO DE ABAJO
+// -----------------------------------------------------------------------------
+
+/// El pie de una vista: la línea de trabajo, la regla, una fila propia y sus teclas.
+fn Session.plain_foot(s: Session, width: u64, across: u64, own: Vec<str>, keys: str) -> Foot {
+    let lines: Vec<str> = [nein.text.truncate(s.working_line(), width), "", s.rule(width)]
+    lines.append_cloned(own)
+    lines.push(s.p.fg(FAINT, fit_keys(keys, across)))
+    lines.push("")
+    Foot { lines, offset: 3 }
+}
+
+/// El modo de permisos con su tecla, siempre a la vista, y detrás las teclas del momento que quepan.
+fn Session.mode_and_keys(s: Session, keys: str, width: u64) -> str {
+    let p = s.p
+    let label = s.told("mode")
+    if label.is_empty() { return p.fg(FAINT, fit_keys(keys, width)) }
+    // Lo que avanza solo se ve más que lo que se detiene.
+    let (bar, color) = if label.contains("PLAN") || label.contains("MANUAL") { (FAINT, MUTED) } else if label.contains("SIN PERMISOS") || label.contains("BYPASS") { (REMOVED, REMOVED) } else { (YELLOW, CONCRETE) }
+    let mode = nein.text.truncate(label, width)
+    let hint = " ${s.l("(mayús+tab)", "(shift+tab)")}"
+    let used = nein.text.width(mode) + nein.text.width(hint)
+    let head = nein.text.least(2, mode.len())
+    let shown = "${p.fg(bar, mode[0..head].clone())}${s.turning(s.mode_at, mode[head..].clone(), color)}"
+    if used > width { return shown }
+    let room = nein.text.less(width, used + 5)
+    let rest = if room < LEAST_KEYS { "" } else { fit_keys(keys, room) }
+    "$shown${p.fg(FAINT, "$hint${if rest.is_empty() { "" } else { "  ·  $rest" }}")}"
+}
+
+fn Session.foot_keys(s: Session) -> str {
+    let leave = s.l("ctrl+c salir", "ctrl+c quit")
+    if s.focus { return "${s.l("j/k mueve · y copia · c código · tab vuelve · enter despliega · ← pliega", "j/k move · y copies · c code · tab back · enter unfolds · ← folds")} · $leave" }
+    let parts: Vec<str> = if s.working() { [s.l("enter encola", "enter queues"), s.l("esc interrumpe", "esc interrupts")] } else { [s.l("enter envía", "enter sends")] }
+    if !s.tools.is_empty() || s.entries.any({ e => e.kind == .Tool || (e.kind == .Text && !e.text.trim_view().is_empty()) }) { parts.push(s.l("tab bloques", "tab blocks")) }
+    // Lo demás está en la ayuda: el pie lleva solo las teclas del momento.
+    parts.push(s.l("? ayuda", "? help"))
+    parts.push(leave)
+    std.text.join(parts, " · ")
+}
+
+fn Session.foot_lines(mut s: Session, width: u64, height: u64) -> Foot {
+    let across = s.across(width)
+    let p = s.p
+    // Una pregunta abierta ocupa el sitio de la entrada; si no, la búsqueda o la vista que haya.
+    if s.asking() { return s.ask_foot(width, height) }
+    let pick_keys = s.l("↑↓ mover · enter elige · esc vuelve", "↑↓ move · enter choose · esc back")
+    let filter_hint = s.l("escribe para filtrar", "type to filter")
+    if s.search is .Some(q) {
+        let found = if !q.hits.is_empty() { "${s.position(q.at + 1, q.hits.len())} · " } else if !q.query.trim().is_empty() { "${s.no_matches()} · " } else { "" }
+        return s.plain_foot(width, across, [s.field(q.query, s.l("buscar en la conversación", "search the conversation"), width), ""], "$found${s.l("enter anterior · ↑↓ recorre · esc cierra", "enter older · ↑↓ move · esc close")}")
+    }
+    match s.view() {
+        .Models => return s.models_foot(width, across, pick_keys, filter_hint)
+        .Picker => return s.plain_foot(width, across, [s.field(if s.picker is .Some(q) { q.query.clone() } else { "" }, filter_hint, width), ""], pick_keys)
+        .Help => return s.plain_foot(width, across, ["  ${p.fg(FAINT, nein.text.truncate(s.l("alt+k abre la lista de acciones, que se filtra escribiendo", "alt+k opens the list of actions, filtered as you type"), nein.text.most(1, width - 2)))}", ""], s.l("↑↓ desplaza · esc cierra", "↑↓ scroll · esc close"))
+        .Changes => return s.plain_foot(width, across, ["  ${p.fg(FAINT, nein.text.truncate(s.l("la conversación sigue debajo · esc vuelve a ella", "the conversation continues below · esc returns to it"), nein.text.most(1, width - 2)))}", ""], s.l("j/k fichero · ↑↓ línea · enter abre en $$EDITOR · c comenta la línea · esc conversación", "j/k file · ↑↓ line · enter opens $$EDITOR · c comments the line · esc conversation"))
+        _ => ()
+    }
+    let lines: Vec<str> = [nein.text.truncate(s.working_line(), width)]
+    let word = s.l("en cola", "queued")
+    let waiting = s.early.clone()
+    waiting.append_cloned(s.queue)
+    for one in waiting { lines.push("${p.fg(FAINT, "· $word  ")}${p.fg(MUTED, nein.text.truncate(nein.text.one_line(one), nein.text.most(1, nein.text.less(width, word.len() + 4))))}") }
+    lines.push("")
+    lines.push(s.rule(width))
+    let offset = lines.len()
+    lines.append_move(s.editor_lines(width))
+    let menu = s.editing() && s.editor.menu.is_some()
+    if menu { lines.append_move(s.menu_lines(width, nein.text.less(height, lines.len() + 6))) }
+    let file = if s.editor.menu is .Some(m) { m.file } else { false }
+    let keys = if !menu { s.foot_keys() } else if file { s.l("↑↓ elegir · tab o enter completa · esc cierra", "↑↓ choose · tab or enter completes · esc closes") } else { s.l("↑↓ elegir · tab completa · enter ejecuta · esc cierra", "↑↓ choose · tab completes · enter runs · esc closes") }
+    lines.push("")
+    lines.push(s.mode_and_keys(keys, across))
+    lines.push("")
+    Foot { lines, offset }
+}
+
+/// Lo que va bajo la conversación; con el carril plegado, su resumen cierra la pantalla.
+fn Session.foot(mut s: Session, width: u64, height: u64) -> Foot {
+    let f = s.foot_lines(width, height)
+    let status = s.status_lines(width)
+    if !status.is_empty() && !f.lines.is_empty() {
+        f.lines.truncate(f.lines.len() - 1)
+        f.lines.append_move(status)
+        f.lines.push("")
+    }
+    f
+}
+
+// -----------------------------------------------------------------------------
+// SESIÓN VACÍA
+// -----------------------------------------------------------------------------
+
+/// Si toca pintar la sesión vacía: nada dicho y, si se reanudó, ya se sabe que venía sin historia.
+fn Session.welcoming(s: Session) -> bool { s.entries.is_empty() && !s.asking() && (!s.o.resumed || s.loaded) }
+
+/// La marca y las teclas que no se adivinan. La marca cede primero y, si no caben ni las teclas, nada.
+fn Session.welcome(s: Session, width: u64, rows: u64) -> Vec<str> {
+    let p = s.p
+    let list: Vec<(str, str)> = [
+        ("/", s.l("comandos, skills y plantillas", "commands, skills and templates")), ("@", s.l("un fichero del proyecto", "a file of the project"))
+        ("ctrl+t", s.l("ver u ocultar el razonamiento", "show or hide the thinking")), ("ctrl+o", s.l("desplegar la salida de las herramientas", "unfold the output of the tools"))
+    ]
+    let keys: Vec<str> = ["${p.fg(MUTED, nein.text.pad(key, 9))}${p.fg(FAINT, nein.text.truncate(does, nein.text.most(1, width - 9)))}" for (key, does) in list]
+    if rows < keys.len() { return [] }
+    if width < LARGE_WIDTH || rows < LARGE_HEIGHT + 1 + keys.len() { return keys }
+    let out = panel_large(p, if s.opening() { s.open_seconds() } else { INTRO_SECONDS })
+    out.push("")
+    out.append_move(keys)
+    out
+}
+
+/// Lo que ocupa el sitio de la conversación, cuál lleva el foco y cuál es la primera a la vista.
+fn Session.shown(mut s: Session, width: u64, rows: u64) -> View {
+    if !s.asking() {
+        match s.view() {
+            .Models => return seen(s.models_body(width, rows))
+            .Picker => return seen(s.picker_body(width, rows))
+            .Changes => return seen(s.changes_body(width, rows))
+            .Help => {
+                let lines = s.help_lines(width)
+                let top = nein.text.least(s.help_top, nein.text.less(lines.len(), rows))
+                return seen(Body { lines: lines.slice(top, nein.text.least(top + rows, lines.len())) })
+            }
+            _ => ()
+        }
+    }
+    if s.welcoming() { return seen(Body { lines: s.welcome(width, rows) }) }
+    let page = s.page(width)
+    let top = s.top_of(page.total, rows)
+    // El bloque elegido, o la coincidencia de la búsqueda, se marca en el margen.
+    let marked: Option<u64> = if s.focus { if page.place(s.anchored()) is .Some(one) { .Some(one.start) } else { .None } } else { .None }
+    if !s.asking() { if s.search is .Some(q) { if q.hits.get_cloned(q.at) is .Some(hit) { marked = .Some(hit) } } }
+    let lines: Vec<str> = [s.line_at(page, i) for i in top..nein.text.least(top + rows, page.total)]
+    View { lines, marked, top, count: page.total, paged: true }
+}
+
+fn seen(move b: Body) -> View { View { count: b.lines.len(), lines: b.lines, marked: b.marked, top: 0, paged: false } }
+
+/// Las líneas de `from` a antes de `to` de lo que se enseña, estén o no a la vista.
+fn Session.all_lines(mut s: Session, width: u64, from: u64, to: u64) -> Vec<str> {
+    let rows = s.room()
+    let v = s.shown(width, rows)
+    if !v.paged { return v.lines.slice(nein.text.least(from, v.lines.len()), nein.text.least(to, v.lines.len())) }
+    let page = s.page(width)
+    [s.line_at(page, i) for i in from..nein.text.least(to, page.total)]
+}
+
+// -----------------------------------------------------------------------------
+// COMPONER
+// -----------------------------------------------------------------------------
+
+/// Qué filas ocupa lo que se ve de una conversación más larga que la pantalla: primera y una más que la última.
+fn thumb(top: u64, rows: u64, lines: u64) -> (u64, u64) {
+    if rows == 0 || lines <= rows { return (0, 0) }
+    let size = nein.text.most(1, rows * rows / lines)
+    let first = top * (rows - size) / (lines - rows)
+    (first, first + size)
+}
+
+fn Session.header(s: Session, across: u64) -> str {
+    let name = match s.view() {
+        .Models => s.l("modelos", "models")
+        .Picker => if s.picker is .Some(q) { q.title.clone() } else { "" }
+        .Help => s.l("teclas", "keys")
+        .Changes => s.l("cambios", "changes")
+        _ => s.l("sesión", "session")
+    }
+    let left = "${wordmark(s.p)}   ${s.p.fg(MUTED, name)}"
+    let project = nein.text.clean(nein.home.base(s.o.project))
+    let branch = if s.told("branch").is_empty() && s.rail.worktree.is_empty() { "" } else { s.branch_name() }
+    let place = if branch.is_empty() { s.o.channel.clone() } else { branch }
+    let used = nein.text.width(left)
+    let right = nein.text.truncate(std.text.join([one.clone() for one in [project, place] if !one.is_empty()], " · "), nein.text.less(across, used + 2))
+    "  $left${nein.text.space(nein.text.most(1, nein.text.less(across, used + nein.text.width(right))))}${s.p.fg(FAINT, right)}"
+}
+
+/// Quita el fondo que una línea trae puesto: la que lleva el foco cede el suyo, para que haya una sola banda.
+fn without_bands(line: str) -> str { if line.contains("\u{1b}[4") { nein.re.drop("\u{1b}\\[4(?:8;2;\\d+;\\d+;\\d+|9)m", line) } else { line.clone() } }
+
+/// La pantalla entera, con tantas líneas como alto tiene la terminal, y dónde va el cursor.
+pub fn Session.screen(mut s: Session) -> Screen {
+    let p = s.p
+    let height = s.viewport()
+    if s.too_small() {
+        let lines: Vec<str> = Vec.filled(height, "")
+        if height > 1 { lines[1] = "  ${nein.text.truncate(s.l("terminal demasiado pequeña", "terminal too small"), nein.text.most(1, nein.text.less(s.width, 2)))}" }
+        if height > 2 { lines[2] = "  ${nein.text.truncate("$LEAST_WIDTH×$LEAST_HEIGHT", nein.text.most(1, nein.text.less(s.width, 2)))}" }
+        return Screen { lines, cursor: .None }
+    }
+    let width = s.total()
+    let across = s.across(width)
+    let below = s.foot(width, height)
+    let rows = nein.text.less(height, 2 + below.lines.len())
+    let v = s.shown(width, rows)
+    // La regla dice cuánto queda por debajo o, estando al final, que hay más arriba y cómo llegar.
+    if v.paged {
+        let hidden = nein.text.less(v.count, rows + v.top)
+        let hint = if s.scroll > 0 && hidden > 0 { " ↓ $hidden" } else if v.count > rows { if s.o.mouse { s.l(" ↑ rueda o re pág", " ↑ wheel or pgup") } else { s.l(" ↑ re pág", " ↑ pgup") } } else { "" }
+        let size = nein.text.width(hint)
+        if size > 0 && size < width && !(s.asking() && s.asks[0].folded) { below.lines[below.offset - 1] = "${s.rule(width - size)}${p.fg(FAINT, hint)}" }
+    }
+    let lines: Vec<str> = [s.header(across), ""]
+    for i in 0..nein.text.least(rows, v.lines.len()) {
+        let line = s.highlighted(v.lines[i], v.top + i)
+        if v.marked == .Some(v.top + i) { lines.push(s.band("${p.fg(YELLOW, "▸")} ${without_bands(line)}", width + 2)) } else { lines.push(if line.is_empty() { "" } else { "  $line" }) }
+    }
+    while lines.len() < 2 + rows { lines.push("") }
+    let foot_at = lines.len()
+    for line in below.lines { lines.push(if line.is_empty() { "" } else { "  $line" }) }
+    let spare = nein.text.less(lines.len(), height)
+    lines.drop_front(spare)
+    // La barra de posición solo acompaña a la conversación: los paneles llevan su propio cursor.
+    let (first, last): (u64, u64) = if v.paged { thumb(v.top, rows, v.count) } else { (0, 0) }
+    if s.rail_shown() { s.beside_rail(mut lines, width, first, last) } else {
+        // Sin carril no hay regla que engordar: el tramo va solo, en la última columna.
+        let edge = 2 + width + 1
+        if edge < nein.text.most(s.width, 80) {
+            for row in first..last { if 2 + row < lines.len() { let gap = nein.text.less(edge, nein.text.width(lines[2 + row])); lines[2 + row].push("${nein.text.space(gap)}${p.fg(MUTED, "┃")}") } }
+        }
+    }
+    if !s.editing() { return Screen { lines, cursor: .None } }
+    let (row, column) = s.editor_cursor(width)
+    Screen { lines, cursor: .Some((2 + column, foot_at + below.offset + row - spare)) }
+}
+
+// El carril va desde la primera línea de la conversación; las teclas quedan libres debajo.
+fn Session.beside_rail(s: Session, mut lines: Vec<str>, width: u64, first: u64, last: u64) {
+    let p = s.p
+    let r = s.rail_of(nein.text.less(lines.len(), 4))
+    let edge = 2 + width + RAIL_GAP / 2
+    for i in 2..nein.text.less(lines.len(), 2) {
+        let row = i - 2
+        let own = if row < r.lines.len() { r.lines[row].text.clone() } else { "" }
+        let gap = nein.text.less(edge, nein.text.width(lines[i]))
+        lines[i].push("${nein.text.space(gap)}${if row >= first && row < last { p.fg(MUTED, "┃") } else { p.fg(STRUCTURE, "│") }}")
+        if r.marked == .Some(row) && row < r.lines.len() { lines[i].push(s.band("${p.fg(YELLOW, "▸")} $own", s.rail_width() + 2)) } else if !own.is_empty() { lines[i].push("  $own") }
+    }
+}

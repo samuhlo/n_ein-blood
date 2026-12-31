@@ -1,0 +1,145 @@
+// =============================================================================
+// [UI] RESALTADO DE CÓDIGO
+// Lo justo para leer un bloque o un fichero de un vistazo: comentarios, cadenas,
+// números, palabras clave y tipos. No es un analizador: va línea a línea y por
+// familias de lenguaje. Lo que no conoce se deja como está.
+// =============================================================================
+namespace nein.ui
+
+@derive(Copy, Eq)
+enum Family { None, Curly, Hash, Dashed }
+
+// Una lista de palabras entre espacios: buscar en ella cuesta menos que montar un conjunto por línea.
+const CURLY_KEYS: str = " func function return if else for while do switch case default break continue range go defer select chan map var let const type struct interface class enum extends implements import export from package new delete try catch finally throw throws async await yield static public private protected readonly abstract fn impl trait match pub use mod mut ref self this super in of typeof instanceof as is void null nil undefined true false where loop unsafe namespace using template operator sizeof goto fallthrough needs fails provide "
+const CURLY_TYPES: str = " string int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 float32 float64 bool byte rune error any number boolean object never unknown symbol bigint char short long double float usize isize i8 i16 i32 i64 u8 u16 u32 u64 f32 f64 str String Vec Option Result Promise Array Record "
+const HASH_KEYS: str = " def class return if elif else for while import from as with try except finally raise lambda yield pass None True False and or not in is async await global nonlocal del assert break continue then fi do done case esac function local export unset exit set end begin module require true false null yes no "
+const HASH_TYPES: str = " int str float bool list dict tuple set bytes object "
+const DASHED_KEYS: str = " select from where insert into values update set delete join inner left right outer full on as and or not null is in like between group by order having limit offset union all distinct create alter drop table index view primary key foreign references default constraint unique check begin commit rollback case when then else end exists returning with function local return if elseif for while do repeat until nil true false "
+const DASHED_TYPES: str = " integer int bigint smallint text varchar char boolean bool date timestamp timestamptz numeric decimal real json jsonb uuid serial bytea "
+const CURLY_NAMES: str = " go golang ts tsx typescript js jsx javascript mjs cjs java c h cpp cc hpp cs rust rs swift kotlin kt kts css scss less php dart zig json jsonc json5 proto graphql gql scala groovy vue svelte blood "
+const HASH_NAMES: str = " py python sh bash zsh fish shell yaml yml toml rb ruby dockerfile makefile mk env ini conf nix r pl perl tf hcl gitignore "
+const DASHED_NAMES: str = " sql psql lua hs haskell "
+
+fn listed(list: str, word: str) -> bool { list.contains(" $word ") }
+
+fn family_named(name: str) -> Family {
+    if name.is_empty() || name.contains(" ") { return .None }
+    if listed(CURLY_NAMES, name) { .Curly } else if listed(HASH_NAMES, name) { .Hash } else if listed(DASHED_NAMES, name) { .Dashed } else { .None }
+}
+
+/// La familia por la etiqueta de un bloque (```go) o por el nombre de un fichero.
+fn family_of(name: str) -> Family {
+    let wanted = std.text.lower(name.trim())
+    let whole = family_named(wanted)
+    if whole != .None { return whole }
+    let base = nein.home.base(wanted)
+    let named = family_named(base)
+    if named != .None { return named }
+    if base.contains(".") { family_named(nein.text.last_of(base, ".")) } else { .None }
+}
+
+/// Dónde acaba la palabra que empieza en `at`; `digits` admite que empiece por cifra.
+fn word_end(line: str, b: [u8], at: u64) -> u64 {
+    let i = at
+    while i < b.len() {
+        if b[i] < 0x80 { if is_wordy(b[i]) { i += 1; continue } else { break } }
+        let d = std.text.decode_char(line, i)
+        let c: u32 = d.c
+        if !regex.is_word_scalar(c) { break }
+        i += d.len
+    }
+    i
+}
+
+/// `inside` recuerda de una línea a la siguiente si se está dentro de un comentario de bloque.
+fn highlight(p: Painter, lang: Family, line: str, mut inside: bool) -> str {
+    if lang == .None || !p.color { return p.fg(CONCRETE, line) }
+    let b: [u8] = line
+    let out = ""
+    let at: u64 = 0
+    let n = b.len()
+    let mark: view str = if lang == .Curly { "//" } else if lang == .Hash { "#" } else { "--" }
+    while at < n {
+        let c = b[at]
+        let end = at
+        let color: view str = CONCRETE
+        if inside {
+            let shut = line.find_from("*/", at) ?? n
+            inside = shut == n
+            end = if inside { n } else { shut + 2 }
+            color = SYNTAX_COMMENT
+        } else if lang == .Curly && std.text.matches_at(line, at, "/*") { inside = true; continue }
+        // Un `#` pegado a otra cosa no abre comentario: `$#`, un color, el ancla de una URL.
+        else if std.text.matches_at(line, at, mark) && (lang != .Hash || at == 0 || is_space(b[at - 1])) { end = n; color = SYNTAX_COMMENT }
+        else if c == '"' || c == '\'' || (c == '`' && lang == .Curly) {
+            end = at + 1
+            while end < n && b[end] != c { end += if b[end] == '\\' { 2 } else { 1 } }
+            end = nein.text.least(end + 1, n)
+            while !line.is_char_boundary(end) { end += 1 }
+            color = ADDED
+        } else if std.text.is_ascii_digit(c) {
+            end = at + 1
+            while end < n && (is_wordy(b[end]) || b[end] == '.') { end += 1 }
+            color = YELLOW_DIM
+        } else {
+            end = word_end(line, b, at)
+            if end > at {
+                let word = if lang == .Dashed { std.text.lower(line[at..end].clone()) } else { line[at..end].clone() }
+                let keys: view str = if lang == .Curly { CURLY_KEYS } else if lang == .Hash { HASH_KEYS } else { DASHED_KEYS }
+                let types: view str = if lang == .Curly { CURLY_TYPES } else if lang == .Hash { HASH_TYPES } else { DASHED_TYPES }
+                if listed(keys, word) { color = YELLOW } else if listed(types, word) { color = SYNTAX_TYPE }
+            } else {
+                end = if c < 0x80 { at + 1 } else { at + std.text.decode_char(line, at).len }
+                if is_space(c) { out.push(line[at..end]); at = end; continue }
+                color = SYNTAX_PUNCT
+            }
+        }
+        out.push(p.fg(color, line[at..end].clone()))
+        at = end
+    }
+    out
+}
+
+/// Pinta una línea de un diff por su primer signo: lo añadido, lo quitado y el contexto.
+fn diff_line(p: Painter, line: str) -> str {
+    let color = if line.starts_with("+++") || line.starts_with("---") { MUTED } else if line.starts_with("@@") { FAINT } else if line.starts_with("+") { ADDED } else if line.starts_with("-") { REMOVED } else { MUTED }
+    p.fg(color, line)
+}
+
+// -----------------------------------------------------------------------------
+// FILAS DE DIFF
+// -----------------------------------------------------------------------------
+
+/// Convierte el parche unificado de un fichero en filas; sus cabeceras no lo son.
+pub fn parse_patch(patch: str) -> Vec<DiffRow> {
+    let rows: Vec<DiffRow> = []
+    let before: u64 = 0
+    let after: u64 = 0
+    let inside = false
+    for line in patch.trim_matches("\n").split("\n") {
+        if line.starts_with("@@ -") {
+            if nein.re.groups(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$", line) is .Some(g) {
+                before = std.text.parse_u64(g[1]) ?? 0
+                after = std.text.parse_u64(g[2]) ?? 0
+                inside = true
+                rows.push(DiffRow { kind: .Hunk, text: if g[3].is_empty() { "$after" } else { g[3].clone() }, line: 0 })
+                continue
+            }
+        }
+        if !inside || line.is_empty() { continue }
+        let text = line[1..].clone()
+        // Una línea quitada lleva el número que tenía; las demás, el del fichero de ahora.
+        if line.starts_with("+") { rows.push(DiffRow { kind: .Added, text, line: after }); after += 1 }
+        else if line.starts_with("-") { rows.push(DiffRow { kind: .Removed, text, line: before }); before += 1 }
+        else if line.starts_with(" ") { rows.push(DiffRow { kind: .Same, text, line: after }); after += 1; before += 1 }
+    }
+    rows
+}
+
+fn diff_row(p: Painter, row: DiffRow, width: u64) -> str {
+    if row.kind == .Hunk { return "${p.fg(FAINT, "@@ ")}${p.fg(FAINT, nein.text.truncate(row.text, nein.text.most(1, nein.text.less(width, 3))))}" }
+    let (sign, color) = match row.kind { .Added => ("+", ADDED), .Removed => ("−", REMOVED), _ => (" ", MUTED) }
+    let text = nein.text.truncate(row.text.replace("\t", "  "), nein.text.most(1, nein.text.less(width, 7)))
+    let number = if row.line == 0 { "" } else { "${row.line}" }
+    "${p.fg(FAINT, "${nein.text.pad_left(number, 4)} ")}${p.fg(color, "$sign $text")}"
+}

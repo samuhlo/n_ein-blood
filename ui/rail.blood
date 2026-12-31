@@ -1,0 +1,309 @@
+// =============================================================================
+// [UI] CARRIL
+// A la derecha de la conversación en una terminal ancha: el encargo y por dónde
+// van sus tareas, los cambios por pasos (steps.blood) y la sesión (modelo, rama,
+// contexto y cuota). En una estrecha se pliega en un resumen de dos líneas.
+// =============================================================================
+namespace nein.ui
+
+// Un cuarto de la pantalla entre estos dos anchos; lo demás es conversación.
+const NARROWEST: u64 = 32
+const WIDEST: u64 = 56
+/// Lo que separa la conversación del carril: aire, la línea vertical y más aire.
+const RAIL_GAP: u64 = 6
+/// El ancho de terminal desde el que cabe sin ahogar la conversación.
+const RAIL_FROM: u64 = 110
+const METER_CELLS: u64 = 10
+/// Las líneas de una petición larga que caben en el sitio del encargo.
+const REQUEST_LINES: u64 = 4
+const LABEL: u64 = 10
+
+/// `marked`: la línea del fichero elegido. `over`: líneas que no caben. `current`: la de la tarea en
+/// curso. `scope`: la cabecera de CAMBIOS, antes de desplazar.
+struct Rail { lines: Vec<RailLine>, marked: Option<u64>, over: u64, current: Option<u64>, scope: u64 }
+
+fn Session.rail_width(s: Session) -> u64 { nein.text.most(NARROWEST, nein.text.least(s.width / 4, WIDEST)) }
+
+fn Session.rail_shown(s: Session) -> bool { !s.rail_hidden && s.width >= RAIL_FROM }
+
+/// Lo último que se pidió, si ocupa el sitio del encargo: no hay documento, o es de uno terminado y ya se trabaja en otra cosa.
+fn Session.request_shown(s: Session) -> str { if !s.rail.job.doc || (s.rail.job.closed && s.yielded == s.rail.job.path) { s.asked.clone() } else { "" } }
+
+/// Las tareas que se enseñan: ninguna si lo que se ve es una petición.
+fn Session.tasks_shown(s: Session) -> Vec<nein.work.Task> { if s.rail.job.doc && s.request_shown().is_empty() { s.rail.job.tasks.clone() } else { [] } }
+
+/// La rama de donde se trabaja: la que se cuenta o, fuera de la carpeta de la sesión, la medida.
+fn Session.branch_name(s: Session) -> str {
+    let told = s.told("branch")
+    if told.is_empty() || !s.rail.worktree.is_empty() { s.rail.branch.clone() } else { told }
+}
+
+/// El modelo que responde, sin su proveedor, y su esfuerzo: el del enrutador o, si no hay, el de la sesión.
+fn Session.answering(s: Session) -> (str, str) {
+    let (model, thinking) = if s.route is .Some(r) { (r.0.clone(), r.1.clone()) } else { (s.stats.model.clone(), s.stats.thinking.clone()) }
+    (nein.text.last_of(model, "/"), thinking)
+}
+
+struct Quota { label: str, percent: u64, note: str }
+
+/// Lee el estado de la cuota: «ChatGPT 5h 23% (1h 5m) · sem 40%».
+fn quotas(status: str) -> Vec<Quota> {
+    let out: Vec<Quota> = []
+    for reading in status.split("│") {
+        let .Some(g) = nein.re.groups(r"^(\S+) (.*)$", reading.trim()) else { continue }
+        for window in g[2].split(" · ") {
+            if nein.re.groups(r"^(\S+) (\d+)%(?: \((.+)\))?$", window.trim()) is .Some(w) { out.push(Quota { label: "${std.text.lower(g[1])} ${w[1]}", percent: std.text.parse_u64(w[2]) ?? 0, note: w[3].clone() }) }
+        }
+    }
+    out
+}
+
+fn quota_tone(percent: u64) -> str { if percent >= 90 { REMOVED } else if percent >= 75 { YELLOW } else { MUTED } }
+
+fn Session.meter(s: Session, label: str, percent: i64, note: str) -> str {
+    let p = s.p
+    let name = p.fg(FAINT, nein.text.pad(label, nein.text.most(LABEL, nein.text.width(label))))
+    if percent < 0 { return "$name${p.fg(MUTED, "   –")}" }
+    let n = percent.to_u64()
+    let color = quota_tone(n)
+    let filled = nein.text.least(METER_CELLS, (n * METER_CELLS + 50) / 100)
+    // Sin color, lo vacío de la barra se distingue por ser más fino.
+    let empty = std.text.repeat(if p.color { "━" } else { "─" }, METER_CELLS - filled)
+    let line = "$name${p.fg(color, "${nein.text.pad_left("$n", 3)}% ")}${p.fg(color, std.text.repeat("━", filled))}${p.fg(STRUCTURE, empty)}"
+    if note.is_empty() { return line }
+    // «23h 59m» no cabe en el carril más estrecho: antes de desbordarlo pierde el espacio.
+    let fits = nein.text.width(line) + 1 + nein.text.width(note) <= s.rail_width()
+    "$line ${p.fg(FAINT, if fits { note.clone() } else { note.replace(" ", "") })}"
+}
+
+// -----------------------------------------------------------------------------
+// PLEGADO EN LÍNEAS
+// -----------------------------------------------------------------------------
+
+// Une los tramos que caben; lo demás se deja fuera por el final.
+fn Session.fit_segments(s: Session, segments: Vec<(str, str)>, width: u64) -> str {
+    let line = ""
+    let used: u64 = 0
+    for i in 0..segments.len() {
+        let size = nein.text.width(segments[i].0) + (if i > 0 { 5 } else { 0 })
+        if used + size > width { break }
+        if i > 0 { line.push(s.p.fg(FAINT, "  ·  ")) }
+        line.push(segments[i].1)
+        used += size
+    }
+    line
+}
+
+fn Session.told(s: Session, key: str) -> str { s.status.lookup(key) ?? "" }
+
+fn Session.status_line(s: Session, width: u64) -> str {
+    let p = s.p
+    let out: Vec<(str, str)> = []
+    for (key, color) in [("resume", YELLOW), ("reviewer", CONCRETE), ("jobs", MUTED)] {
+        let text = nein.text.truncate(s.told(key), width)
+        if !text.is_empty() { out.push((text.clone(), p.fg(color, text))) }
+    }
+    if !s.rail.worktree.is_empty() { let text = nein.text.truncate(s.rail.worktree, width); out.push((text.clone(), p.fg(MUTED, text))) }
+    let f = nein.work.focus(s.tasks_shown())
+    if f.total > 0 {
+        let tally = "${if s.rail.job.closed { "✓ " } else { "" }}${f.done}/${f.total}"
+        let plain = tally.clone()
+        let painted = p.fg(MUTED, tally)
+        if f.current is .Some(task) {
+            if !s.rail.job.closed {
+                let (key, title) = nein.work.parts(task.text)
+                let label = nein.text.truncate("$key $title".trim(), nein.text.most(8, nein.text.less(width, nein.text.width(tally) + 3)))
+                plain.push(" ▸ $label")
+                painted.push(" ${p.fg(YELLOW, "▸")} ${p.fg(MUTED, label)}")
+            }
+        }
+        out.push((plain, painted))
+    }
+    let faint: Vec<str> = []
+    if !s.rail.changes.is_empty() { let n = s.rail.changes.len(); faint.push(s.l("$n sin guardar", "$n unsaved")) }
+    if !s.rail.commits.is_empty() && s.rail.merged.is_empty() { let n = s.rail.commits.len(); faint.push(s.plural(n, "paso", "pasos", "step", "steps")) }
+    let (model, thinking) = s.answering()
+    if !model.is_empty() { faint.push("$model $thinking".trim()) }
+    if s.stats.context_percent >= 0 { faint.push("ctx ${s.stats.context_percent}%") }
+    for text in faint { out.push((text.clone(), p.fg(FAINT, text))) }
+    s.fit_segments(out, width)
+}
+
+fn Session.quota_line(s: Session, width: u64) -> str {
+    let p = s.p
+    let provider = ""
+    let out: Vec<(str, str)> = []
+    for q in quotas(s.told("usage")) {
+        // El proveedor se nombra en su primera ventana.
+        let parts = q.label.split(" ")
+        let label = if parts[0] == provider { parts[1].clone() } else { q.label.clone() }
+        provider = parts[0].clone()
+        let note = if q.note.is_empty() { "" } else { " ${q.note}" }
+        out.push(("$label ${q.percent}%$note", "${p.fg(FAINT, label)} ${p.fg(quota_tone(q.percent), "${q.percent}%")}${if note.is_empty() { "" } else { " ${p.fg(FAINT, q.note)}" }}"))
+    }
+    s.fit_segments(out, width)
+}
+
+/// Lo que cierra la pantalla con el carril plegado: su resumen y, si hay lecturas, la cuota.
+fn Session.status_lines(s: Session, width: u64) -> Vec<str> {
+    if s.rail_shown() { return [] }
+    [one.clone() for one in [s.status_line(width), s.quota_line(width)] if !one.is_empty()]
+}
+
+// -----------------------------------------------------------------------------
+// EL CARRIL
+// -----------------------------------------------------------------------------
+
+fn Session.session_lines(s: Session, width: u64) -> Vec<str> {
+    let p = s.p
+    let (model, thinking) = s.answering()
+    let rows: Vec<(str, str)> = [(s.l("modelo", "model"), if model.is_empty() || thinking.is_empty() { model } else { "$model · $thinking" }), (s.l("rama", "branch"), s.branch_name())]
+    if !s.rail.worktree.is_empty() { rows.push(("worktree", s.rail.worktree.clone())) }
+    let lines: Vec<str> = [heading(p, 3, s.l("SESIÓN", "SESSION")), ""]
+    for (key, value) in rows { lines.push("${p.fg(FAINT, nein.text.pad(key, LABEL))}${p.fg(MUTED, nein.text.truncate(value, width - LABEL))}") }
+    lines.push("")
+    lines.push(s.meter(s.l("contexto", "context"), s.context_shown(), ""))
+    for q in quotas(s.told("usage")) { lines.push(s.meter(q.label, q.percent.to_i64(), q.note)) }
+    let resume = s.told("resume")
+    if !resume.is_empty() { lines.push(p.fg(YELLOW, nein.text.truncate(resume, width))) }
+    // Lo que sigue por su cuenta: la revisión de la rama y los procesos de la sesión.
+    let alone = [p.fg(color, nein.text.truncate(s.told(key), width)) for (key, color) in [("reviewer", CONCRETE), ("jobs", MUTED)] if !s.told(key).is_empty()]
+    if !alone.is_empty() { lines.push(""); lines.append_move(alone) }
+    lines
+}
+
+fn Session.task_lines(s: Session, width: u64) -> (Vec<str>, Option<u64>) {
+    let p = s.p
+    let lines: Vec<str> = []
+    let focus: u64 = if s.rail.job.closed { 0 } else if nein.work.focus(s.rail.job.tasks).current is .Some(t) { t.index } else { 0 }
+    let current: Option<u64> = .None
+    for task in s.rail.job.tasks {
+        if task.state == .Dropped { continue }
+        let (key, title) = nein.work.parts(task.text)
+        let text = "$key $title".trim()
+        // Plegada, una tarea es una fila con el título cortado; desplegada, el título entero.
+        let rows: Vec<str> = if s.tasks_open { nein.text.wrap(text, width - 2) } else { [nein.text.truncate(text, width - 2)] }
+        let flipping = task.state == .Done && !s.flipped.is_empty() && task_key(task.text) == s.flipped && s.settle_step(s.flipped_at) < 3
+        let color = MUTED
+        if flipping {
+            // Recién cerrada, su marca gira al visto como la de un recibo.
+            color = CONCRETE
+            lines.push("${s.settling(s.flipped_at, "✓", "")} ${p.fg(color, rows[0])}")
+        } else if task.state == .Done { color = STRUCTURE; lines.push(p.fg(color, "✓ ${rows[0]}")) }
+        else if task.index == focus {
+            color = CONCRETE
+            current = .Some(lines.len())
+            lines.push("${p.fg(YELLOW, "▸")} ${p.fg(color, rows[0])}")
+        } else {
+            if task.state == .Waiting { color = FAINT }
+            lines.push(p.fg(color, "  ${rows[0]}"))
+        }
+        for i in 1..rows.len() { lines.push(p.fg(color, "  ${rows[i]}")) }
+    }
+    if s.tasks_open && !lines.is_empty() { lines.push(p.fg(FAINT, s.l("alt+t pliega", "alt+t folds"))) }
+    (lines, current)
+}
+
+fn Session.job_lines(s: Session, width: u64) -> Vec<str> {
+    let p = s.p
+    let request = s.request_shown()
+    let f = nein.work.focus(s.tasks_shown())
+    let tally: Vec<str> = []
+    if s.rail.job.doc && s.rail.job.closed && request.is_empty() { tally.push(s.l("✓ terminado", "✓ finished")) }
+    if f.total > 0 { tally.push(s.l("${f.done} de ${f.total}", "${f.done} of ${f.total}")) }
+    let out: Vec<str> = ["${heading(p, 1, s.l("ENCARGO", "JOB"))}${if tally.is_empty() { "" } else { p.fg(FAINT, "  ${std.text.join(tally, " · ")}") }}", ""]
+    if !request.is_empty() {
+        let said = nein.text.wrap("«$request»", width)
+        for i in 0..nein.text.least(REQUEST_LINES, said.len()) { out.push(p.fg(MUTED, if i + 1 == REQUEST_LINES && said.len() > REQUEST_LINES { nein.text.truncate("${said[i]}…", width) } else { said[i].clone() })) }
+        for line in nein.text.wrap(s.l("sin documento: es lo último que pediste", "no document: your latest request"), width) { out.push(p.fg(FAINT, line)) }
+    } else if s.rail.job.doc { for line in nein.text.wrap(s.rail.job.objective, width) { out.push(p.fg(MUTED, line)) } }
+    else { for line in nein.text.wrap(s.l("sin documento de trabajo", "no work document"), width) { out.push(p.fg(FAINT, line)) } }
+    out
+}
+
+fn Session.rail_of(s: Session, rows: u64) -> Rail {
+    let p = s.p
+    let width = s.rail_width()
+    let session = s.session_lines(width)
+    let job = s.job_lines(width)
+    let tasks: Vec<str> = []
+    let current: Option<u64> = .None
+    if !s.tasks_shown().is_empty() { let found = s.task_lines(width); tasks = found.0; current = found.1 }
+    let chosen: Option<u64> = if s.changes && s.picked < s.changes_shown().len() { .Some(s.picked) } else { .None }
+    let wanted = s.step_rows(width, STEP_ROWS, chosen).len()
+    // Reparto del alto: la sesión entera, las cabeceras, y lo que quede entre tareas y cambios.
+    let fixed = job.len() + 2 + session.len() + 2 + (if tasks.is_empty() { 0 } else { 1 })
+    let spare = nein.text.most(2, nein.text.less(rows, fixed))
+    // Si no cabe todo, los cambios ceden hasta tres filas y las tareas se quedan con el resto.
+    let file_room = nein.text.least(wanted, STEP_ROWS)
+    if file_room + tasks.len() > spare { file_room = nein.text.least(nein.text.least(file_room, nein.text.most(nein.text.least(file_room, 3), nein.text.less(spare, tasks.len()))), nein.text.most(1, spare - 1)) }
+    // Plegadas quedan al menos la tarea en curso y cuántas faltan; desplegadas se ven todas.
+    let task_room = nein.text.most(2, nein.text.less(spare, file_room))
+    if tasks.len() > task_room && !s.tasks_open {
+        let size = task_room - 1
+        let start = nein.text.least(nein.text.less(current ?? 0, size / 2), tasks.len() - size)
+        let hidden = tasks.len() - size
+        tasks = tasks.slice(start, start + size)
+        tasks.push(p.fg(FAINT, "${s.others(hidden)} · alt+t"))
+        current = .None
+    }
+    let lines: Vec<RailLine> = [RailLine { text: one.clone() } for one in job]
+    if !tasks.is_empty() {
+        lines.push(RailLine { text: "" })
+        if current is .Some(at) { current = .Some(at + lines.len()) }
+        for one in tasks { lines.push(RailLine { text: one.clone(), task: true }) }
+    }
+    let scope = lines.len() + 1
+    let said = s.scope_of()
+    lines.push(RailLine { text: "" })
+    lines.push(RailLine { text: "${heading(p, 2, s.l("CAMBIOS", "CHANGES"))}${if said.is_empty() { "" } else { p.fg(FAINT, "  $said") }}", scope: !s.rail.commits.is_empty() })
+    lines.push(RailLine { text: "" })
+    lines.append_move(s.step_rows(width, file_room, chosen))
+    lines.push(RailLine { text: "" })
+    for one in session { lines.push(RailLine { text: one.clone() }) }
+    let marked: Option<u64> = if chosen is .Some(n) { lines.find_index { one => if one.file is .Some(file) { n >= file && n < file + one.span } else { false } } } else { .None }
+    let over = nein.text.less(lines.len(), rows)
+    if over == 0 { return Rail { lines, marked, over, current, scope } }
+    // Lo que no cabe se desplaza. La primera y la última fila dicen cuánto queda fuera, y la ventana
+    // sigue al fichero elegido en la vista de cambios.
+    let top = nein.text.least(s.rail_top, over)
+    if marked is .Some(at) { top = nein.text.least(nein.text.least(nein.text.most(top, nein.text.less(at + 2, rows)), nein.text.less(at, 1)), over) }
+    lines = lines.slice(top, nein.text.least(top + rows, lines.len()))
+    marked = if marked is .Some(at) { if at >= top && at < top + rows { .Some(at - top) } else { .None } } else { .None }
+    if rows >= 3 {
+        if top > 0 { let n = top + 1; lines[0] = RailLine { text: p.fg(FAINT, s.l("↑ $n más", "↑ $n more")) } }
+        if top < over { let n = over - top + 1; lines[rows - 1] = RailLine { text: p.fg(FAINT, s.l("↓ $n más", "↓ $n more")) } }
+    }
+    Rail { lines, marked, over, current, scope }
+}
+
+/// El alto del carril: de la primera línea de la conversación a la última con contenido.
+fn Session.rail_room(s: Session) -> u64 { nein.text.less(s.viewport(), 4) }
+
+fn Session.over_rail(s: Session, x: u64) -> bool { s.rail_shown() && x > 2 + s.total() + RAIL_GAP / 2 }
+
+/// Desplaza el carril si el puntero está sobre él y no cabe entero. Dice si la rueda era suya.
+fn Session.rail_wheel(mut s: Session, x: u64, down: bool) -> bool {
+    if !s.over_rail(x) || s.too_small() { return false }
+    let over = s.rail_of(s.rail_room()).over
+    if over == 0 { return false }
+    let at = nein.text.least(s.rail_top, over)
+    s.rail_top = if down { nein.text.least(at + WHEEL_LINES, over) } else { nein.text.less(at, WHEEL_LINES) }
+    true
+}
+
+/// Despliega o pliega las tareas; con la tecla (`follow`), deja a la vista la que está en curso.
+fn Session.toggle_tasks(mut s: Session, follow: bool) {
+    if s.tasks_shown().is_empty() { s.say(.Warning, s.l("sin tareas que desplegar", "no tasks to unfold")); return }
+    if s.width < RAIL_FROM { s.say(.Warning, s.l("las tareas se ven en el carril, desde $RAIL_FROM columnas", "tasks show in the rail, from $RAIL_FROM columns")); return }
+    if s.rail_hidden {
+        // Con el carril oculto, la tecla lo trae con las tareas ya desplegadas.
+        s.rail_hidden = false
+        s.tasks_open = false
+        s.measure()
+    }
+    s.tasks_open = !s.tasks_open
+    s.rail_top = 0
+    let r = s.rail_of(s.rail_room())
+    if follow && s.tasks_open { if r.current is .Some(at) { s.rail_top = nein.text.least(nein.text.less(at, s.rail_room() / 2), r.over) } }
+}

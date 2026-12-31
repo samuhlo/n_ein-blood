@@ -1,0 +1,840 @@
+// =============================================================================
+// [CORE] ESTADO DE LA SESIÓN
+// La conversación es una lista de entradas (lo que escribe la persona, texto y
+// razonamiento, recibos y avisos) que crece con los eventos del motor. Nada de
+// esto toca la terminal ni el disco: entra un evento o una tecla, cambia el
+// estado y lo que haya que pedir fuera queda apuntado en `asks_out`.
+// =============================================================================
+namespace nein.ui
+
+pub struct Key { pub name: str, pub text: str }
+
+@derive(Copy, Eq)
+pub enum EntryKind { User, Text, Thinking, Tool, Note, Close }
+
+pub struct Entry {
+    kind: EntryKind
+    text: str = ""
+    /// Texto y razonamiento: a qué mensaje y bloque pertenecen, para completarlos por trozos.
+    message: i64 = -1
+    block: i64 = -1
+    id: str = ""
+    tool: str = ""
+    args: std.json.Value = .Null
+    details: std.json.Value = .Null
+    done: bool = false
+    failed: bool = false
+    ran: bool = false
+    output: str = ""
+    /// Enseña la salida del recibo, y `spread` abre la racha de recibos que este encabeza.
+    open: bool = false
+    spread: bool = false
+    began: i64 = 0
+    lasted: i64 = 0
+    /// Cuándo terminó la herramienta en esta sesión; cero en un recibo reanudado, que no se anima.
+    ended: i64 = 0
+    /// Cuánto del texto que llega se ha enseñado ya.
+    seen: u64 = 0
+    /// Cambia con cada modificación: invalida las líneas ya pintadas.
+    rev: u64 = 0
+    level: nein.engine.Level = .Info
+    /// Cierre de turno: segundos, herramientas y contexto, que llega con la medida siguiente.
+    took: u64 = 0
+    used: u64 = 0
+    context: i64 = -1
+    pending: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum Phase { Idle, Thinking, Writing, Running, Retrying }
+
+/// `Full` anima las transiciones, `Calm` solo gira la pala despacio y `Off` no mueve nada.
+@derive(Copy, Eq)
+pub enum Motion { Full, Calm, Off }
+
+/// `from`: el nombre que tenía, si se movió.
+@derive(Eq)
+pub struct Change { pub path: str, pub from: str = "", pub added: u64, pub removed: u64 }
+
+/// Un commit con lo que cambió en él; `when`, en milisegundos.
+@derive(Eq)
+pub struct Commit { pub id: str, pub title: str, pub when: i64, pub changes: Vec<Change> }
+
+/// El encargo que se enseña: el de un documento, abierto o terminado.
+pub struct Job { pub doc: bool = false, pub path: str = "", pub closed: bool = false, pub objective: str = "", pub tasks: Vec<nein.work.Task> = [] }
+
+/// Lo que el carril enseña y no llega por eventos. `worktree` solo se nombra si no es el principal.
+pub struct Survey {
+    pub job: Job = Job {}
+    /// Lo que el árbol lleva sin commit.
+    pub changes: Vec<Change> = []
+    /// Los commits de la rama, el más reciente primero; o los últimos que entraron en la principal.
+    pub commits: Vec<Commit> = []
+    /// La rama principal que ya los tiene, o vacío si todavía son solo de esta.
+    pub merged: str = ""
+    pub branch: str = ""
+    pub root: str = ""
+    pub worktree: str = ""
+}
+
+@derive(Copy, Eq)
+pub enum RowKind { Hunk, Same, Added, Removed }
+
+pub struct DiffRow { pub kind: RowKind, pub text: str, pub line: u64 }
+
+/// Lo que la sesión pide al mundo.
+pub enum Effect {
+    Prompt { text: str, steer: bool }
+    /// Una tecla que vale por una orden: no se escribe en la conversación.
+    Order(str)
+    Abort
+    Answer { id: u64, answer: nein.engine.Answer }
+    NewSession
+    Open(str)
+    Compact
+    /// El modelo de esta conversación.
+    Model { id: str, thinking: str }
+    /// Los modelos guardados, enteros.
+    SaveModels(nein.settings.Models)
+    /// Mide el proyecto donde se trabaja, siguiendo las rutas visitadas a otro worktree.
+    Survey { current: str, visited: Vec<str> }
+    Diff { root: str, path: str, from: str, commit: str }
+    Files
+    Sessions
+    SaveHide(bool)
+    SaveMotion(Motion)
+    Copy(str)
+    Notify(str)
+    /// Abre el fichero en $EDITOR con la terminal cedida.
+    Edit { path: str, line: u64 }
+    /// Cierra el motor; la interfaz se va cuando termine.
+    Quit
+    Leave
+}
+
+pub struct Options {
+    pub project: str
+    pub user: str = ""
+    pub channel: str
+    pub lang: str = "es"
+    pub motion: Motion = .Full
+    pub hide_thinking: bool = false
+    /// La sesión se abrió sobre una ya guardada: su historia llega enseguida.
+    pub resumed: bool = false
+    pub mouse: bool = true
+    pub notifications: bool = true
+    /// Fichero al que va lo copiado cuando la terminal no deja pasar su portapapeles.
+    pub copy_to: str = ""
+}
+
+pub struct Toast { level: nein.engine.Level = .Info, text: str = "", at: i64 = 0, lasts: i64 = 0 }
+
+struct Kept { rev: u64, width: u64, style: u64, fold: u64, lines: Vec<str> }
+
+/// El principio ya compuesto de una respuesta que sigue llegando.
+struct Stream { entry: u64, width: u64, style: u64, dim: bool, source: str, lines: Vec<str> }
+
+pub struct Session {
+    pub o: Options
+    pub p: Painter
+    pub now: i64
+    pub out: Vec<Effect> = []
+    pub width: u64 = 0
+    pub height: u64 = 0
+    pub entries: Vec<Entry> = []
+    /// El mensaje del asistente que está llegando.
+    message: i64 = 0
+    tools: Vec<(str, u64)> = []
+    pub status: Map<str, str> = Map.new()
+    pub editor: Editor = Editor {}
+    pub commands: Vec<nein.engine.Command> = []
+    /// Lo que espera en el motor, lo encolado desde aquí tal como se escribió y los encargos que faltan por volver.
+    pub queue: Vec<str> = []
+    sent: Vec<str> = []
+    /// Lo enviado antes de que llegara la conversación guardada: entra detrás de ella.
+    early: Vec<str> = []
+    echo: u64 = 0
+    pub rail: Survey = Survey {}
+    pub stats: nein.engine.Stats = nein.engine.Stats {}
+    /// Lo último que se pidió, y el documento terminado que ya le cedió el sitio en el carril.
+    asked: str = ""
+    yielded: str = ""
+    /// Se pidió con el encargo ya terminado: si trae ediciones, es otro.
+    anew: bool = false
+    route: Option<(str, str, str)> = .None
+    rail_hidden: bool = false
+    /// Líneas que se ha desplazado el carril, y si sus tareas están desplegadas.
+    rail_top: u64 = 0
+    tasks_open: bool = false
+    /// Si los pasos de CAMBIOS están abiertos, y los que van al revés que los demás.
+    steps_open: bool = false
+    turned: Set<str> = Set.new()
+    workplace: str = ""
+    visited: Vec<str> = []
+    hide_thinking: bool = false
+    unfolded: bool = false
+    /// Cambia al ocultar el razonamiento o desplegar todos los recibos: repinta lo ya pintado.
+    style: u64 = 0
+    pub models: Option<ModelsView> = .None
+    pub catalog: Vec<nein.catalog.Model> = []
+    pub settings: nein.settings.Models = nein.settings.Models {}
+    /// Por qué no se pueden editar los ajustes guardados.
+    pub broken: str = ""
+    picker: Option<Picker> = .None
+    search: Option<Search> = .None
+    help: bool = false
+    help_top: u64 = 0
+    changes: bool = false
+    picked: u64 = 0
+    diff_path: str = ""
+    diff_commit: str = ""
+    diff_rows: Vec<DiffRow> = []
+    line: u64 = 0
+    pub asks: Vec<Ask> = []
+    /// Líneas que quedan por debajo de lo que se ve: cero sigue el final.
+    scroll: u64 = 0
+    /// El foco en los bloques, y la entrada elegida.
+    focus: bool = false
+    selected: u64 = 0
+    marking: Option<Marking> = .None
+    kept: Vec<Option<Kept>> = []
+    streams: Vec<Stream> = []
+    pub phase: Phase = .Idle
+    since: i64 = 0
+    turn_at: u64 = 0
+    turn_failed: bool = false
+    turn_output: u64 = 0
+    activity: str = ""
+    opened: i64 = 0
+    unfocused: bool = false
+    /// Algo terminó sin que se mirase.
+    attention: bool = false
+    pub motion: Motion = .Full
+    toast: Toast = Toast {}
+    /// Hasta cuándo hay alguna transición en marcha.
+    until: i64 = 0
+    /// Cuándo se enseñó el último trozo del texto que llega.
+    revealed: i64 = 0
+    meter_from: i64 = 0
+    meter_at: i64 = 0
+    flipped: str = ""
+    flipped_at: i64 = 0
+    /// Cuándo cambió el modo de permisos; cero si sigue el de apertura.
+    mode_at: i64 = 0
+    stopping: bool = false
+    pub compacting: bool = false
+    pub closing: bool = false
+    pub exited: bool = false
+    /// Desde cuándo se espera una conversación guardada; cero si no se espera ninguna.
+    pub recovering: i64 = 0
+    loaded: bool = false
+    replaying: bool = false
+    armed: i64 = 0
+    surveying: bool = false
+    /// El proyecto ya se midió alguna vez.
+    known: bool = false
+    stale: bool = false
+    /// Se pidió la lista de sesiones para elegir una.
+    choosing: bool = false
+}
+
+// La segunda pulsación de ctrl+c solo sale si llega antes.
+const LEAVE_WINDOW_MS: i64 = 2_000
+
+/// El texto en el idioma de la interfaz.
+pub fn Session.l(s: Session, es: str, en: str) -> str { if s.o.lang == "en" { en.clone() } else { es.clone() } }
+
+pub fn Session.working(s: Session) -> bool { s.phase != .Idle }
+
+pub fn Session.ask_out(mut s: Session, move e: Effect) { s.out.push(move e) }
+
+/// Lo primero que hace falta saber.
+pub fn Session.start(mut s: Session) {
+    s.workplace = s.o.project.clone()
+    s.hide_thinking = s.o.hide_thinking
+    s.motion = s.o.motion
+    if s.o.resumed && s.recovering == 0 { s.recovering = s.now }
+    s.measure()
+}
+
+pub fn Session.resize(mut s: Session, width: u64, height: u64) {
+    s.width = width
+    s.height = height
+    if s.opened == 0 { s.opened = s.now }
+}
+
+/// Vuelve a medir el carril; si ya hay una medida en marcha, se repite al terminar.
+pub fn Session.measure(mut s: Session) {
+    if s.surveying { s.stale = true; return }
+    s.surveying = true
+    let visited = std.mem.take(mut s.visited)
+    s.ask_out(.Survey { current: s.workplace.clone(), visited })
+}
+
+pub fn Session.surveyed(mut s: Session, move found: Survey) {
+    s.surveying = false
+    let old = std.mem.replace(mut s.rail, move found)
+    s.known = true
+    s.workplace = if s.rail.root.is_empty() { s.o.project.clone() } else { s.rail.root.clone() }
+    // Con un encargo abierto, lo pedido es parte de él.
+    if !s.rail.job.closed { s.yielded = ""; s.anew = false }
+    s.ease_tasks(old)
+    if s.stale { s.stale = false; s.measure() }
+    if !s.changes { return }
+    // La lista pudo cambiar: se sigue en el mismo fichero si sigue ahí, y su diff se recarga.
+    let list = s.changes_shown()
+    let exact = list.find_index { one => one.path == s.diff_path && one.commit == s.diff_commit }
+    let same = if exact.is_some() { exact } else { list.find_index { one => one.path == s.diff_path } }
+    s.picked = same ?? nein.text.least(s.picked, nein.text.less(list.len(), 1))
+    if list.is_empty() { s.changes = false } else { s.load_diff() }
+}
+
+pub fn Session.measured(mut s: Session, move stats: nein.engine.Stats) {
+    let old = std.mem.replace(mut s.stats, move stats)
+    s.ease_meter(old.context_percent)
+    s.close_with(s.stats.context_percent)
+}
+
+// -----------------------------------------------------------------------------
+// EVENTOS DEL MOTOR
+// -----------------------------------------------------------------------------
+
+/// Quien lee más arriba no se mueve cuando llega algo nuevo o el texto ocupa otra línea.
+pub fn Session.receive(mut s: Session, move e: nein.engine.Event) {
+    if s.scroll == 0 { s.apply(move e); return }
+    let before = s.body_lines()
+    s.apply(move e)
+    s.hold(before)
+}
+
+fn Session.hold(mut s: Session, before: u64) {
+    if s.scroll > 0 { s.scroll = nein.text.less(s.scroll + s.body_lines(), before) }
+}
+
+fn Session.replay(mut s: Session, move events: Vec<nein.engine.Event>) {
+    // La historia se pinta ya asentada: nada de lo que trae acaba de ocurrir.
+    s.replaying = true
+    for one in move events { s.apply(one) }
+    s.replaying = false
+    s.rest()
+    s.echo = 0
+    s.sent = []
+    s.scroll = 0
+    s.measure()
+}
+
+fn Session.add(mut s: Session, move e: Entry) -> u64 {
+    s.entries.push(move e)
+    s.kept.push(.None)
+    s.entries.len() - 1
+}
+
+/// Apunta la última petición; un comando de la sesión no lo es, una skill sí.
+fn Session.heed(mut s: Session, text: str) {
+    if text.starts_with("/") && !text.starts_with("/skill:") { return }
+    s.asked = nein.text.one_line(nein.text.clean(text))
+    s.anew = !s.replaying && (!s.known || s.rail.job.closed)
+}
+
+pub fn Session.note(mut s: Session, level: nein.engine.Level, text: str) { let _ = s.add(Entry { kind: .Note, level, text: text.clone() }) }
+
+/// La entrada del bloque que llega, nueva si es su primer trozo.
+fn Session.piece(mut s: Session, kind: EntryKind, block: u64) -> u64 {
+    let at = s.entries.len()
+    while at > 0 {
+        at -= 1
+        if s.entries[at].kind == .User { break }
+        let same = (s.entries[at].kind == .Text || s.entries[at].kind == .Thinking) && s.entries[at].message == s.message && s.entries[at].block == block.to_i64()
+        if same { s.entries[at].kind = kind; s.entries[at].rev += 1; return at }
+    }
+    s.add(Entry { kind, message: s.message, block: block.to_i64() })
+}
+
+fn thousands(count: u64) -> str { if count < 1000 { "$count" } else { "${count / 1000}k" } }
+
+fn Session.seconds(s: Session, total: u64) -> str { if total < 60 { "$total s" } else { "${total / 60} min ${total % 60} s" } }
+
+fn Session.apply(mut s: Session, move e: nein.engine.Event) {
+    match move e {
+        .User(text) => {
+            // El encargo propio ya está en pantalla; lo de la cola entra ahora, tal como se escribió.
+            if s.echo > 0 { s.echo -= 1 } else {
+                let shown = s.sent.try_remove(0) ?? text.clone()
+                let _ = s.add(Entry { kind: .User, text: shown.clone() })
+                s.heed(shown)
+            }
+        }
+        .Route { model, thinking, job } => s.route = .Some((model, thinking, job))
+        .Queue(list) => s.queue = list
+        .Text { block, text } => {
+            let at = s.piece(.Text, block)
+            s.entries[at].text.push(text)
+            if s.working() { s.phase = .Writing }
+        }
+        .Thinking { block, text } => { let at = s.piece(.Thinking, block); s.entries[at].text.push(text) }
+        .Message { blocks, stop, error } => s.finish_message(blocks, stop, error)
+        .Retrying { attempt, max, delay_ms, error } => {
+            let wait = s.seconds((delay_ms + 500) / 1000)
+            let said = s.l("reintento $attempt de $max en $wait: $error", "retry $attempt of $max in $wait: $error")
+            // El fallo que se reintenta ya está dicho: su aviso de error cede el sitio.
+            let n = s.entries.len()
+            if n > 0 && s.entries[n - 1].kind == .Note && s.entries[n - 1].level == .Error && s.entries[n - 1].text == error {
+                s.entries[n - 1].level = .Info
+                s.entries[n - 1].text = said
+                s.entries[n - 1].rev += 1
+            } else { s.note(.Info, said) }
+            if s.working() { s.phase = .Retrying }
+        }
+        .Retried { success, error } => if !success { s.note(.Error, s.l("reintentos agotados: $error", "retries exhausted: $error")) }
+        .Compacting => s.compacting = true
+        .Compacted { aborted, error, before, after } => {
+            s.compacting = false
+            if !error.is_empty() && !aborted { s.note(.Error, s.l("no se pudo compactar: $error", "could not compact: $error")) }
+            else if aborted { s.note(.Info, s.l("compactación cancelada", "compaction cancelled")) }
+            else { s.note(.Info, s.l("contexto compactado: ${thousands(before)} → ${thousands(after)} tokens", "context compacted: ${thousands(before)} → ${thousands(after)} tokens")) }
+            s.measure()
+        }
+        .ToolStart { id, name, args } => {
+            let parsed = nein.js.parse(args)
+            let at = s.entries.len()
+            s.tools.retain { one => one.0 != id }
+            s.tools.push((id.clone(), at))
+            for place in places_of(name, parsed, s.o.project, s.o.user) { s.visited.push(place.clone()) }
+            // Apuntar algo en los documentos de trabajo no es empezar otro encargo.
+            if s.anew && s.rail.job.closed && (name == "edit" || name == "write") && !raw_path(parsed).contains("docs/work/") { s.yielded = s.rail.job.path.clone() }
+            if s.working() { s.phase = .Running; s.activity = activity_of(name, parsed) }
+            let _ = s.add(Entry { kind: .Tool, id, tool: name, args: parsed, began: s.now })
+        }
+        .ToolEnd { id, name, output, details, failed, ran } => s.finish_tool(id, name, output, details, failed, ran)
+        .Question(q) => {
+            let title = if nein.ask.step_of(q.title) is .Some((_, _, asked)) { asked } else { q.title.clone() }
+            s.open_ask(q)
+            let line = nein.text.one_line(title)
+            s.alert(s.l("ein pregunta · $line", "ein asks · $line"))
+        }
+        .Withdrawn(id) => s.drop_asks { ask => ask.id == id }
+        .Notice { level, text } => s.note(level, text)
+        .Status { key, text } => {
+            // El primero no es un cambio: solo gira el que sustituye a otro.
+            if key == "mode" && s.status.contains(key) && (s.status.lookup(key) ?? "") != text { s.mode_at = s.now; s.animate(TURN_MS) }
+            if text.is_empty() { let _ = s.status.shift_remove(key) } else { s.status.insert(key, text) }
+        }
+        .Settled { aborted } => s.settle(aborted)
+        .Stats(stats) => s.measured(stats)
+        .Commands(list) => { s.commands = list; s.offer() }
+        .Models(list) => s.catalog = list
+        .History { stats, events } => {
+            // BLINDAJE -> Lo escrito antes de que el motor abriera una sesión nueva no se borra al llegar su historia vacía.
+            if events.is_empty() && !s.loaded && !s.o.resumed { s.loaded = true; s.measured(stats); return }
+            s.reset()
+            s.loaded = true
+            s.measured(stats)
+            s.replay(events)
+            s.recovered()
+        }
+        .Exited(error) => {
+            s.rest()
+            s.asks = []
+            s.queue = []
+            s.compacting = false
+            s.exited = true
+            s.closing = true
+            if !error.is_empty() { s.note(.Error, error) }
+            s.ask_out(.Leave)
+        }
+    }
+}
+
+/// Ya no se espera ninguna conversación: lo enviado entretanto entra en la que haya.
+fn Session.recovered(mut s: Session) {
+    s.recovering = 0
+    // GUARD -> En una sesión que se cierra no se abre un turno.
+    if s.closing { return }
+    for prompt in std.mem.take(mut s.early) { s.send(prompt) }
+}
+
+fn Session.finish_message(mut s: Session, blocks: Vec<nein.responses.Block>, stop: str, error: str) {
+    // El contenido definitivo manda sobre lo acumulado; un bloque vacío no deja hueco.
+    for b in blocks {
+        if b.text.trim().is_empty() { continue }
+        let at = s.piece(if b.thinking { .Thinking } else { .Text }, b.index)
+        s.entries[at].text = b.text.clone()
+    }
+    s.message += 1
+    s.turn_failed = stop == "error"
+    if s.turn_failed {
+        let reason = if error.is_empty() { s.l("falló", "failed") } else { error.clone() }
+        s.note(.Error, reason)
+        if reason.contains("nein login") { s.note(.Warning, s.l("abre otra terminal, escribe nein login y reenvía aquí tu mensaje", "open another terminal, type nein login and resend your message here")) }
+        if reason.contains("usage_limit") { s.note(.Warning, s.l("tu consumo y tus límites: https://chatgpt.com/settings/usage", "your usage and limits: https://chatgpt.com/settings/usage")) }
+    }
+    if s.working() { s.phase = .Thinking }
+}
+
+fn Session.finish_tool(mut s: Session, id: str, name: str, output: str, details: str, failed: bool, ran: bool) {
+    let found = s.tools.find_index { one => one.0 == id }
+    let at = if found is .Some(i) { s.tools[i].1 } else { s.add(Entry { kind: .Tool, id: id.clone(), tool: name.clone() }) }
+    s.tools.retain { one => one.0 != id }
+    s.entries[at].done = true
+    s.entries[at].failed = failed
+    s.entries[at].ran = ran
+    s.entries[at].output = output.clone()
+    s.entries[at].details = nein.js.parse(details)
+    if s.entries[at].began > 0 { s.entries[at].lasted = s.now - s.entries[at].began }
+    if !s.replaying { s.entries[at].ended = s.now; s.animate(SETTLE_MS) }
+    s.entries[at].rev += 1
+    if s.working() { s.phase = .Thinking }
+    // Una pregunta que era de esta herramienta ya no espera respuesta.
+    s.drop_asks { ask => ask.tool == id }
+    // La herramienta puede haber tocado el árbol o el documento de trabajo.
+    if !s.replaying { s.measure() }
+}
+
+fn Session.settle(mut s: Session, aborted: bool) {
+    if aborted { s.note(.Info, s.l("interrumpido", "interrupted")) } else if s.working() && !s.turn_failed { s.close_turn(); s.close_with(s.stats.context_percent) }
+    s.rest()
+    s.echo = 0
+    // Quien interrumpe está mirando: no hay de qué avisarle.
+    if !aborted && s.unfocused { s.attention = true; s.alert(s.l("ein ha terminado", "ein is done")) }
+    s.measure()
+}
+
+fn Session.rest(mut s: Session) {
+    s.phase = .Idle
+    s.stopping = false
+}
+
+/// Deja la línea que cierra el turno; el contexto llega con la medida que se pide al asentarse.
+fn Session.close_turn(mut s: Session) {
+    let used: u64 = 0
+    for i in s.turn_at..s.entries.len() { if s.entries[i].kind == .Tool { used += 1 } }
+    let took = if s.now > s.since { (s.now - s.since).to_u64() / 1000 } else { 0 }
+    let _ = s.add(Entry { kind: .Close, took, used, pending: true })
+}
+
+fn Session.close_with(mut s: Session, percent: i64) {
+    let n = s.entries.len()
+    if n == 0 || s.entries[n - 1].kind != .Close || !s.entries[n - 1].pending { return }
+    s.entries[n - 1].pending = false
+    s.entries[n - 1].context = percent
+    s.entries[n - 1].rev += 1
+}
+
+// -----------------------------------------------------------------------------
+// TURNOS
+// -----------------------------------------------------------------------------
+
+/// Envía lo escrito: abre un turno, o espera al que hay o a la conversación que se recupera.
+fn Session.send(mut s: Session, prompt: str) {
+    if s.recovering > 0 { s.early.push(prompt.clone()); return }
+    if !s.working() { s.start_turn(prompt); return }
+    s.sent.push(prompt.clone())
+    s.ask_out(.Prompt { text: prompt.clone(), steer: true })
+}
+
+pub fn Session.start_turn(mut s: Session, prompt: str) {
+    s.turn_at = s.entries.len()
+    s.turn_failed = false
+    s.turn_output = s.stats.output
+    let _ = s.add(Entry { kind: .User, text: prompt.clone() })
+    s.heed(prompt)
+    s.echo += 1
+    s.phase = .Thinking
+    s.since = s.now
+    s.ask_out(.Prompt { text: prompt.clone(), steer: false })
+}
+
+/// Lo enviado era una orden que ya se atendió: no abre turno ni vuelve como eco.
+pub fn Session.handled(mut s: Session) {
+    s.rest()
+    s.echo = nein.text.less(s.echo, 1)
+}
+
+/// Deja la interfaz como recién abierta: es otra conversación.
+fn Session.reset(mut s: Session) {
+    s.entries = []
+    s.kept = []
+    s.streams = []
+    s.message = 0
+    s.turn_at = 0
+    s.echo = 0
+    s.scroll = 0
+    s.tools = []
+    s.queue = []
+    s.sent = []
+    s.asked = ""
+    s.yielded = ""
+    s.anew = false
+    s.asks = []
+    s.route = .None
+    s.workplace = s.o.project.clone()
+    s.visited = []
+    s.focus = false
+    s.changes = false
+    s.help = false
+    s.models = .None
+    s.picker = .None
+    s.search = .None
+    s.marking = .None
+}
+
+// -----------------------------------------------------------------------------
+// CAPAS
+// -----------------------------------------------------------------------------
+
+/// Quién recibe las teclas. Una pregunta va siempre primero; la vista de debajo sigue abierta.
+@derive(Copy, Eq)
+enum Layer { None, Ask, Search, Models, Picker, Help, Changes }
+
+/// La vista abierta: ocupa el sitio de la conversación.
+fn Session.view(s: Session) -> Layer {
+    if s.models.is_some() { return .Models }
+    if s.picker.is_some() { return .Picker }
+    if s.help { return .Help }
+    if s.changes { .Changes } else { .None }
+}
+
+fn Session.top(s: Session) -> Layer {
+    if !s.asks.is_empty() { return .Ask }
+    if s.search.is_some() { .Search } else { s.view() }
+}
+
+fn Session.asking(s: Session) -> bool { !s.asks.is_empty() && !s.closing }
+
+fn Session.editing(s: Session) -> bool { s.top() == .None && !s.focus && !s.closing }
+
+// -----------------------------------------------------------------------------
+// TECLAS, PEGADO Y RATÓN
+// -----------------------------------------------------------------------------
+
+pub fn Session.key(mut s: Session, k: Key) {
+    // Una tecla a medio arrastre abandona la selección.
+    s.marking = .None
+    if k.name == "ctrl+c" { s.leave(); return }
+    if k.name == "ctrl+d" && s.editor.value().is_empty() { s.quit(); return }
+    if s.closing { return }
+    match s.top() {
+        .Ask => s.ask_key(k)
+        .Search => s.search_key(k)
+        .Models => s.models_key(k)
+        .Picker => s.picker_key(k)
+        .Help => s.help_key(k)
+        .Changes => s.changes_key(k)
+        .None => {
+            if s.scroll_key(k.name) || s.session_key(k.name) { return }
+            if s.focus { s.focus_key(k.name) } else { s.editor_key(k) }
+        }
+    }
+}
+
+/// Las teclas que valen en toda la sesión. Dice si la tecla era una de ellas.
+fn Session.session_key(mut s: Session, name: str) -> bool {
+    match name {
+        "alt+k" => s.open_palette()
+        "alt+t" => s.toggle_tasks(true)
+        "alt+c" => s.toggle_steps()
+        // Se busca en la conversación: con una vista delante no hay conversación que marcar.
+        "ctrl+f" => if s.view() == .None { s.search = .Some(Search {}); s.focus = false }
+        "f1" => s.open_help()
+        // También con ein trabajando: el modo nuevo vale desde su próxima acción.
+        "alt+p" => s.ask_out(.Order("/permisos"))
+        "shift+tab" => s.ask_out(.Order("/permisos siguiente"))
+        "ctrl+b" => if s.width >= RAIL_FROM {
+            s.rail_hidden = !s.rail_hidden
+            if !s.rail_hidden { s.measure() }
+        }
+        "ctrl+t" => {
+            s.hide_thinking = !s.hide_thinking
+            s.restyle()
+            s.ask_out(.SaveHide(s.hide_thinking))
+        }
+        "ctrl+o" => { s.unfolded = !s.unfolded; s.restyle() }
+        "tab" => {
+            // Con una lista abierta bajo el editor, tab es suyo: completa lo elegido.
+            if s.editor.menu.is_some() && !s.focus && !s.changes { return false }
+            s.turn_focus()
+        }
+        _ => return false
+    }
+    true
+}
+
+fn Session.open_help(mut s: Session) {
+    s.help = true
+    s.help_top = 0
+}
+
+fn Session.restyle(mut s: Session) {
+    s.style += 1
+    s.scroll = nein.text.least(s.scroll, s.max_scroll())
+}
+
+// El foco da la vuelta: editor, bloques, cambios y otra vez el editor.
+fn Session.turn_focus(mut s: Session) {
+    let list = s.stops()
+    if s.changes { s.changes = false }
+    else if !s.focus && !list.is_empty() {
+        s.focus = true
+        s.selected = list[list.len() - 1]
+        s.reveal()
+    } else if !s.changes_shown().is_empty() { s.open_changes(s.picked) }
+    else { s.focus = false }
+}
+
+fn Session.focus_key(mut s: Session, name: str) {
+    let list = s.stops()
+    if list.is_empty() { s.focus = false; return }
+    s.selected = s.anchored()
+    let at = list.find_index({ one => one == s.selected }) ?? 0
+    let last = list.len() - 1
+    let to: Option<u64> = match name {
+        "j" | "down" => .Some(nein.text.least(at + 1, last))
+        "k" | "up" => .Some(nein.text.less(at, 1))
+        "g" => .Some(0)
+        "G" => .Some(last)
+        _ => .None
+    }
+    if to is .Some(next) { s.selected = list[next]; s.reveal(); return }
+    match name {
+        "esc" => s.focus = false
+        "?" => s.open_help()
+        "[" => s.jump_turn(false)
+        "]" => s.jump_turn(true)
+        "y" => { let text = s.copyable(s.selected); s.yank(text, s.nothing_to_copy()) }
+        "c" => s.yank(code_of(s.entries[s.selected].text), s.l("sin código que copiar", "no code to copy"))
+        "enter" => if s.entries[s.selected].kind == .Tool { s.unfold(s.selected); s.reveal() }
+        "left" | "h" => if s.fold_run(s.selected) is .Some(head) { s.selected = head; s.reveal() }
+        _ => ()
+    }
+}
+
+/// Una racha plegada se abre; un recibo suelto enseña o guarda su salida.
+fn Session.unfold(mut s: Session, index: u64) {
+    if s.spread_run(index) { return }
+    s.entries[index].open = !s.entries[index].open
+    s.entries[index].rev += 1
+}
+
+/// Las teclas que desplazan la conversación. Dice si la tecla era una de ellas.
+fn Session.scroll_key(mut s: Session, name: str) -> bool {
+    match name {
+        "pgup" => { let half = nein.text.most(1, s.room() / 2); s.scroll_up(half) }
+        "pgdown" => { let half = nein.text.most(1, s.room() / 2); s.scroll_down(half) }
+        // Para teclados sin re pág: las flechas solas son del editor.
+        "shift+up" | "alt+up" => s.scroll_up(WHEEL_LINES)
+        "shift+down" | "alt+down" => s.scroll_down(WHEEL_LINES)
+        "end" => s.scroll = 0
+        "home" => s.scroll = s.max_scroll()
+        "ctrl+up" => s.jump_turn(false)
+        "ctrl+down" => s.jump_turn(true)
+        _ => return false
+    }
+    true
+}
+
+pub fn Session.paste(mut s: Session, text: str) {
+    if s.closing { return }
+    match s.top() {
+        .Ask => s.ask_paste(text)
+        .Search => s.find_text("${if s.search is .Some(q) { q.query.clone() } else { "" }}${nein.text.one_line(text)}")
+        .Models => s.models_paste(text)
+        .Picker => s.picker_filter(nein.text.one_line(text))
+        .None => if !s.focus { s.editor_paste(text) }
+        _ => ()
+    }
+}
+
+/// Un paso de rueda: hacia arriba o hacia abajo.
+pub fn Session.wheel(mut s: Session, x: u64, down: bool) {
+    // Sobre el carril la rueda es suya si tiene algo que desplazar.
+    if s.closing || s.rail_wheel(x, down) { return }
+    match s.top() {
+        .Models => s.models_key(Key { name: if down { "down" } else { "up" }, text: "" })
+        .Picker => s.picker_move(if down { 1 } else { -1 })
+        .Help => s.scroll_help(if down { 3 } else { -3 })
+        .Changes => for _ in 0..WHEEL_LINES { s.move_line(down) }
+        _ => if down { s.scroll_down(WHEEL_LINES) } else { s.scroll_up(WHEEL_LINES) }
+    }
+}
+
+/// La terminal avisa de si la interfaz tiene el foco.
+pub fn Session.focused(mut s: Session, on: bool) {
+    s.unfocused = !on
+    if on { s.attention = false }
+}
+
+// -----------------------------------------------------------------------------
+// AVISOS Y COPIAR
+// -----------------------------------------------------------------------------
+
+/// Deja un aviso pasajero; el anterior cede el sitio.
+pub fn Session.say(mut s: Session, level: nein.engine.Level, text: str) { s.say_for(level, text, 4_000) }
+
+fn Session.say_for(mut s: Session, level: nein.engine.Level, text: str, lasts: i64) { s.toast = Toast { level, text: text.clone(), at: s.now, lasts } }
+
+/// Avisa por la terminal de algo que pide volver, si la interfaz no tiene el foco.
+fn Session.alert(mut s: Session, what: str) { if s.unfocused && s.o.notifications && !s.replaying { s.ask_out(.Notify("${s.name()}: $what")) } }
+
+fn Session.name(s: Session) -> str { "n_ein · ${nein.text.clean(nein.home.base(s.o.project))}" }
+
+/// El título de la pestaña: trabaja (`▸`), pregunta (`?`) o terminó sin que se mirase (`✓`).
+pub fn Session.title(s: Session) -> str {
+    if s.asking() { return "? ${s.name()}" }
+    if s.working() { return "▸ ${s.name()} · ${s.doing()}" }
+    if s.attention { "✓ ${s.name()}" } else { s.name() }
+}
+
+/// Lo que hace ein ahora, en una palabra.
+fn Session.doing(s: Session) -> str {
+    match s.phase {
+        .Idle => ""
+        .Thinking => "thinking"
+        .Writing => "writing"
+        .Running => s.activity.clone()
+        .Retrying => s.l("reintentando", "retrying")
+    }
+}
+
+fn Session.plural(s: Session, n: u64, es: str, ess: str, en: str, ens: str) -> str { if s.o.lang == "en" { nein.text.plural(n, en, ens) } else { nein.text.plural(n, es, ess) } }
+
+fn Session.lines_word(s: Session, n: u64) -> str { s.plural(n, "línea", "líneas", "line", "lines") }
+
+fn Session.nothing_to_copy(s: Session) -> str { s.l("nada que copiar", "nothing to copy") }
+
+/// Copia un texto y lo dice; con nada que copiar dice eso.
+fn Session.yank(mut s: Session, text: str, nothing: str) {
+    if text.is_empty() { s.say(.Warning, nothing); return }
+    let lines = s.lines_word(text.split("\n").len())
+    s.say(.Info, if s.o.copy_to.is_empty() { s.l("copiado · $lines", "copied · $lines") } else { s.l("copiado en ${s.o.copy_to} · $lines", "copied to ${s.o.copy_to} · $lines") })
+    s.ask_out(.Copy(text.clone()))
+}
+
+// -----------------------------------------------------------------------------
+// SALIR
+// -----------------------------------------------------------------------------
+
+// ctrl+c no sale a la primera: con algo escrito lo guarda y vacía la entrada; sin nada, avisa.
+fn Session.leave(mut s: Session) {
+    if s.closing || s.exited { s.quit(); return }
+    if s.editor.shelve() { s.say(.Info, s.l("borrador guardado · ctrl+p lo recupera", "draft kept · ctrl+p brings it back")); return }
+    if s.armed > 0 && s.now - s.armed < LEAVE_WINDOW_MS { s.quit(); return }
+    s.armed = s.now
+    s.say_for(.Warning, s.l("ctrl+c otra vez para salir", "ctrl+c again to quit"), LEAVE_WINDOW_MS)
+}
+
+/// Cierra el motor y espera su salida: la interfaz no se va dejando un turno detrás.
+pub fn Session.quit(mut s: Session) {
+    if s.exited { s.ask_out(.Leave); return }
+    if s.closing { return }
+    s.closing = true
+    s.ask_out(.Quit)
+}
+
+pub fn Session.tick(mut s: Session) {
+    if s.scroll == 0 { s.advance() } else {
+        let before = s.body_lines()
+        s.advance()
+        s.hold(before)
+    }
+    s.expire_asks()
+}

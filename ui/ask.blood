@@ -1,0 +1,261 @@
+// =============================================================================
+// [AUTH] PREGUNTAS DEL MOTOR
+// Una pregunta (la guarda, nein_ask, un selector) detiene la sesión hasta que se
+// contesta, en el sitio de la entrada. Lo seguro es lo que se obtiene con esc,
+// con el plazo vencido o saliendo: nada se ejecuta sin que alguien lo elija.
+// =============================================================================
+namespace nein.ui
+
+const HEADING_CELLS: u64 = 40
+// Quien venía escribiendo no contesta con lo que ya tenía en los dedos.
+const GRACE_MS: i64 = 600
+/// Lo menos que ocupa una pregunta: su marco y una línea de opciones.
+const LEAST_LINES: u64 = 8
+// Regla, encabezado y teclas con sus respiros.
+const FRAME: u64 = 7
+
+pub struct Ask {
+    pub id: u64
+    method: nein.engine.Method
+    title: str
+    message: str
+    options: Vec<str>
+    placeholder: str
+    /// Su sitio entre las que hace nein_ask de una vez.
+    step: Option<(u64, u64)>
+    folded: bool = false
+    cursor: u64 = 0
+    text: str
+    /// Cuándo se da por cancelada; cero si espera sin plazo.
+    pub deadline: i64 = 0
+    /// Cuándo pasó a ser la que se ve.
+    since: i64 = 0
+    /// La herramienta por la que se pregunta, si se sabe: al terminar ella, ya no espera respuesta.
+    tool: str = ""
+}
+
+/// Pide permiso para algo: la guarda reúne en el título el encabezado y lo que se va a hacer.
+fn is_permission(title: str) -> bool {
+    for lang in ["es", "en"] {
+        let w = nein.gate.words(lang)
+        for one in [w.destructive, w.remote, w.run, w.edit, w.tool, w.plan] { if one == title { return true } }
+    }
+    false
+}
+
+struct Choice { label: str, note: str, answer: nein.engine.Answer }
+
+fn Session.choices(s: Session, a: Ask) -> Vec<Choice> {
+    if a.method == .Confirm {
+        let guard = is_permission(a.title)
+        return [
+            Choice { label: if guard { s.l("no ejecutar", "do not run") } else { "no" }, note: if guard { s.l("ein busca otra forma", "ein finds another way") } else { "" }, answer: .Confirmed(false) }
+            Choice { label: if guard { s.l("ejecutar", "run") } else { s.l("sí", "yes") }, note: if guard { s.l("solo esta vez", "just this once") } else { "" }, answer: .Confirmed(true) }
+        ]
+    }
+    let out: Vec<Choice> = []
+    // Llega «opción — explicación»; se contesta con la línea entera.
+    for option in a.options {
+        if (try option.split_once(" — ")) is .Ok(p) { out.push(Choice { label: p.before.clone(), note: p.after.clone(), answer: .Value(option.clone()) }) } else { out.push(Choice { label: option.clone(), note: "", answer: .Value(option.clone()) }) }
+    }
+    out
+}
+
+fn Session.open_ask(mut s: Session, q: nein.engine.Question) {
+    let title = q.title.clone()
+    let message = q.message.clone()
+    let step: Option<(u64, u64)> = .None
+    if nein.ask.step_of(title) is .Some((number, total, asked)) { step = .Some((number, total)); title = asked } else if q.method == .Select {
+        if (try title.split_once("\n")) is .Ok(p) { if is_permission(p.before) { message = p.after.clone(); title = p.before.clone() } }
+    }
+    // La guarda pregunta por la herramienta en marcha y nein_ask es él mismo una: si es la única, es suya.
+    let tool = ""
+    if s.tools.len() == 1 { if s.entries[s.tools[0].1].tool == "nein_ask" || is_permission(title) { tool = s.tools[0].0.clone() } }
+    s.asks.push(Ask { id: q.id, method: q.method, title, message, options: q.options.clone(), placeholder: q.placeholder.clone(), step, tool, text: if q.method == .Editor { q.prefill.clone() } else { "" } })
+    s.front_ask()
+}
+
+/// Para las pruebas: una pregunta con plazo.
+fn Session.limit_ask(mut s: Session, ms: i64) { if ms > 0 { let n = s.asks.len() - 1; s.asks[n].deadline = s.now + ms } }
+
+fn Session.front_ask(mut s: Session) {
+    if s.asks.is_empty() || s.asks[0].since > 0 { return }
+    s.asks[0].since = s.now
+    s.animate(SPIN_MS)
+}
+
+fn Session.reply(mut s: Session, answer: nein.engine.Answer) {
+    let .Some(a) = s.asks.try_remove(0) else { return }
+    s.front_ask()
+    s.ask_out(.Answer { id: a.id, answer: answer.clone() })
+}
+
+/// Retira preguntas que ya no esperan respuesta: contestarlas ahora no haría nada.
+fn Session.drop_asks(mut s: Session, stale: Ask -> bool) {
+    let gone = [a.id for a in s.asks if stale(a)]
+    if gone.is_empty() { return }
+    s.asks.retain { a => !gone.contains(a.id) }
+    s.front_ask()
+    for id in gone { s.ask_out(.Answer { id, answer: .None }) }
+}
+
+fn Session.expire_asks(mut s: Session) {
+    let now = s.now
+    let late = ["${a.title} · ${s.l("sin respuesta a tiempo", "no answer in time")}" for a in s.asks if a.deadline > 0 && now >= a.deadline]
+    if late.is_empty() { return }
+    for text in late { s.note(.Warning, text) }
+    s.drop_asks { a => a.deadline > 0 && now >= a.deadline }
+}
+
+fn Session.ask_key(mut s: Session, k: Key) {
+    // Lo anterior se sigue leyendo con la pregunta abierta.
+    if s.scroll_key(k.name) { return }
+    // esc es siempre la respuesta segura: no espera.
+    if k.name == "esc" { s.reply(.None); return }
+    if k.name == "tab" {
+        s.asks[0].folded = !s.asks[0].folded
+        s.scroll = nein.text.least(s.scroll, s.max_scroll())
+        return
+    }
+    if s.asks[0].folded { if k.name == "up" { s.scroll_up(1) } else if k.name == "down" { s.scroll_down(1) }; return }
+    if s.now - s.asks[0].since < GRACE_MS { return }
+    let method = s.asks[0].method
+    if method == .Confirm || method == .Select {
+        let list = s.choices(s.asks[0])
+        // RUIDO -> En una confirmación solo mueven las flechas: una «j» de lo que se estaba escribiendo no
+        // puede dejar el cursor sobre «ejecutar».
+        let strict = method == .Confirm || is_permission(s.asks[0].title)
+        let at = s.asks[0].cursor
+        if k.name == "down" || (k.name == "j" && !strict) { s.asks[0].cursor = nein.text.least(at + 1, nein.text.less(list.len(), 1)) }
+        else if k.name == "up" || (k.name == "k" && !strict) { s.asks[0].cursor = nein.text.less(at, 1) }
+        else if k.name == "enter" { s.reply(if at < list.len() { list[at].answer.clone() } else { .None }) }
+        return
+    }
+    let multiline = method == .Editor
+    if k.name == (if multiline { "ctrl+s" } else { "enter" }) { s.reply(.Value(s.asks[0].text.clone())) }
+    else if k.name == "enter" { s.asks[0].text.push("\n") }
+    else if k.name == "backspace" { s.asks[0].text = nein.text.drop_last(s.asks[0].text) }
+    else if k.name == "ctrl+u" { s.asks[0].text = "" }
+    else if !k.text.is_empty() { s.asks[0].text = nein.text.limit_runes("${s.asks[0].text}${nein.text.clean(k.text)}", INPUT_LIMIT) }
+}
+
+fn Session.ask_paste(mut s: Session, text: str) {
+    let method = s.asks[0].method
+    if s.asks[0].folded || (method != .Input && method != .Editor) { return }
+    let content = if method == .Input { text.replace("\n", " ") } else { text.clone() }
+    s.asks[0].text = nein.text.limit_runes("${s.asks[0].text}${nein.text.clean(content)}", INPUT_LIMIT)
+}
+
+// -----------------------------------------------------------------------------
+// EL PANEL
+// -----------------------------------------------------------------------------
+
+// Un título corto es el encabezado; una pregunta entera va debajo, con uno genérico.
+fn Session.heading_of(s: Session, title: str) -> (str, str) {
+    let name = nein.re.drop(r"^//\s*\d+\s+", title.trim())
+    if name.is_empty() || name.contains("?") || name.contains("¿") || name.contains("\n") || nein.text.runes(name) > HEADING_CELLS { return (s.l("DECISIÓN", "DECISION"), title.clone()) }
+    (std.text.upper(name), "")
+}
+
+/// Las opciones en líneas, y cuáles son de la elegida.
+fn Session.choice_lines(s: Session, a: Ask, width: u64) -> (Vec<str>, u64, u64) {
+    let p = s.p
+    let list = s.choices(a)
+    // Las etiquetas cortas comparten columna con sitio.
+    let widest: u64 = 16
+    for one in list { widest = nein.text.most(widest, nein.text.width(one.label)) }
+    let labels = nein.text.least(widest, nein.text.most(8, width / 2))
+    let beside = nein.text.less(width, 4 + labels)
+    // Si alguna explicación no cabe junto a su opción, todas van debajo y enteras: hay que poder leerlas.
+    let stacked = list.any { one => nein.text.width(one.note) > beside }
+    let lines: Vec<str> = []
+    let at: u64 = 0
+    let size: u64 = 1
+    for i in 0..list.len() {
+        let start = lines.len()
+        let note = list[i].note
+        let shown = nein.text.truncate(list[i].label, if stacked { nein.text.most(1, width - 2) } else { labels })
+        let aside = ""
+        if !stacked && !note.is_empty() {
+            shown = nein.text.pad(shown, labels)
+            aside = "  ${p.fg(FAINT, nein.text.truncate(note, beside))}"
+        }
+        let line = if i == a.cursor { s.band("${p.fg(YELLOW, "▸")} ${p.bold(p.fg(CONCRETE, shown))}$aside", width) } else { "  ${p.fg(MUTED, shown)}$aside" }
+        lines.push(line.trim_end())
+        if stacked && !note.is_empty() { for part in nein.text.wrap(note, nein.text.most(1, nein.text.less(width, 4))) { lines.push("    ${p.fg(FAINT, part)}") } }
+        if i == a.cursor { at = start; size = lines.len() - start }
+    }
+    (lines, at, size)
+}
+
+/// La pregunta en curso. Si no cabe en `rows` se recorta su texto, nunca las opciones ni las teclas.
+fn Session.ask_panel(s: Session, width: u64, rows: u64) -> Foot {
+    let p = s.p
+    let a = s.asks[0]
+    let left = if a.deadline > 0 { " · ${s.seconds(if a.deadline > s.now { (a.deadline - s.now + 999).to_u64() / 1000 } else { 0 })}" } else { "" }
+    if a.folded {
+        let label = "${s.l("tab abrir", "tab open")}$left · ${nein.text.one_line(a.title)}"
+        return Foot { lines: [p.fg(YELLOW, nein.text.truncate(label, width))], offset: 1 }
+    }
+    let (head, question) = s.heading_of(a.title)
+    let place = if a.step is .Some((number, total)) {
+        let rest = total - number
+        if total == 1 { s.l("única", "only one") } else if rest == 0 { s.l("$number de $total · última", "$number of $total · last") } else if rest == 1 { s.l("$number de $total · queda 1", "$number of $total · 1 left") } else { s.l("$number de $total · quedan $rest", "$number of $total · $rest left") }
+    } else if s.asks.len() > 1 { s.position(1, s.asks.len()) } else { "" }
+    let number = if a.step is .Some(step) { step.0 } else { 1 }
+    let title = nein.text.truncate("${heading(p, s.spin(a.since, number), head)}${if place.is_empty() { "" } else { p.fg(FAINT, "  · $place") }}", width)
+    let text: Vec<str> = []
+    for line in "$question\n${a.message}".split("\n") { if !line.trim().is_empty() { text.append_move(nein.text.wrap(line, width)) } }
+    let controls: Vec<str> = []
+    let keys = ""
+    let at = a.cursor
+    let size: u64 = 1
+    match a.method {
+        .Input => {
+            controls.push(s.field(a.text, a.placeholder, width))
+            keys = s.l("enter responde · esc cancelar", "enter answers · esc cancel")
+        }
+        .Editor => {
+            let all = a.text.split("\n")
+            for i in 0..all.len() { controls.push("${p.fg(CONCRETE, nein.text.truncate(all[i], width - 1))}${if i + 1 == all.len() { s.cursor_mark() } else { "" }}") }
+            keys = s.l("ctrl+s guarda · enter salto de línea · esc cancelar", "ctrl+s saves · enter new line · esc cancel")
+        }
+        _ => {
+            let found = s.choice_lines(a, width)
+            controls = found.0
+            at = found.1
+            size = found.2
+            keys = if is_permission(a.title) { s.l("↑↓ mover · enter elegir · esc rechazar", "↑↓ move · enter choose · esc decline") } else if a.method == .Confirm { s.l("↑↓ mover · enter elegir · esc cancelar", "↑↓ move · enter choose · esc cancel") } else { s.l("j/k mover · enter elegir · esc cancelar", "j/k move · enter choose · esc cancel") }
+        }
+    }
+    let span = nein.text.most(1, nein.text.less(rows, FRAME))
+    if controls.len() > span {
+        // De una lista larga se ve la opción elegida, centrada si sobra sitio, y de un editor, el final.
+        let last = controls.len() - span
+        let start = if a.method == .Editor { last } else { nein.text.least(nein.text.less(at, nein.text.less(span, size) / 2), last) }
+        controls = controls.slice(start, start + span)
+    }
+    text.truncate(nein.text.less(rows, FRAME + controls.len() + 1))
+    let lines: Vec<str> = [s.rule(width), "", title, ""]
+    for line in text { lines.push(p.fg(CONCRETE, line)) }
+    if !text.is_empty() { lines.push("") }
+    lines.append_move(controls)
+    lines.push("")
+    lines.push(p.fg(FAINT, fit_keys("$keys$left · ${s.l("tab plegar", "tab fold")}", width)))
+    lines.push("")
+    // Con sitio, una línea en blanco separa la conversación de la regla.
+    if lines.len() < rows { let _ = try lines.insert(0, ""); return Foot { lines, offset: 2 } }
+    Foot { lines, offset: 1 }
+}
+
+fn Session.position(s: Session, index: u64, total: u64) -> str { s.l("$index de $total", "$index of $total") }
+
+fn Session.ask_foot(s: Session, width: u64, height: u64) -> Foot {
+    let rows = nein.text.less(height, 2 + s.status_lines(width).len())
+    // Quien sube a leer se queda con media pantalla: la pregunta se encoge y no se pega a lo que se lee.
+    let limit = nein.text.most(LEAST_LINES + 1, height / 2)
+    if s.scroll == 0 || rows <= limit { return s.ask_panel(width, rows) }
+    let f = s.ask_panel(width, limit - 1)
+    if f.offset == 1 { let _ = try f.lines.insert(0, ""); f.offset = 2 }
+    f
+}

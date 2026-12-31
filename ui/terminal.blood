@@ -1,0 +1,82 @@
+// =============================================================================
+// [UI] LA TERMINAL
+// Lleva pantallas a la terminal escribiendo solo las filas que cambian, y la
+// devuelve como estaba al salir. Todo un fotograma llega de una vez.
+// =============================================================================
+namespace nein.ui
+
+const MOUSE: str = "\u{1b}[?1002h\u{1b}[?1006h"
+const NO_MOUSE: str = "\u{1b}[?1002l\u{1b}[?1006l"
+// Pantalla alterna, sin saltos automáticos, avisando del foco y con el pegado marcado. Al final se
+// pregunta por el protocolo de Kitty y por quién es: lo segundo lo contestan todas.
+const ENTER: str = "\u{1b}[?1049h\u{1b}[?7l\u{1b}[?1004h\u{1b}[?2004h\u{1b}[2J\u{1b}[?u\u{1b}[c"
+const LEAVE: str = "\u{1b}[0m\u{1b}[?2004l\u{1b}[?1004l\u{1b}[?7h\u{1b}[?25h\u{1b}[?1049l"
+const NO_TINT: str = "\u{1b}]111\u{7}\u{1b}]112\u{7}\u{1b}[0 q"
+
+pub struct Terminal {
+    pub mouse: bool
+    pub color: bool
+    painted: Vec<str> = []
+    title: str = ""
+    pointer: str = ""
+    /// Qué teclado se pidió: hay que dejarlo como estaba.
+    kitty: bool = false
+    xterm: bool = false
+}
+
+fn send(text: str) needs { std.sys.Stdio } { let _ = try std.sys.Stdio.write_out(text) }
+
+pub fn Terminal.enter(mut t: Terminal) needs { std.sys.Stdio } {
+    t.forget()
+    send("$ENTER${if t.color { "\u{1b}]11;rgb:0b/0b/0b\u{7}\u{1b}]12;rgb:fa/f3/f0\u{7}\u{1b}[2 q" } else { "" }}${if t.mouse { MOUSE } else { "" }}")
+}
+
+pub fn Terminal.leave(mut t: Terminal) needs { std.sys.Stdio } {
+    let keys = "${if t.kitty { "\u{1b}[<u" } else { "" }}${if t.xterm { "\u{1b}[>4;0m" } else { "" }}"
+    t.kitty = false
+    t.xterm = false
+    send("$keys${if t.title.is_empty() { "" } else { "\u{1b}]0;\u{7}" }}${if t.mouse { NO_MOUSE } else { "" }}${if t.color { NO_TINT } else { "" }}$LEAVE")
+    t.title = ""
+}
+
+/// La pantalla se pinta entera la próxima vez.
+pub fn Terminal.forget(mut t: Terminal) {
+    t.painted = []
+    t.pointer = ""
+}
+
+pub fn Terminal.speaks_kitty(mut t: Terminal) needs { std.sys.Stdio } { if !t.kitty { t.kitty = true; send("\u{1b}[>1u") } }
+
+/// Sin Kitty, xterm sabe distinguir mayús+enter si se le pide.
+pub fn Terminal.known(mut t: Terminal) needs { std.sys.Stdio } { if !t.kitty && !t.xterm { t.xterm = true; send("\u{1b}[>4;1m") } }
+
+/// Lo que hay que escribir para pasar a esta pantalla; vacío si no cambia nada.
+pub fn Terminal.frame(mut t: Terminal, move shown: Screen, title: str) -> str {
+    let out = ""
+    for row in 0..shown.lines.len() {
+        if row < t.painted.len() && t.painted[row] == shown.lines[row] { continue }
+        out.push("\u{1b}[${row + 1};1H${shown.lines[row]}\u{1b}[0m\u{1b}[K")
+    }
+    t.painted = shown.lines
+    let pointer = if shown.cursor is .Some((column, row)) { "\u{1b}[${row + 1};${column + 1}H\u{1b}[?25h" } else { "\u{1b}[?25l" }
+    // Escribir mueve el cursor: se devuelve a su sitio aunque no haya cambiado.
+    let whole = if out.is_empty() && pointer == t.pointer { "" } else { "\u{1b}[?2026h\u{1b}[?25l$out$pointer\u{1b}[?2026l" }
+    t.pointer = pointer
+    if title != t.title { t.title = title.clone(); whole.push("\u{1b}]0;$title\u{7}") }
+    whole
+}
+
+/// Copia por la terminal (OSC 52): es el portapapeles que llega a quien mira, también por SSH.
+fn copy_text(text: str) -> str { "\u{1b}]52;c;${std.enc.base64_str(text, .Standard)}\u{7}" }
+
+fn notify_text(text: str) -> str { "\u{1b}]9;${nein.text.one_line(nein.text.clean(text))}\u{7}" }
+
+test "solo se escriben las filas que cambian" {
+    let t = Terminal { mouse: true, color: true }
+    let first = t.frame(Screen { lines: ["a", "b"], cursor: .Some((1, 1)) }, "n")
+    assert first == "\u{1b}[?2026h\u{1b}[?25l\u{1b}[1;1Ha\u{1b}[0m\u{1b}[K\u{1b}[2;1Hb\u{1b}[0m\u{1b}[K\u{1b}[2;2H\u{1b}[?25h\u{1b}[?2026l\u{1b}]0;n\u{7}"
+    assert t.frame(Screen { lines: ["a", "b"], cursor: .Some((1, 1)) }, "n").is_empty()
+    let next = t.frame(Screen { lines: ["a", "c"], cursor: .None }, "n")
+    assert next.contains("[2;1Hc") && !next.contains("[1;1H") && next.contains("[?25l")
+    assert copy_text("hola").contains("aG9sYQ==")
+}

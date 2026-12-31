@@ -1,0 +1,464 @@
+// =============================================================================
+// [UI] PANEL DE MODELOS — /modelos
+// Una tabla de usos con su modelo y su esfuerzo: la conversación en curso, el
+// principal y cada clase de encargo. enter abre el catálogo, que se estrecha
+// escribiendo. Nada se aplica ni se escribe hasta guardar. La tabla puede llevar
+// nombre, un perfil: el activo va en el título y `p` pasa al siguiente.
+// =============================================================================
+namespace nein.ui
+
+const THINKING: [str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"]
+const QUERY_LIMIT: u64 = 80
+const ORIGIN: u64 = 7
+/// La tabla sin nombre en la rueda de perfiles; ningún perfil puede llamarse así.
+const LOOSE: str = "/"
+const SESSION_ROW: str = "sesion"
+const BAR: u64 = 8
+const CONTEXT: u64 = 5
+
+@derive(Copy, Eq)
+enum Naming { None, Save, Rename }
+
+pub struct ModelsView {
+    catalog: Vec<nein.catalog.Model>
+    rows: Vec<str>
+    cursor: u64 = 0
+    session: nein.router.Route
+    session_was: nein.router.Route
+    saved: nein.settings.Models
+    draft: nein.settings.Models
+    /// El catálogo abierto para la fila del cursor, con lo escrito y su propio cursor.
+    picking: bool = false
+    query: str = ""
+    pick: u64 = 0
+    /// esc ya avisó de los cambios sin guardar, y por qué no se guardó.
+    warned: bool = false
+    failure: str = ""
+    /// El campo del nombre de un perfil, para guardar la tabla o renombrar el activo.
+    naming: Naming = .None
+    name: str = ""
+    /// La tabla sin nombre que había al pasar a un perfil: se puede volver a ella.
+    loose: Option<nein.settings.Table> = .None
+}
+
+fn same_route(a: nein.router.Route, b: nein.router.Route) -> bool { a.model == b.model && a.thinking == b.thinking }
+
+fn same_choice(a: Option<nein.router.Route>, b: Option<nein.router.Route>) -> bool {
+    if a is .Some(x) { if b is .Some(y) { return same_route(x, y) } }
+    a.is_none() && b.is_none()
+}
+
+fn same_table(a: nein.settings.Table, b: nein.settings.Table) -> bool {
+    let keys = a.routes.keys()
+    keys.len() == b.routes.keys().len() && keys.all({ key => same_choice(a.routes.lookup(key), b.routes.lookup(key)) })
+}
+
+fn short_model(model: str) -> str { nein.text.last_of(model, "/") }
+
+fn profile_of(m: nein.settings.Models, name: str) -> Option<nein.settings.Table> {
+    for (own, table) in m.profiles { if own == name { return .Some(table.clone()) } }
+    .None
+}
+
+fn put_profile(mut m: nein.settings.Models, name: str, table: nein.settings.Table) {
+    m.profiles.retain { one => one.0 != name }
+    m.profiles.push((name.clone(), table.clone()))
+}
+
+// -----------------------------------------------------------------------------
+// ABRIR
+// -----------------------------------------------------------------------------
+
+fn Session.open_models(mut s: Session) {
+    let list: Vec<nein.catalog.Model> = [nein.catalog.Model { id: nein.router.AUTO, name: s.l("n_ein · un modelo por encargo", "n_ein · one model per job"), context: 0, levels: ["medium"] }]
+    for one in s.catalog { let all = one.clone(); all.id = nein.catalog.full(one.id); list.push(all) }
+    let rows: Vec<str> = [SESSION_ROW]
+    // Unos ajustes que no se entienden no impiden cambiar el modelo de la sesión.
+    if s.broken.is_empty() { for slot in nein.settings.SLOTS { rows.push(slot.clone()) } }
+    let session = nein.router.Route { model: s.stats.model.clone(), thinking: s.stats.thinking.clone() }
+    s.models = .Some(ModelsView { catalog: list, rows, session: session.clone(), session_was: session, saved: s.settings.clone(), draft: s.settings.clone() })
+    s.focus = false
+    s.changes = false
+}
+
+// -----------------------------------------------------------------------------
+// BORRADOR
+// -----------------------------------------------------------------------------
+
+fn ModelsView.row(v: ModelsView) -> str { v.rows[v.cursor].clone() }
+
+/// Lo que la fila vale ahora: el borrador o, sin él, el valor del paquete.
+fn ModelsView.choice(v: ModelsView, row: str) -> nein.router.Route { if row == SESSION_ROW { v.session.clone() } else { v.draft.agents.route(row) } }
+
+fn ModelsView.put(mut v: ModelsView, row: str, move r: nein.router.Route) { if row == SESSION_ROW { v.session = r } else { v.draft.agents.routes.insert(row.clone(), r) } }
+
+fn ModelsView.changed(v: ModelsView, row: str) -> bool {
+    if row == SESSION_ROW { return !same_route(v.session, v.session_was) }
+    !same_choice(v.draft.agents.routes.lookup(row), v.saved.agents.routes.lookup(row))
+}
+
+/// Si cambió qué perfil está activo o lo que guarda otro; lo de dentro del activo ya lo marcan sus filas.
+fn ModelsView.profile_changed(v: ModelsView) -> bool {
+    if v.draft.profile != v.saved.profile || v.draft.profiles.len() != v.saved.profiles.len() { return true }
+    for (name, table) in v.draft.profiles {
+        let .Some(was) = profile_of(v.saved, name) else { return true }
+        if name != v.draft.profile && !same_table(table, was) { return true }
+    }
+    false
+}
+
+fn ModelsView.dirty(v: ModelsView) -> bool { v.rows.any({ row => v.changed(row) }) || v.profile_changed() }
+
+fn ModelsView.current(v: ModelsView) -> str { if !v.draft.profile.is_empty() { v.draft.profile.clone() } else if v.draft.agents.routes.keys().is_empty() { "" } else { LOOSE } }
+
+/// Pone en las filas el perfil siguiente. Lo editado en el que se deja se queda en él, o apartado si no tenía nombre.
+fn ModelsView.next_profile(mut v: ModelsView) {
+    let here = v.current()
+    if here == LOOSE { v.loose = .Some(v.draft.agents.clone()) } else if !here.is_empty() { let table = v.draft.agents.clone(); put_profile(mut v.draft, here, table) }
+    let names = [one.0.clone() for one in v.draft.profiles]
+    names.sort()
+    let wheel: Vec<str> = [""]
+    wheel.append_move(names)
+    if v.loose.is_some() { wheel.push(LOOSE.clone()) }
+    let at = wheel.find_index({ one => one == here }) ?? 0
+    let next = wheel[(at + 1) % wheel.len()].clone()
+    v.draft.agents = if next == LOOSE { v.loose.clone() ?? nein.settings.Table {} } else { profile_of(v.draft, next) ?? nein.settings.Table {} }
+    v.draft.profile = if next == LOOSE { "" } else { next }
+}
+
+/// Cierra el campo del nombre: guarda la tabla como perfil o renombra el activo. Devuelve por qué no se pudo, o nada.
+fn Session.named(s: Session, mut v: ModelsView) -> str {
+    let name = nein.text.one_line(v.name)
+    if !nein.settings.valid_profile(name) { return s.l("nombre no válido: letras, cifras, espacios y _.-, hasta 24; «paquete» está reservado", "invalid name: letters, digits, spaces and _.-, up to 24; “paquete” is reserved") }
+    // Ni guardar como ni renombrar pisan otro perfil: se perdería sin haberlo visto.
+    if name != v.draft.profile && profile_of(v.draft, name).is_some() { return s.l("ya hay un perfil «$name»", "there is already a profile “$name”") }
+    if v.naming == .Rename {
+        let old = v.draft.profile.clone()
+        let kept = profile_of(v.draft, old) ?? nein.settings.Table {}
+        v.draft.profiles.retain { one => one.0 != old }
+        put_profile(mut v.draft, name, kept)
+    } else {
+        let table = v.draft.agents.clone()
+        put_profile(mut v.draft, name, table)
+        v.loose = .None
+    }
+    v.draft.profile = name
+    ""
+}
+
+// De un modelo que no está en la lista no se sabe qué niveles admite: todos.
+fn ModelsView.levels(v: ModelsView, model: str) -> Vec<str> {
+    for one in v.catalog { if one.id == model && !one.levels.is_empty() { return one.levels.clone() } }
+    [level.clone() for level in THINKING]
+}
+
+fn level_rank(level: str) -> Option<u64> {
+    for i in 0..THINKING.len() { if THINKING[i] == level { return .Some(i) } }
+    .None
+}
+
+/// El nivel más cercano al pedido: él mismo, el siguiente más alto que exista o el más alto que quede.
+fn nearest_level(level: str, levels: Vec<str>) -> str {
+    if levels.is_empty() || levels.contains(level) { return level.clone() }
+    let wanted = level_rank(level) ?? return levels[0].clone()
+    for i in wanted..THINKING.len() { if levels.contains(THINKING[i]) { return THINKING[i].clone() } }
+    levels[levels.len() - 1].clone()
+}
+
+fn ModelsView.cycle(mut v: ModelsView, row: str, up: bool) {
+    let c = v.choice(row)
+    if c.model.is_empty() { return }
+    let levels = v.levels(c.model)
+    let next = if levels.find_index({ one => one == c.thinking }) is .Some(at) { levels[(at + (if up { 1 } else { levels.len() - 1 })) % levels.len()].clone() } else { nearest_level(c.thinking, levels) }
+    if next != c.thinking { v.put(row, nein.router.Route { model: c.model.clone(), thinking: next }) }
+}
+
+struct Offer { model: nein.catalog.Model, custom: bool }
+
+/// Los modelos que se ofrecen a la fila del cursor, estrechados por lo escrito.
+fn ModelsView.options(v: ModelsView) -> Vec<Offer> {
+    let row = v.row()
+    let id = v.query.trim()
+    let words = std.text.lower(v.query).split_whitespace()
+    let out: Vec<Offer> = []
+    let exact = false
+    for one in v.catalog {
+        // El enrutador elige uno por encargo: una clase no puede apuntar a él.
+        if one.id == nein.router.AUTO && row != SESSION_ROW && row != "principal" { continue }
+        if one.id == id { exact = true }
+        let text = std.text.lower("${one.id} ${one.name}")
+        if words.all({ word => text.contains(word) }) { out.push(Offer { model: one.clone(), custom: false }) }
+    }
+    // Un id de OpenAI que la cuenta no lista se puede usar tal cual.
+    if !exact && nein.re.hits(r"^openai/[A-Za-z0-9._:/+-]+$", id) { out.push(Offer { model: nein.catalog.Model { id, name: "", context: 0 }, custom: true }) }
+    out
+}
+
+/// Cambia lo escrito. El cursor va a la primera coincidencia o, sin nada escrito, al modelo que la fila ya tiene.
+fn ModelsView.filter(mut v: ModelsView, query: str) {
+    v.query = nein.text.limit_runes(query, QUERY_LIMIT)
+    let model = v.choice(v.row()).model.clone()
+    v.pick = if v.query.is_empty() { v.options().find_index({ one => one.model.id == model }) ?? 0 } else { 0 }
+}
+
+// -----------------------------------------------------------------------------
+// GUARDAR
+// -----------------------------------------------------------------------------
+
+fn Session.row_name(s: Session, row: str) -> str {
+    match row {
+        "sesion" => s.l("sesión", "session")
+        "principal" => s.l("principal", "main")
+        "mecanico" => s.l("mecánico", "mechanical")
+        "ordinario" => s.l("ordinario", "ordinary")
+        "riesgo" => s.l("riesgo", "risk")
+        _ => s.l("abierto", "open")
+    }
+}
+
+fn Session.profile_name(s: Session, name: str) -> str { if name == LOOSE { s.l("sin nombre", "unnamed") } else if name.is_empty() { s.l("paquete", "package") } else { name.clone() } }
+
+/// Pide que se escriba lo cambiado. Si solo cambió la sesión, no hay nada que escribir.
+fn Session.save_models(mut s: Session) {
+    let .Some(v) = s.models.clone() else { return }
+    if v.profile_changed() || v.rows.any({ row => row != SESSION_ROW && v.changed(row) }) { s.ask_out(.SaveModels(v.draft.clone())) } else { s.models_saved("") }
+}
+
+/// Lo guardado ya está escrito, o no se pudo: entonces el panel sigue abierto con el motivo.
+pub fn Session.models_saved(mut s: Session, why: str) {
+    let .Some(v) = std.mem.take(mut s.models) else { return }
+    if !why.is_empty() { v.failure = why.clone(); s.models = .Some(v); return }
+    let whole = v.profile_changed()
+    if whole { let name = s.profile_name(v.current()); s.note(.Info, s.l("perfil: $name · clases desde el próximo encargo, principal al abrir la próxima sesión", "profile: $name · classes from the next job, main when the next session opens")) } else {
+        for row in v.rows {
+            if row == SESSION_ROW || !v.changed(row) { continue }
+            let value = if v.draft.agents.routes.lookup(row) is .Some(r) { "${r.model} · ${r.thinking}" } else { s.l("valor del paquete", "package value") }
+            let when = if row == "principal" { s.l("al abrir la próxima sesión", "when the next session opens") } else { s.l("desde el próximo encargo", "from the next job") }
+            s.note(.Info, "${s.row_name(row)}: $value · $when")
+        }
+    }
+    s.settings = v.draft.clone()
+    if same_route(v.session, v.session_was) { return }
+    // Un modelo puesto a mano sustituye al enrutador: su última elección ya no es la que responde.
+    s.route = .None
+    s.say(.Info, s.l("modelo: ${v.session.model} · ${v.session.thinking}", "model: ${v.session.model} · ${v.session.thinking}"))
+    s.ask_out(.Model { id: v.session.model.clone(), thinking: v.session.thinking.clone() })
+}
+
+// -----------------------------------------------------------------------------
+// TECLAS
+// -----------------------------------------------------------------------------
+
+fn Session.models_key(mut s: Session, k: Key) {
+    let .Some(v) = std.mem.take(mut s.models) else { return }
+    if v.picking { v.pick_key(k) } else if v.naming != .None { s.name_key(mut v, k) } else if !s.table_key(mut v, k.name) { return }
+    else if k.name == "s" || k.name == "ctrl+s" { s.models = .Some(v); s.save_models(); return }
+    s.models = .Some(v)
+}
+
+/// Atiende una tecla de la tabla; dice si el panel sigue abierto.
+fn Session.table_key(s: Session, mut v: ModelsView, name: str) -> bool {
+    let warned = v.warned
+    let row = v.row()
+    v.warned = false
+    v.failure = ""
+    match name {
+        // Lo cambiado no se pierde con una tecla suelta: la primera vez avisa.
+        "esc" => if v.dirty() && !warned { v.warned = true } else { return false }
+        "up" | "k" => v.cursor = nein.text.less(v.cursor, 1)
+        "down" | "j" => v.cursor = nein.text.least(v.cursor + 1, v.rows.len() - 1)
+        "e" | "right" => v.cycle(row, true)
+        "left" => v.cycle(row, false)
+        "r" => if row == SESSION_ROW { v.session = v.session_was.clone() } else { let _ = v.draft.agents.routes.shift_remove(row) }
+        "enter" => { v.picking = true; v.filter("") }
+        _ => {
+            if v.rows.len() < 2 { return true }
+            if name == "p" { v.next_profile() }
+            else if name == "g" { v.naming = .Save; v.name = "" }
+            else if name == "n" && !v.draft.profile.is_empty() { v.naming = .Rename; v.name = v.draft.profile.clone() }
+            else if name == "x" && !v.draft.profile.is_empty() {
+                // Borrar el activo deja la tabla como está, sin nombre.
+                let gone = v.draft.profile.clone()
+                v.draft.profiles.retain { one => one.0 != gone }
+                v.draft.profile = ""
+            }
+        }
+    }
+    true
+}
+
+fn Session.name_key(s: Session, mut v: ModelsView, k: Key) {
+    v.failure = ""
+    match k.name {
+        "esc" => v.naming = .None
+        "enter" => { v.failure = s.named(mut v); if v.failure.is_empty() { v.naming = .None } }
+        "backspace" => v.name = nein.text.drop_last(v.name)
+        "ctrl+u" => v.name = ""
+        _ => if !k.text.is_empty() { v.name = nein.text.limit_runes("${v.name}${nein.text.clean(k.text)}", QUERY_LIMIT) }
+    }
+}
+
+fn ModelsView.pick_key(mut v: ModelsView, k: Key) {
+    let options = v.options()
+    match k.name {
+        "esc" => v.picking = false
+        "up" => v.pick = nein.text.less(v.pick, 1)
+        "down" => v.pick = nein.text.least(v.pick + 1, nein.text.less(options.len(), 1))
+        "enter" => {
+            if v.pick >= options.len() { return }
+            let row = v.row()
+            // El esfuerzo que tenía la fila se conserva, ajustado a lo que el modelo nuevo admite.
+            let model = options[v.pick].model.id.clone()
+            let had = v.choice(row).thinking.clone()
+            v.put(row, nein.router.Route { model: model.clone(), thinking: nearest_level(if had.is_empty() { "medium" } else { had }, v.levels(model)) })
+            v.picking = false
+        }
+        "backspace" => if !v.query.is_empty() { v.filter(nein.text.drop_last(v.query)) }
+        "ctrl+u" => v.filter("")
+        _ => if !k.text.is_empty() { v.filter("${v.query}${nein.text.clean(k.text)}") }
+    }
+}
+
+fn Session.models_paste(mut s: Session, text: str) {
+    let .Some(v) = std.mem.take(mut s.models) else { return }
+    let line = nein.text.one_line(nein.text.clean(text))
+    if v.picking { v.filter("${v.query}$line") } else if v.naming != .None { v.name = nein.text.limit_runes("${v.name}$line", QUERY_LIMIT) }
+    s.models = .Some(v)
+}
+
+// -----------------------------------------------------------------------------
+// PINTAR
+// -----------------------------------------------------------------------------
+
+@derive(Copy)
+struct Columns { label: u64, model: u64, level: u64, bar: bool, origin: bool }
+
+// Con sitio: modelo, barra de esfuerzo y origen; al estrecharse se van el origen y después la barra.
+fn columns_of(width: u64) -> Columns {
+    if width >= 64 { return Columns { label: 11, level: 11, bar: true, origin: true, model: width - 45 } }
+    if width >= 50 { return Columns { label: 11, level: 11, bar: true, origin: false, model: width - 36 } }
+    Columns { label: 9, level: 7, bar: false, origin: false, model: nein.text.most(4, nein.text.less(width, 20)) }
+}
+
+fn Session.profile_title(s: Session, v: ModelsView, width: u64) -> str {
+    let p = s.p
+    let title = heading(p, 1, s.l("MODELOS", "MODELS"))
+    if v.rows.len() < 2 { return title }
+    title.push("  ${p.fg(FAINT, s.l("perfil", "profile"))} ${p.fg(CONCRETE, s.profile_name(v.current()))}")
+    if v.profile_changed() { title.push(" ${p.fg(YELLOW, "•")}") }
+    let keys = if v.draft.profile.is_empty() { s.l("p cambia · g guarda como", "p switch · g save as") } else { s.l("p cambia · g guarda como · n renombra · x borra", "p switch · g save as · n rename · x delete") }
+    let room = nein.text.less(width, nein.text.width(title) + 3)
+    if room >= nein.text.width(keys.split(" · ")[0]) { title.push("   ${p.fg(FAINT, fit_keys(keys, room))}") }
+    nein.text.truncate(title, width)
+}
+
+fn Session.model_row(s: Session, v: ModelsView, row: str, width: u64) -> str {
+    let p = s.p
+    let c = columns_of(width)
+    let label = nein.text.pad(s.row_name(row), c.label)
+    let choice = v.choice(row)
+    // Con el enrutador se ve a quién le tocó este encargo. Si un nombre no cabe, lo que lo distingue es su id.
+    let name = if choice.model.is_empty() { "–" } else { choice.model.clone() }
+    let routed = if s.route is .Some(r) { "${choice.model} → ${short_model(r.0)}" } else { "" }
+    if row == SESSION_ROW && name == nein.router.AUTO && !routed.is_empty() && !v.changed(row) && nein.text.width(routed) <= c.model { name = routed } else if nein.text.width(name) > c.model { name = short_model(name) }
+    let filled = if level_rank(choice.thinking) is .Some(i) { i + 1 } else { 0 }
+    let bar = if c.bar { "${p.fg(CONCRETE, std.text.repeat("▰", filled))}${p.fg(STRUCTURE, std.text.repeat("▱", THINKING.len() - filled))} " } else { "" }
+    let parts: Vec<str> = [if row == v.row() { p.bold(p.fg(CONCRETE, label)) } else { p.fg(MUTED, label) }, p.fg(CONCRETE, nein.text.pad(name, c.model)), "$bar${p.fg(CONCRETE, nein.text.pad(choice.thinking, c.level))}"]
+    if c.origin { parts.push(p.fg(FAINT, nein.text.pad(if row == SESSION_ROW { s.l("ahora", "now") } else if v.draft.agents.routes.contains(row) { s.l("ajuste", "setting") } else { s.l("paquete", "package") }, ORIGIN))) }
+    "${std.text.join(parts, if c.bar { "  " } else { " " })}${if v.changed(row) { " ${p.fg(YELLOW, "•")}" } else { "" }}".trim_end()
+}
+
+fn context_label(tokens: u64) -> str {
+    if tokens == 0 { return "" }
+    if tokens < 1_000_000 { return "${tokens / 1000}K" }
+    if tokens % 1_000_000 == 0 { "${tokens / 1_000_000}M" } else { "${std.text.fmt_f64_fixed(tokens.to_f64() / 1_000_000.0, 1)}M" }
+}
+
+fn Session.catalog_body(s: Session, v: ModelsView, width: u64, rows: u64) -> Body {
+    let p = s.p
+    let row = v.row()
+    let options = v.options()
+    let place = if options.is_empty() { "" } else { " · ${s.position(nein.text.least(v.pick, options.len() - 1) + 1, options.len())}" }
+    let use_ = s.row_name(row)
+    let lines: Vec<str> = [nein.text.truncate("${heading(p, 2, s.l("MODELO", "MODEL"))}${p.fg(FAINT, "  ${s.l("para $use_", "for $use_")}$place")}", width), ""]
+    if options.is_empty() { lines.push(p.fg(FAINT, s.no_matches())); return Body { lines } }
+    // Al estrecharse se van el nombre, la marca de «actual» y el contexto; el id se ve entero mientras quepa.
+    let ids: u64 = 0
+    let widest: u64 = 0
+    for one in options { if !one.custom { ids = nein.text.most(ids, nein.text.width(one.model.id)); widest = nein.text.most(widest, nein.text.width(one.model.name)) } }
+    let now = s.l("actual", "current")
+    let mark = 2 + nein.text.width(now)
+    let show_context = ids + 2 + CONTEXT <= width
+    let show_mark = ids + 2 + CONTEXT + mark <= width
+    let names = nein.text.least(widest, nein.text.less(width, ids + 4 + CONTEXT + mark))
+    let current = v.choice(row).model.clone()
+    let room = nein.text.most(1, nein.text.less(rows, 2))
+    let top = nein.text.least(nein.text.less(v.pick, room / 2), nein.text.less(options.len(), room))
+    let marked: Option<u64> = .None
+    for i in top..nein.text.least(top + room, options.len()) {
+        let m = options[i].model
+        if i == v.pick { marked = .Some(lines.len()) }
+        if options[i].custom { lines.push(p.fg(CONCRETE, nein.text.truncate(s.l("usar ${m.id} tal cual", "use ${m.id} as typed"), width))); continue }
+        let id = nein.text.pad(m.id, nein.text.least(ids, width))
+        let slash = if (try id.find("/")) is .Ok(at) { at + 1 } else { 0 }
+        let rest = p.fg(CONCRETE, id[slash..].clone())
+        let line = "${p.fg(FAINT, id[0..slash].clone())}${if i == v.pick { p.bold(rest) } else { rest }}"
+        if names >= 8 { line.push("  ${p.fg(MUTED, nein.text.pad(m.name, names))}") }
+        if show_context { line.push("  ${p.fg(FAINT, nein.text.pad_left(context_label(m.context), CONTEXT))}") }
+        if show_mark && m.id == current { line.push("  ${p.fg(FAINT, now)}") }
+        lines.push(line.trim_end())
+    }
+    Body { lines, marked }
+}
+
+fn Session.models_body(s: Session, width: u64, rows: u64) -> Body {
+    let .Some(v) = s.models.clone() else { return Body {} }
+    if v.picking { return s.catalog_body(v, width, rows) }
+    let p = s.p
+    let c = columns_of(width)
+    let lines: Vec<str> = [s.profile_title(v, width), ""]
+    // En estrecho las tres columnas se explican solas y la fila de cabecera no cabe entera.
+    if c.bar {
+        let head: Vec<str> = [nein.text.pad(s.l("uso", "use"), c.label), nein.text.pad(s.l("modelo", "model"), c.model), nein.text.pad(s.l("esfuerzo", "effort"), BAR + c.level)]
+        if c.origin { head.push(s.l("origen", "source")) }
+        lines.push(p.fg(FAINT, std.text.join(head, "  ").trim_end()))
+    }
+    let at = lines.len() + v.cursor
+    for row in v.rows { lines.push(s.model_row(v, row, width)) }
+    if !s.broken.is_empty() {
+        lines.push("")
+        for line in nein.text.wrap(s.l("los ajustes guardados no se pueden editar aquí: ${s.broken}", "the saved settings cannot be edited here: ${s.broken}"), width) { lines.push(p.fg(MUTED, line)) }
+    }
+    let (shown, marked) = windowed(lines, .Some(at), rows)
+    Body { lines: shown, marked }
+}
+
+fn Session.model_hint(s: Session, v: ModelsView) -> str {
+    let row = v.row()
+    // Con el enrutador, la fila de la sesión dice quién responde ahora de verdad.
+    if row == SESSION_ROW && !v.changed(row) {
+        if s.route is .Some(r) {
+            let model = short_model(r.0)
+            return s.l("ahora responde $model · ${r.1}${if r.2.is_empty() { "" } else { " (${r.2})" }} · cambia al guardar, solo aquí", "now answering: $model · ${r.1}${if r.2.is_empty() { "" } else { " (${r.2})" }} · changes on save, here only")
+        }
+    }
+    match row {
+        "sesion" => s.l("el modelo de esta conversación · cambia al guardar y no se guarda para otras", "the model for this conversation · changes on save, not kept for others")
+        "principal" => s.l("el modelo con el que se abre una sesión · vale al abrir la siguiente", "the model a session opens with · applies when the next one opens")
+        "mecanico" => s.l("documentación, textos y estilos, sin lógica · vale desde el próximo encargo", "docs, copy and styles, no logic · applies from the next job")
+        "ordinario" => s.l("comportamiento acotado, el encargo normal · vale desde el próximo encargo", "bounded behaviour, the normal job · applies from the next job")
+        "riesgo" => s.l("datos, permisos, contratos y despliegue · vale desde el próximo encargo", "data, permissions, contracts and deployment · applies from the next job")
+        _ => s.l("diseño y decisiones sin cerrar · vale desde el próximo encargo", "design and open decisions · applies from the next job")
+    }
+}
+
+fn Session.models_foot(s: Session, width: u64, across: u64, pick_keys: str, filter_hint: str) -> Foot {
+    let .Some(v) = s.models.clone() else { return s.plain_foot(width, across, [], "") }
+    let p = s.p
+    let room = nein.text.most(1, nein.text.less(width, 2))
+    if v.picking { return s.plain_foot(width, across, [s.field(v.query, filter_hint, width), ""], pick_keys) }
+    let failure = if v.failure.is_empty() { "" } else { "  ${p.fg(REMOVED, nein.text.truncate("× ${v.failure}", room))}" }
+    if v.naming != .None { return s.plain_foot(width, across, [s.field(v.name, s.l("nombre del perfil", "profile name"), width), failure], s.l("enter guarda · esc vuelve", "enter saves · esc back")) }
+    let hint = if v.warned { p.fg(CONCRETE, nein.text.truncate(s.l("cambios sin guardar · s guarda · esc otra vez los descarta", "unsaved changes · s saves · esc again discards them"), room)) } else { p.fg(FAINT, nein.text.truncate(s.model_hint(v), room)) }
+    s.plain_foot(width, across, [if failure.is_empty() { "  $hint" } else { failure }, ""], s.l("↑↓ mover · enter modelo · e esfuerzo · r restablece · s guarda · esc cierra", "↑↓ move · enter model · e effort · r reset · s save · esc close"))
+}

@@ -1,0 +1,152 @@
+// =============================================================================
+// [UI] RATÓN, SELECCIÓN Y COPIA
+// La interfaz pide el ratón para la rueda y los clics, así que la selección es
+// suya: arrastrar marca lo elegido y al soltar queda copiado tal como se ve. El
+// carril, que comparte las mismas filas, nunca entra en lo copiado.
+// =============================================================================
+namespace nein.ui
+
+/// Una celda del texto: la línea, contada desde la primera de todas, y su columna.
+@derive(Copy)
+struct Spot { line: u64, column: u64 }
+
+/// Dura lo que el arrastre. `x`, `y` es donde se pulsó: soltar ahí sin moverse es un clic.
+@derive(Copy)
+pub struct Marking { from: Spot, to: Spot, x: u64, y: u64, moved: bool }
+
+@derive(Copy, Eq)
+pub enum Press { Down, Drag, Up }
+
+fn Session.spot_at(mut s: Session, x: u64, y: u64) -> Option<Spot> {
+    // La cabecera, el pie y el carril no se seleccionan.
+    if s.too_small() || y < 2 || s.over_rail(x) { return .None }
+    let rows = s.room()
+    if y - 2 >= rows { return .None }
+    let width = s.total()
+    let v = s.shown(width, rows)
+    .Some(Spot { line: v.top + y - 2, column: nein.text.less(x, 2) })
+}
+
+fn Marking.ends(m: Marking) -> (Spot, Spot) { if m.to.line < m.from.line || (m.to.line == m.from.line && m.to.column < m.from.column) { (m.to, m.from) } else { (m.from, m.to) } }
+
+/// Qué columnas de una línea quedan dentro de la selección.
+fn Marking.stretch(m: Marking, line: u64, width: u64) -> (u64, u64) {
+    let (first, last) = m.ends()
+    if line < first.line || line > last.line { return (0, 0) }
+    (if line == first.line { nein.text.least(first.column, width) } else { 0 }, if line == last.line { nein.text.least(last.column + 1, width) } else { width })
+}
+
+/// Pinta lo elegido de una línea como una selección de terminal.
+fn Session.highlighted(s: Session, line: str, index: u64) -> str {
+    let .Some(m) = s.marking else { return line.clone() }
+    if !m.moved { return line.clone() }
+    let width = nein.text.width(line)
+    let (start, end) = m.stretch(index, width)
+    if end <= start { return line.clone() }
+    let text = nein.text.strip(nein.text.cut(line, start, end))
+    "${nein.text.cut(line, 0, start)}${if s.p.color { s.p.bg(STRUCTURE, s.p.fg(CONCRETE, text)) } else { "\u{1b}[7m$text\u{1b}[27m" }}${nein.text.cut(line, end, width)}"
+}
+
+// La barra delante del código y de la salida de un recibo no se copia: se quiere lo que hay detrás.
+fn gutter(plain: str) -> u64 {
+    let at: u64 = 0
+    while at < plain.len() && plain.byte(at) == ' ' { at += 1 }
+    if !std.text.matches_at(plain, at, "│") { return 0 }
+    at + (if std.text.matches_at(plain, at, "│ ") { 2 } else { 1 })
+}
+
+// Una línea por fila, sin espacios de relleno.
+fn Session.chosen(mut s: Session, m: Marking) -> str {
+    let width = s.total()
+    let (first, last) = m.ends()
+    let out: Vec<str> = []
+    let v = s.all_lines(width, first.line, last.line + 1)
+    for i in 0..v.len() {
+        let plain = nein.text.strip(v[i])
+        let (start, end) = m.stretch(first.line + i, nein.text.width(plain))
+        out.push(nein.text.cut(plain, nein.text.most(start, gutter(plain)), end).trim_end())
+    }
+    std.text.join(out, "\n").trim_matches("\n")
+}
+
+pub fn Session.mouse(mut s: Session, action: Press, x: u64, y: u64) {
+    match action {
+        .Down => {
+            s.marking = .None
+            if s.closing { return }
+            // En la conversación puede empezar una selección: el clic espera a ver si se suelta ahí mismo.
+            if s.spot_at(x, y) is .Some(at) { s.marking = .Some(Marking { from: at, to: at, x, y, moved: false }) } else { s.click(x, y) }
+        }
+        .Drag => {
+            let .Some(held) = s.marking else { return }
+            let rows = s.room()
+            // Arrastrar por encima o por debajo desplaza la conversación, para elegir más de lo que cabe.
+            if s.view() == .None { if y < 2 { s.scroll_up(1) } else if y >= 2 + rows { s.scroll_down(1) } }
+            let width = s.total()
+            let v = s.shown(width, rows)
+            let row = nein.text.least(nein.text.less(y, 2), nein.text.less(rows, 1))
+            let to = Spot { line: nein.text.least(v.top + row, nein.text.less(v.count, 1)), column: nein.text.less(x, 2) }
+            s.marking = .Some(Marking { to, moved: held.moved || x != held.x || y != held.y, ..held })
+        }
+        .Up => {
+            let .Some(held) = s.marking else { return }
+            let text = if held.moved { s.chosen(held) } else { "" }
+            s.marking = .None
+            if held.moved { s.yank(text, s.nothing_to_copy()) } else { s.click(x, y) }
+        }
+    }
+}
+
+/// En un recibo, lo que enter con el foco en él; en el carril, abre un diff o despliega las tareas.
+fn Session.click(mut s: Session, x: u64, y: u64) {
+    // Con una pregunta abierta los clics no cuentan: lo que hay que hacer es contestarla.
+    if s.closing || !s.asks.is_empty() || s.too_small() || y < 2 { return }
+    let row = y - 2
+    if s.over_rail(x) {
+        let r = s.rail_of(s.rail_room())
+        if row >= r.lines.len() { return }
+        let line = r.lines[row]
+        if line.task {
+            // El carril no salta bajo el puntero: sigue donde estaba mientras quepa.
+            let top = s.rail_top
+            s.toggle_tasks(false)
+            s.rail_top = nein.text.least(top, s.rail_of(s.rail_room()).over)
+        } else if line.scope { s.toggle_steps() } else if !line.step.is_empty() { s.toggle_step(line.step) } else if line.file is .Some(file) { s.open_changes(file) }
+        return
+    }
+    let rows = s.room()
+    if s.view() != .None || row >= rows { return }
+    let page = s.page(s.total())
+    let line = s.top_of(page.total, rows) + row
+    for one in page.places {
+        if line < one.start || line >= one.start + one.size || s.entries[one.entry].kind != .Tool { continue }
+        s.unfold(one.entry)
+        s.scroll = nein.text.least(s.scroll, s.max_scroll())
+        return
+    }
+}
+
+/// Lo que se copia del bloque elegido: de una respuesta, su texto; de un recibo, su salida o lo que se ve de él.
+fn Session.copyable(mut s: Session, index: u64) -> str {
+    if s.entries[index].kind == .Text { return s.entries[index].text.trim() }
+    // De una racha plegada lo que hay es su fila: la salida de su primer recibo no es la suya.
+    let output = rtrim_newlines(s.entries[index].output)
+    if !output.is_empty() && !s.folded_at(index) { return output }
+    let page = s.page(s.total())
+    let .Some(place) = page.place(index) else { return "" }
+    nein.text.strip(std.text.join([s.line_at(page, i) for i in place.start..place.start + place.size], "\n"))
+}
+
+/// Lo que hay dentro de los bloques de código de un markdown; uno sin cerrar cuenta hasta el final.
+fn code_of(markdown: str) -> str {
+    let blocks: Vec<str> = []
+    let current: Vec<str> = []
+    let inside = false
+    for line in markdown.split("\n") {
+        if !line.trim().starts_with("```") { if inside { current.push(line.clone()) }; continue }
+        if inside { blocks.push(std.text.join(current, "\n")); current.clear() }
+        inside = !inside
+    }
+    if inside && !current.is_empty() { blocks.push(std.text.join(current, "\n")) }
+    std.text.join(blocks, "\n\n")
+}

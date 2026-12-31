@@ -1,0 +1,184 @@
+// =============================================================================
+// [UI] RECIBOS DE HERRAMIENTA
+// Una llamada, una línea: verbo, objeto y lo que salió, en el idioma de la
+// interfaz. Y qué está haciendo ein, dicho por la herramienta que usa.
+// =============================================================================
+namespace nein.ui
+
+fn raw_path(args: std.json.Value) -> str {
+    let path = nein.js.text(args, "file_path")
+    if path.is_empty() { nein.js.text(args, "path") } else { path }
+}
+
+fn verb_of(tool: str, en: bool) -> str {
+    let (es, ens) = match tool {
+        "read" => ("lee", "reads")
+        "bash" => ("ejecuta", "runs")
+        "edit" => ("edita", "edits")
+        "write" => ("escribe", "writes")
+        "grep" => ("busca", "searches")
+        "find" => ("localiza", "finds")
+        "ls" => ("lista", "lists")
+        "codegraph_explore" => ("explora", "explores")
+        "nein_set_task" => ("encargo", "task")
+        "nein_escalate" => ("escala", "escalates")
+        "nein_ask" => ("pregunta", "asks")
+        "nein_plan" => ("plan", "plan")
+        "nein_job" => ("proceso", "job")
+        "nein_work" => ("trabajo", "work")
+        _ => ("", "")
+    }
+    if es.is_empty() { nein.text.after(tool, "mcp__").replace("__", " · ").replace("_", " ") } else if en { ens } else { es }
+}
+
+const NAMED: [str; 9] = ["command", "query", "path", "file_path", "pattern", "prompt", "message", "reason", "action"]
+
+/// El verbo y el objeto de una llamada.
+fn Session.receipt_of(s: Session, e: Entry) -> (str, str) {
+    let a = e.args
+    let path = nein.home.short(raw_path(a), s.o.project, s.o.user)
+    let verb = verb_of(e.tool, s.o.lang == "en")
+    match e.tool {
+        "read" => {
+            if nein.home.base(path) == "SKILL.md" { return ("skill", nein.home.base(nein.home.parent(path))) }
+            let from = nein.js.whole(a, "offset")
+            if nein.js.whole(a, "limit") is .Some(limit) { let first = from ?? 1; return (verb, "$path:$first-${first + limit - 1}") }
+            (verb, if from is .Some(first) { "$path:$first" } else { path })
+        }
+        "bash" => (verb, nein.text.one_line(nein.js.text(a, "command")))
+        "edit" | "write" => (verb, path)
+        "grep" | "find" => (verb, "${nein.text.one_line(nein.js.text(a, "pattern"))}${if path.is_empty() { "" } else { " · $path" }}")
+        "ls" => (verb, if path.is_empty() { "." } else { path })
+        "codegraph_explore" => (verb, nein.text.one_line(nein.js.text(a, "query")))
+        "nein_set_task" => (verb, nein.js.text(a, "clase"))
+        "nein_escalate" => (verb, nein.text.one_line(nein.js.text(a, "reason")))
+        "nein_ask" => (verb, std.text.join([nein.text.one_line(nein.js.text(q, "question")) for q in nein.js.list(a, "questions") if !nein.js.text(q, "question").is_empty()], " · "))
+        "nein_plan" => (verb, nein.text.one_line(nein.js.text(a, "summary")))
+        "nein_job" => {
+            let command = nein.text.one_line(nein.js.text(a, "command"))
+            (verb, if command.is_empty() { nein.text.one_line("${nein.js.text(a, "action")} ${nein.js.text(a, "id")}") } else { command })
+        }
+        _ => {
+            // Se prefieren los nombres habituales: el orden de los argumentos lo decide el modelo.
+            for name in NAMED { let said = nein.js.text(a, name).trim(); if !said.is_empty() { return (verb, nein.text.one_line(said)) } }
+            (verb, "")
+        }
+    }
+}
+
+fn is_index_error(e: Entry) -> bool { e.tool == "codegraph_explore" && e.output.starts_with("[ERR]") }
+
+fn kept_manual(e: Entry) -> bool { (e.tool == "nein_set_task" || e.tool == "nein_escalate") && std.text.lower(e.output).contains("manual") }
+
+/// Si el recibo se marca como fallido. Mantener el modelo que eligió la persona no lo es.
+fn is_bad(e: Entry) -> bool { is_index_error(e) || (e.failed && !kept_manual(e)) }
+
+/// Recuento de líneas de un diff, sin contar las cabeceras.
+fn diff_count(diff: str) -> str {
+    let added: u64 = 0
+    let removed: u64 = 0
+    for line in diff.split("\n") {
+        if line.starts_with("+") && !line.starts_with("+++") { added += 1 }
+        if line.starts_with("-") && !line.starts_with("---") { removed += 1 }
+    }
+    if added + removed == 0 { "" } else { "+$added −$removed" }
+}
+
+/// Lo que salió, en pocas palabras. Las herramientas contestan al modelo en inglés: aquí se resumen.
+fn Session.outcome_of(s: Session, e: Entry) -> str {
+    let out = e.output
+    let failure = s.l("falló", "failed")
+    let last = nein.text.last_line(out)
+    if e.failed && !e.ran { return s.l("no ejecutado", "not run") }
+    if e.failed && !e.tool.starts_with("nein_") {
+        if out.trim() == "Command aborted" || out.ends_with("\nCommand aborted") { return s.l("interrumpido", "interrupted") }
+        if nein.re.groups(r"(?i)exited with code (\d+)", out) is .Some(g) { return s.l("salió con código ${g[1]}", "exited with code ${g[1]}") }
+        return if last.is_empty() { failure } else { last }
+    }
+    let count = nein.text.line_count(out)
+    match e.tool {
+        "read" => {
+            if nein.home.base(raw_path(e.args)) == "SKILL.md" { return s.l("cargada", "loaded") }
+            let lines = s.lines_word(count)
+            return if out.contains("\n\n[Showing lines ") || nein.js.flag(nein.js.child(e.details, "truncation"), "truncated") { "$lines · ${s.l("recortado", "truncated")}" } else { lines }
+        }
+        "bash" => return if count > 0 && out.trim() != "(no output)" { s.lines_word(count) } else { s.l("sin salida", "no output") }
+        "edit" => { let counted = diff_count(nein.js.text(e.details, "diff")); return if counted.is_empty() { s.l("editado", "edited") } else { counted } }
+        "write" => return s.lines_word(nein.text.line_count(nein.js.text(e.args, "content")))
+        "grep" | "find" | "ls" => {
+            let found = out.trim()
+            return if found.is_empty() || found.starts_with("No matches found") || found.starts_with("No files found") { s.l("sin resultados", "no results") } else { let n = nein.text.line_count(found); s.plural(n, "resultado", "resultados", "result", "results") }
+        }
+        "codegraph_explore" => {
+            if out.starts_with("[ERR]") { return s.l("índice no disponible", "index unavailable") }
+            if nein.re.groups(r"Found (\d+) symbols? across (\d+) files?", out) is .Some(g) {
+                let symbols = std.text.parse_u64(g[1]) ?? 0
+                let files = std.text.parse_u64(g[2]) ?? 0
+                return "${s.plural(symbols, "símbolo", "símbolos", "symbol", "symbols")} · ${s.plural(files, "archivo", "archivos", "file", "files")}"
+            }
+        }
+        "nein_set_task" | "nein_escalate" => {
+            if kept_manual(e) { return s.l("modelo manual: se mantiene", "manual model: kept") }
+            if e.failed { return s.l("sin cambio", "no change") }
+            return if e.tool == "nein_escalate" { s.l("riesgo desde la próxima petición", "risk from the next request") } else { s.l("desde la próxima petición", "from the next request") }
+        }
+        "nein_ask" => if !e.failed {
+            let answered = nein.js.count(e.details, "answered")
+            return if answered > 0 { s.plural(answered, "respuesta", "respuestas", "answer", "answers") } else { s.l("sin respuesta", "no answer") }
+        }
+        "nein_job" | "nein_work" => if !last.is_empty() { return last }
+        _ => ()
+    }
+    if e.failed { if last.is_empty() { failure } else { last } } else { s.l("hecho", "done") }
+}
+
+// -----------------------------------------------------------------------------
+// MODO DE ACTIVIDAD
+// En inglés en los dos idiomas. Un modo equivocado solo se ve, nunca decide nada.
+// -----------------------------------------------------------------------------
+
+fn file_activity(path: str) -> str {
+    let low = std.text.lower(path)
+    if low.ends_with("work.md") { return "planning" }
+    if nein.re.hits(r"\.(test|spec)\.[cm]?[jt]sx?$|(^|/)(tests?|__tests__)/|_tests\.blood$", path) { return "testing" }
+    if nein.re.hits(r"\.(md|mdx|markdown|txt|rst|adoc)$|(^|/)docs/", low) { return "documenting" }
+    "coding"
+}
+
+/// Un comando compuesto vale por su parte más significativa: probar pesa más que preparar.
+fn command_activity(command: str) -> str {
+    if nein.re.hits(r"\b(bun|npm|pnpm|yarn|npx|bunx)\s+(run\s+)?(test|tests|check|typecheck|lint|e2e|vitest|jest|playwright|tsc)\b|\bbun\s+(run\s+)?\S*\btests?/|\b(vitest|jest|pytest|playwright|mocha|ava|phpunit|rspec)\b|\bgo\s+(test|vet)\b|\bcargo\s+(test|clippy|check)\b|\bblood\s+(test|check|lint)\b|\b(tsc|vue-tsc|eslint|biome|ruff|mypy|golangci-lint|shellcheck|actionlint)\b|\bnuxi\s+typecheck\b|(^|&&|;|\b(bash|sh|zsh|bun|node|python3?))\s*\S*\bcheck\.sh\b|\bmake\s+(test|check|lint)\b", command) { return "testing" }
+    if nein.re.hits(r"\bgit\s+(commit|push|merge|rebase|cherry-pick|tag|switch|checkout|reset|revert|pull|stash|am)\b|\bgh\s+(pr|release)\b", command) { return "committing" }
+    if nein.re.hits(r"\b(bun|npm|pnpm|yarn)\s+(run\s+)?(build|install|add|i|ci)\b|\bgo\s+(build|install|mod|generate)\b|\b(cargo|blood)\s+build\b|\bmake\b|\bdocker\s+(build|compose)\b|(^|[\s/])build[\w-]*\.sh\b|\bdrizzle-kit\b", command) { return "building" }
+    let parts = [one.words.clone() for one in nein.guard.segments(command) if one.words[0] != "cd"]
+    if !parts.is_empty() && parts.all({ words => nein.re.hits(r"^(rg|grep|cat|head|tail|less|ls|find|fd|tree|wc|file|stat|pwd|which|echo|jq|sed -n|git (status|log|diff|show|blame|branch|grep|ls-files|rev-parse))\b", std.text.join(words, " ")) }) { return "exploring" }
+    "running"
+}
+
+fn activity_of(tool: str, args: std.json.Value) -> str {
+    match tool {
+        "read" | "grep" | "find" | "ls" | "codegraph_explore" => "exploring"
+        "edit" | "write" => file_activity(raw_path(args))
+        "bash" | "nein_job" => command_activity(nein.js.text(args, "command"))
+        "nein_set_task" | "nein_escalate" => "planning"
+        "nein_ask" | "nein_plan" => "asking"
+        _ => if tool.starts_with("mcp__context7__") { "researching" } else { "working" }
+    }
+}
+
+/// Las rutas que dicen dónde se trabaja: lo que se edita y a dónde entra un comando. Leer fuera no cuenta.
+fn places_of(tool: str, args: std.json.Value, project: str, user: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if tool == "edit" || tool == "write" {
+        let path = raw_path(args)
+        if !path.is_empty() { out.push(nein.home.absolute(path, project, user)) }
+        return out
+    }
+    let command = nein.js.text(args, "command")
+    if !command.contains("cd ") && !command.contains("-C") { return out }
+    for g in nein.re.all(r#"(^|[\s;&|(])(cd|git\s+-C)\s+("[^"]+"|'[^']+'|[^\s;&|)]+)"#, command) {
+        let path = g[3].trim_matches("\"").trim_matches("'")
+        if !path.contains("$") { out.push(nein.home.absolute(path, project, user)) }
+    }
+    out
+}
