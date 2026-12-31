@@ -42,7 +42,8 @@ Siguiente: publicar 0.1.0-alpha.4; Samu prueba el puente de Claude con su cuenta
 - [x] T12 · `u` instala lo anunciado, `enter` no se adelanta al aviso y `update` no retrocede — `front_tests`, `installer-e2e.sh` y dos sondas.
 - [x] T14 · Segunda revisión (6 hallazgos sobre 9c80b56) y fuga por el Git de la copia, hallada al corregirlos — `bench_tests`, `sandbox_tests`, `engine/run_tests`, `setup_tests` y las sondas del revisor.
 - [x] T16 · Tercera revisión (4 hallazgos sobre ad75fc3, ninguno de seguridad) — `route_tests`, `setup_tests`, `run_tests`, `bench_tests` y sus sondas.
-- [ ] T15 · Revisión de T14 y T16 terminada y sin hallazgos abiertos. Blocked by: T16.
+- [x] T17 · Cuarta revisión (2 hallazgos sobre 635f4bf): un cerrojo por canal para instalar, volver y desinstalar, y la ruta del enrutador se conserva — `installer-e2e.sh`, `route_tests` y sus sondas.
+- [ ] T15 · Revisión de T17 terminada y sin hallazgos abiertos. Blocked by: T17.
 - [ ] T13 · Publicar 0.1.0-alpha.4. Blocked by: T15.
 
 ## Registro
