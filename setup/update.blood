@@ -103,6 +103,8 @@ pub fn update_to(h: nein.home.Home, version: str) -> u8 needs { nein.home.World 
 
 fn install_from(h: nein.home.Home, rest: Vec<str>, version: str) -> u8 needs { nein.home.World } {
     let m = manifest(target(h, h.channel)) catch { Trouble { why } => return told("UPDATE_FAIL", why) }
+    // GUARD -> Una portada abierta desde antes puede anunciar una versión que ya se ha superado.
+    if !version.is_empty() && !newer(version, m.version) { say("// 000 AL DÍA · ${m.version}"); return 0 }
     let url = "${site(h)}/install.sh"
     let got = nein.home.run_within("curl", fetching(url, 60), "", 60_000)
     if !nein.home.ok(got) || !got.stdout.starts_with("#!/bin/sh\n") { return told("UPDATE_FAIL", "no se pudo bajar $url") }
