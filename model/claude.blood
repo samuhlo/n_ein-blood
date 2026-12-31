@@ -20,7 +20,7 @@ pub fn access(h: nein.home.Home) -> Access needs { std.sys.Fs } {
     Access { plan: (nein.home.read(h.path(PLAN)) ?? "").trim() }
 }
 
-/// Si se puede usar pero falta entrar.
+/// Si se puede usar pero falta entrar, según el último apunte: para pintar sin esperar.
 pub fn pending(h: nein.home.Home) -> bool needs { std.sys.Fs } { let a = access(h); a.why.is_empty() && a.plan.is_empty() }
 
 pub fn catalog(h: nein.home.Home, move list: Vec<nein.catalog.Model>) -> Vec<nein.catalog.Model> needs { std.sys.Fs } {
@@ -120,6 +120,12 @@ priv fn subscription(h: nein.home.Home) -> str needs { nein.home.World } fails {
     if !nein.home.ok(out) || !nein.js.flag(v, "loggedIn") || nein.js.text(v, "authMethod") != "claude.ai" || nein.js.text(v, "apiProvider") != "firstParty" || !nein.guard.one_of(["pro", "max", "ultra", "team", "enterprise"], plan) { plan = "" }
     if plan != access(h).plan { let _ = try nein.home.write_private(h.path(PLAN), plan) }
     plan
+}
+
+/// Lo mismo, preguntando a Claude Code: el apunte puede faltar, o la sesión haber caducado.
+pub fn needs_login(h: nein.home.Home) -> bool needs { nein.home.World } fails { nein.responses.Trouble } {
+    if !access(h).why.is_empty() { return false }
+    subscription(h)?.is_empty()
 }
 
 // [AUTH] La terminal pertenece al ejecutable oficial durante todo el inicio de sesión.

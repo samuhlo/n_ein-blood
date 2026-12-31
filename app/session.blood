@@ -167,7 +167,10 @@ fn attend(mut f: Front, mut s: nein.ui.Session, p: nein.engine.Port, errands: st
                 .Compact => { let _ = p.orders.send(.Compact("")) }
                 // Un modelo de Claude espera a que se entre: si no, la sesión se queda con uno que no responde.
                 .Model { id, thinking } => if f.connect && nein.claude.selected(id) { f.wanted = .Some(nein.router.Route { model: id, thinking }) } else { let _ = p.orders.send(.Model { id, thinking }) }
-                .Connect => f.connect = nein.claude.pending(f.h)
+                .Connect => {
+                    f.connect = nein.claude.needs_login(f.h) catch { t => { s.say(.Warning, t.message()); false } }
+                    if !f.connect { s.receive(.Models(nein.claude.catalog(f.h, s.catalog.filter({ one => !nein.claude.selected(one.id) })))) }
+                }
                 .SaveModels(m) => {
                     let saved = try nein.settings.save(f.h, m)
                     if saved is .Err(e) { s.models_saved("${e.kind.message()} · ${e.path}") } else { s.models_saved(""); let _ = p.orders.send(.Reload) }

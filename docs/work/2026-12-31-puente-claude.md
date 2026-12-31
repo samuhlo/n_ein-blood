@@ -51,6 +51,7 @@ Siguiente: publicar 0.1.0-alpha.5 al acabar la revisión (T20); después, Samu p
 - [x] T13 · Publicar 0.1.0-alpha.4 — PR 6 y etiqueta; SHA-256, atestaciones, Pages y salto real de la alpha.3 con `u`.
 - [x] T19 · Claude visible sin configurar (P9) — `./scripts/check.sh` y recorrido de portada y `/modelos` en terminal
 - [x] T21 · Entrar desde `/modelos` y llavero de macOS (P9) — recorrido en terminal con un Claude Code de mentira: guardar, cancelar, entrar y responder
+- [x] T22 · Sexta revisión (2 hallazgos leves sobre ae91db3, ninguno de seguridad): se pregunta a Claude Code si hay sesión y solo se pide entrar por lo que se cambia — `ui/route_tests.blood`, `model/claude_tests.blood` y `./scripts/check.sh`
 - [ ] T20 · Publicar 0.1.0-alpha.5. Blocked by: revisión.
 
 ## Registro

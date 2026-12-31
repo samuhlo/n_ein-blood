@@ -56,6 +56,12 @@ if [ -f "$CLAUDE_CONFIG_DIR/plan" ]; then echo '{"loggedIn":true,"authMethod":"c
         assert before.len() == 3 && before[0].id == "claude/opus" && before[0].name.ends_with(" · login")
         assert account(h, ["login"]) == 0
         assert access(h).plan == "max" && catalog(h, [])[0].name == "Claude Code · opus"
+        // Manda lo que diga Claude Code: el apunte puede faltar o haberse quedado viejo.
+        std.sys.Fs.remove(h.path(PLAN))?
+        assert access(h).plan.is_empty() && !needs_login(h)? && access(h).plan == "max"
+        std.sys.Fs.remove(std.path.join(h.path("claude"), "plan"))?
+        assert needs_login(h)? && access(h).plan.is_empty()
+        assert account(h, ["login"]) == 0
         assert account(h, ["logout"]) == 0
         assert access(h).plan.is_empty() && access(h).why.is_empty()
         // Una ruta indicada que no vale no se sustituye por la encontrada.
