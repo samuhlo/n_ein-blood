@@ -1,0 +1,179 @@
+// =============================================================================
+// [FLOW] QUIEN REVISA
+// Un bucle corto, sin interfaz ni sesión: lee, ejecuta en su copia y acaba con
+// un informe en JSON. Cada herramienta pasa por la guardia y cada orden, por el
+// aislamiento. AGENTS.md y lo demás de la rama son datos, no instrucciones: no
+// se cargan.
+// =============================================================================
+namespace nein.review
+
+/// `unavailable`: el modelo no llegó a decir nada (sin cuota, sin sesión, no existe).
+struct Answer { text: str = "", error: str = "", unavailable: bool = false, tokens: u64 = 0 }
+
+struct Job { h: nein.home.Home, servers: nein.auth.Servers, copy: str, origin: str, box: Sandbox, run: str, route: nein.router.Route, catalog: Vec<nein.catalog.Model>, graph: str }
+
+const AGENT_RETRIES: u64 = 4
+
+/// Lo que se está haciendo, para quien mira la revisión en curso.
+fn activity(h: nein.home.Home, run: str, what: str) needs { std.sys.Fs } { let _ = try nein.home.write_private(std.path.join(run_dir(h, run), "activity"), nein.text.limit_runes(nein.text.one_line(nein.text.clean(what)), 200)) }
+
+pub fn activity_now(h: nein.home.Home, run: str) -> str needs { std.sys.Fs } { nein.home.read(std.path.join(run_dir(h, run), "activity")) ?? "" }
+
+/// BLINDAJE -> La copia necesita su propio índice: el del original describe otros bytes. Sin él, no se ofrece.
+fn index_copy(h: nein.home.Home, copy: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let graph = nein.run.find_graph(h)
+    if graph.is_empty() || !nein.home.ok(nein.home.run_within(graph, ["init", "--yes", copy.clone()], copy, 300_000)) { return "" }
+    let v = nein.js.parse(nein.home.run(graph, ["status", "--json", copy.clone()], copy).stdout)
+    if nein.js.flag(v, "initialized") && nein.home.real(nein.js.text(v, "projectPath")) == nein.home.real(copy) { graph } else { "" }
+}
+
+fn Job.instructions(j: Job) -> str needs { std.sys.Fs } {
+    let persona = nein.home.read(std.path.join(j.h.assets, "persona.md")) ?? ""
+    let role = nein.home.read(std.path.join(j.h.assets, "reviewer.md")) ?? ""
+    "${persona.trim()}\n\n${role.trim()}\n\n${nein.settings.lang_directive(nein.settings.lang(j.h))}"
+}
+
+fn Job.ask(j: Job, ask: nein.responses.Ask) -> nein.responses.Reply needs { nein.home.World, http.Client, std.tasks.Tasks } fails { nein.responses.Trouble } {
+    let renewed = false
+    let attempt: u64 = 0
+    loop {
+        let token = nein.auth.token(j.h, j.servers) catch { nein.auth.Fault.Cancelled => fail .Cancelled, f => fail .Auth(f.message()) }
+        match try nein.responses.respond(j.servers.api, token, ask, j.run, { _ => () }) {
+            .Ok(reply) => return reply.clone()
+            .Err(.Auth(m)) => { if renewed { fail .Auth(m.clone()) }; renewed = true; nein.auth.expire(j.h) }
+            .Err(.Retry { message, after_ms }) => {
+                attempt += 1
+                if attempt > AGENT_RETRIES { fail .Refused(message.clone()) }
+                std.tasks.sleep(std.time.millis(nein.text.most(after_ms, 1000 << attempt).to_i64())) catch { _ => fail .Cancelled }
+            }
+            .Err(t) => fail t.clone()
+        }
+    }
+}
+
+fn Job.tool(j: Job, name: str, args: std.json.Value) -> nein.tools.Outcome needs { nein.home.World, std.tasks.Tasks } {
+    if name == "codegraph_explore" && !j.graph.is_empty() {
+        let files = nein.js.count(args, "maxFiles")
+        let out = nein.home.run(j.graph, ["explore", nein.js.text(args, "query"), "--max-files", if files == 0 { "3" } else { "$files" }], j.copy)
+        return if nein.home.ok(out) { nein.tools.said(out.stdout) } else { nein.tools.failed("CodeGraph failed; use grep and read. ${nein.text.last_line(out.stderr)}") }
+    }
+    let blocked = off_limits(j.h, j.box, j.copy, j.origin, name, args)
+    if !blocked.is_empty() { return nein.tools.failed(blocked) }
+    // FAIL CLOSED -> Sin aislamiento no se ofrece bash; si aun así llega, no se ejecuta.
+    if j.box.kind == "none" && nein.guard.one_of(["bash", "write", "edit"], name) { return nein.tools.failed("No OS sandbox: this review is read-only.") }
+    let place = nein.tools.Place { cwd: j.copy.clone(), user: j.h.user.clone(), tmp: j.h.tmp.clone(), env: clean_env(j.h, cache_of(j.h, j.origin)), wrap: j.box.wrap.clone() }
+    nein.run.plain_tool(place, name, args)
+}
+
+/// Trabaja hasta que el modelo deja de pedir herramientas.
+fn Job.work(j: Job, prompt: str) -> Answer needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let known = nein.catalog.find(j.catalog, j.route.model)
+    let context = if known is .Some(m) { m.context } else { 272_000 }
+    let ask = nein.responses.Ask {
+        model: nein.catalog.bare(j.route.model), effort: if known is .Some(m) { nein.catalog.clamp(m, j.route.thinking) } else { j.route.thinking.clone() }
+        instructions: j.instructions(), input: [nein.responses.user_item(prompt)], tools: nein.specs.reviewer(j.box.kind != "none", !j.graph.is_empty()), cache_key: j.run.clone()
+    }
+    let a = Answer {}
+    let spoke = false
+    let nudged = false
+    loop {
+        if std.tasks.scope_cancelled() { a.error = "cancelada"; return a }
+        let reply = j.ask(ask) catch { t => { a.error = if std.tasks.scope_cancelled() { "cancelada" } else { t.message() }; a.unavailable = !spoke && !std.tasks.scope_cancelled(); return a } }
+        spoke = true
+        a.tokens += reply.usage.input + reply.usage.output
+        ask.input.append_cloned(reply.items)
+        let said = ""
+        for b in reply.blocks { if !b.thinking { said.push(b.text) } }
+        if !said.trim().is_empty() { a.text = said }
+        if reply.calls.is_empty() {
+            if nudged || (try report_in(a.text)).is_ok() { return a }
+            // Un informe sin su bloque no se puede leer: se pide una vez.
+            nudged = true
+            ask.input.push(nein.responses.developer_item("Your answer must end with exactly one fenced `json` block with the report. Write it now, complete."))
+            continue
+        }
+        for c in reply.calls {
+            let args = nein.js.parse(c.args)
+            let main = std.text.join([one.clone() for one in [nein.js.text(args, "command"), nein.js.text(args, "path"), nein.js.text(args, "query"), nein.js.text(args, "pattern")] if !one.is_empty()], " · ")
+            activity(j.h, j.run, "${c.name} · $main")
+            let out = if std.tasks.scope_cancelled() { nein.tools.failed("cancelled") } else { j.tool(c.name, args) }
+            ask.input.push(if out.image is .Some((mime, data)) { nein.responses.image_item(c.id, out.output, mime, data) } else { nein.responses.output_item(c.id, nein.text.clean(out.output)) })
+        }
+        // Casi sin sitio, lo que queda es para contestar.
+        if reply.usage.input > context * 8 / 10 && !ask.tools.is_empty() && !nudged {
+            nudged = true
+            ask.tools = "[]"
+            ask.input.push(nein.responses.developer_item("The context is almost full. Stop using tools and write the final report now, naming in `gaps` what you could not check."))
+        }
+    }
+}
+
+// -----------------------------------------------------------------------------
+// EL INFORME
+// Se lee sin fiarse de él: cada propuesta mal formada se aparta con su motivo en
+// vez de tumbar la revisión.
+// -----------------------------------------------------------------------------
+
+struct ProbeAsk { command: str, file: str = "", protocol: str = "", check: str = "", compare_base: bool = false }
+
+struct Proposed { kind: str, severity: str, title: str, plain: str, condition: str, consequence: str, citations: Vec<str>, probe: Option<ProbeAsk>, verification: str, security: bool, preexisting: bool, previous: str }
+
+struct Resolution { previous: str, note: str, citations: Vec<str>, probe: Option<ProbeAsk> }
+
+struct ShotAsk { file: str, caption: str, command: str }
+
+struct Report { summary: str = "", tour: Vec<TourStep> = [], findings: Vec<Proposed> = [], resolved: Vec<Resolution> = [], gaps: Vec<str> = [], skipped: Vec<str> = [], shots: Vec<ShotAsk> = [], rejected: Vec<str> = [] }
+
+/// Más avisos que esto suelen ser ruido; y un recorrido más largo deja de ser una guía.
+const MAX_FINDINGS: u64 = 10
+const MAX_TOUR: u64 = 12
+
+fn probe_in(v: std.json.Value) -> Option<ProbeAsk> {
+    let p = nein.js.child(v, "probe")
+    let command = nein.js.text(p, "command").trim()
+    if command.is_empty() { return .None }
+    let check = nein.js.text(p, "check").trim()
+    let explicit = nein.js.text(p, "protocol") == PROTOCOL && nein.re.hits(r"^[a-zA-Z][\w.-]{0,79}$", check)
+    .Some(ProbeAsk { command, file: nein.js.text(p, "file").trim(), protocol: if explicit { PROTOCOL } else { "" }, check: if explicit { check } else { "" }, compare_base: explicit && nein.js.flag(p, "compareBase") })
+}
+
+fn trimmed(v: std.json.Value, key: str) -> str { nein.js.text(v, key).trim() }
+
+/// El último bloque ```json del mensaje; si no hay, lo que va entre la primera llave y la última.
+fn report_in(message: str) -> Report fails { Trouble } {
+    let body = ""
+    for g in nein.re.all(r"(?s)```json\s*\n(.*?)\n```", message) { body = g[1].clone() }
+    if body.is_empty() {
+        let from = message.find("{") ?? fail bad("el revisor no devolvió un bloque JSON")
+        let to = std.text.rfind(message, "}") ?? fail bad("el revisor no devolvió un bloque JSON")
+        if to < from { fail bad("el revisor no devolvió un bloque JSON") }
+        body = message[from..to + 1].clone()
+    }
+    let v = nein.js.parse(body)
+    if !v.is_object() { fail bad("el informe del revisor no es un objeto JSON") }
+    let r = Report { summary: trimmed(v, "summary"), gaps: nein.js.texts(v, "gaps"), skipped: nein.js.texts(v, "skipped") }
+    for one in nein.js.list(v, "tour") {
+        let title = trimmed(one, "title")
+        let plain = trimmed(one, "plain")
+        if !title.is_empty() && !plain.is_empty() && r.tour.len() < MAX_TOUR { r.tour.push(TourStep { title, plain, why: trimmed(one, "why"), files: nein.js.texts(one, "files") }) }
+    }
+    for one in nein.js.list(v, "resolved") { let previous = trimmed(one, "previous"); if !previous.is_empty() { r.resolved.push(Resolution { previous, note: trimmed(one, "note"), citations: nein.js.texts(one, "citations"), probe: probe_in(one) }) } }
+    for one in nein.js.list(v, "screenshots") { let file = trimmed(one, "file"); if !file.is_empty() { r.shots.push(ShotAsk { file, caption: trimmed(one, "caption"), command: trimmed(one, "command") }) } }
+    let n: u64 = 0
+    for one in nein.js.list(v, "findings") {
+        n += 1
+        let f = Proposed { kind: trimmed(one, "kind"), severity: trimmed(one, "severity"), title: trimmed(one, "title"), plain: trimmed(one, "plain"), condition: trimmed(one, "condition"), consequence: trimmed(one, "consequence"), citations: nein.js.texts(one, "citations"), probe: probe_in(one), verification: trimmed(one, "verification"), security: nein.js.flag(one, "security"), preexisting: nein.js.flag(one, "preexisting"), previous: trimmed(one, "previous") }
+        if f.title.is_empty() { f.title = "#$n" }
+        let why = if !nein.guard.one_of(["bug", "risk", "smell", "question"], f.kind) { "tipo desconocido (${f.kind})" } else if !nein.guard.one_of(["high", "medium", "low"], f.severity) { "gravedad desconocida (${f.severity})" }
+            else if f.plain.is_empty() || f.condition.is_empty() || f.consequence.is_empty() { "falta explicación, condición o consecuencia" } else if f.citations.is_empty() { "sin citas" } else if r.findings.len() >= MAX_FINDINGS { "supera el máximo de $MAX_FINDINGS avisos" } else { "" }
+        if why.is_empty() { r.findings.push(f) } else { r.rejected.push("${f.title}: $why") }
+    }
+    r
+}
+
+test "el informe se lee del último bloque y aparta lo mal formado" {
+    let r = report_in("hablo\n```json\n{\"summary\":\"viejo\"}\n```\ny\n```json\n{\"summary\":\"va\",\"tour\":[{\"title\":\"a\",\"plain\":\"b\",\"files\":[\"x\"]},{\"title\":\"sin\"}],\"findings\":[{\"kind\":\"bug\",\"severity\":\"high\",\"title\":\"T\",\"plain\":\"p\",\"condition\":\"c\",\"consequence\":\"q\",\"citations\":[\"x@abc:L1\"],\"probe\":{\"command\":\"sh p\",\"protocol\":\"nein-probe-v1\",\"check\":\"k\"}},{\"kind\":\"raro\",\"title\":\"U\"},{\"kind\":\"bug\",\"severity\":\"low\",\"title\":\"V\",\"plain\":\"p\",\"condition\":\"c\",\"consequence\":\"q\"}]}\n```")?
+    assert r.summary == "va" && r.tour.len() == 1 && r.findings.len() == 1 && r.rejected.len() == 2
+    assert (if r.findings[0].probe is .Some(p) { p.check == "k" } else { false })
+    assert (try report_in("nada")).is_err() && report_in("{\"summary\":\"s\"}")?.summary == "s"
+}

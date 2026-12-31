@@ -1,0 +1,278 @@
+// =============================================================================
+// [DATA] VISTA DE UNA SESIÓN
+// Lo que la pantalla pinta, preparado aquí para que no repita reglas: hallazgos
+// ordenados y numerados, el diff en el orden del recorrido, dónde cae cada cita
+// y las etiquetas. Sale de una única lectura del fichero de la sesión.
+// =============================================================================
+namespace nein.review
+
+const PATCH_LIMIT: u64 = 4_194_304
+/// Un archivo largo sin marcas empieza plegado: el recorrido y las marcas lo abren.
+const OPEN_ROWS: u64 = 60
+
+/// Las referencias de una cadena que ya no apuntan a lo que se fijó.
+fn drift_of(d: Doc) -> Vec<str> needs { std.sys.Process } {
+    let out: Vec<str> = []
+    if d.revisions.is_empty() { return out }
+    for s in d.revisions[d.revisions.len() - 1].stages {
+        if s.kind != "change" { continue }
+        for (name, sha) in [(s.base.clone(), s.base_sha.clone()), (s.head.clone(), s.head_sha.clone())] { if (try commit_of(d.repo, name)).ok() != .Some(sha.clone()) && !out.contains(name) { out.push(name.clone()) } }
+    }
+    out
+}
+
+pub fn version_of(d: Doc) -> str needs { std.sys.Process } { "${d.changes}|${std.text.join(drift_of(d), ",")}" }
+
+fn stage_of(d: Doc, r: Run) -> Option<Stage> {
+    for one in d.revisions { if one.ordinal == r.revision && r.position < one.stages.len() { return .Some(one.stages[r.position].clone()) } }
+    .None
+}
+
+/// Cómo está cada tramo de la última evaluación de la cadena.
+pub fn chain_view(d: Doc) -> Option<ChainView> needs { std.sys.Process } {
+    if d.revisions.is_empty() { return .None }
+    let last = d.revisions[d.revisions.len() - 1]
+    let v = ChainView { name: d.chain.clone(), revision: last.ordinal, busy: if d.lease is .Some(o) { o.alive() } else { false }, drift: drift_of(d), complete: true }
+    for i in 0..last.stages.len() {
+        let s = last.stages[i]
+        let one = StageView { name: s.name.clone(), kind: s.kind.clone(), status: "pending", base_sha: s.base_sha.clone(), head_sha: s.head_sha.clone(), pr_url: s.pr_url.clone() }
+        for r in d.runs { if r.revision == last.ordinal && r.position == i { one.status = r.status.clone(); one.run_id = r.id.clone(); one.error = r.error.clone() } }
+        if one.status != "done" { v.complete = false }
+        v.stages.push(one)
+    }
+    if d.latest_done() is .Some(r) { if stage_of(d, r) is .Some(s) { v.last_reviewed = .Some(LastReviewed { stage: s.name.clone(), revision: r.revision, head_sha: r.head_sha.clone() }) } }
+    .Some(v)
+}
+
+/// Lo que cada tramo dijo de un hilo.
+fn history_of(d: Doc, thread: str) -> Vec<HistoryView> {
+    let out: Vec<HistoryView> = []
+    for r in d.runs {
+        let .Some(s) = stage_of(d, r) else { continue }
+        let before = if out.is_empty() { "" } else { out[out.len() - 1].outcome.clone() }
+        let outcome = ""
+        let note = ""
+        for f in d.found { if f.run == r.id && f.thread == thread { outcome = if before.is_empty() { "detected" } else if before == "resolved" { "reopened" } else { "persists" }; note = f.title.clone() } }
+        for c in d.checks { if c.run == r.id && c.thread == thread { outcome = if c.outcome == "persists" && before == "resolved" { "reopened" } else { c.outcome.clone() }; note = c.note.clone() } }
+        if !outcome.is_empty() { out.push(HistoryView { stage: s.name.clone(), integration: s.kind == "integration", outcome, revision: r.revision, head_sha: s.head_sha.clone(), note }) }
+    }
+    out
+}
+
+fn probe_view(p: Probe, en: bool) -> ProbeView {
+    let v = ProbeView { command: p.command.clone(), state: p.outcome.clone(), label: probe_label(p.outcome, en), exit_code: p.exit_code, reason: p.reason.trim(), file: p.file.clone(), source: p.source.clone(), output: p.output.clone() }
+    if p.baseline is .Some(b) { v.baseline = .Some(BaselineView { sha: b.sha.clone(), label: probe_label(b.outcome, en), reason: b.reason.clone(), output: b.output.clone() }) }
+    v
+}
+
+/// La vista de una sesión; con `run`, esa revisión como evidencia histórica.
+pub fn build(h: nein.home.Home, d: Doc, run: str, lang: str) -> ViewModel needs { std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let en = lang == "en"
+    let historical = !run.is_empty()
+    let shown = if historical { d.run(run) } else { d.latest_done() }
+    if historical && (if shown is .Some(r) { r.status != "done" } else { true }) { fail bad(if en { "unknown or unfinished review" } else { "revisión desconocida o sin terminar" }) }
+    let tokens: u64 = 0
+    for r in d.runs { tokens += r.tokens }
+    let v = ViewModel {
+        lang: lang.clone(), version: version_of(d), session: SessionView { id: d.id.clone(), repo: d.repo.clone(), name: nein.home.base(d.repo), branch: d.branch.clone(), pr_url: d.pr_url.clone() }, historical, chain: chain_view(d)
+        runs: RunsView { count: d.runs.len(), usage: if tokens == 0 { if en { "usage unknown" } else { "consumo desconocido" } } else { "${nein.ui.short_count(tokens)} tokens" } }
+    }
+    if !d.runs.is_empty() && !historical {
+        let last = d.runs[d.runs.len() - 1]
+        let same = if shown is .Some(r) { r.id == last.id } else { false }
+        if !same { v.latest = .Some(LatestView { id: last.id.clone(), status: last.status.clone(), error: last.error.clone(), started: std.time.format_rfc3339(std.time.Timestamp { ns: last.started / 1000 * 1_000_000_000 }) }) }
+    }
+    let all = d.threads(run)
+    let listed: Vec<Thread> = []
+    for group in ["current", "unchecked", "resolved"] { for t in all { if group_of(t) == group { listed.push(t.clone()) } } }
+    if shown is .Some(r) {
+        let dir = run_dir(h, r.id)
+        v.run = .Some(RunView {
+            id: r.id.clone(), base_sha: r.base_sha.clone(), head_sha: r.head_sha.clone(), since: r.since.clone(), summary: r.summary.clone(), spec: r.spec.clone(), risk: r.risk.clone(), suite: r.suite.clone(), tour: r.tour.clone()
+            // Solo hay modelos de OpenAI: quien revisa es de la misma familia que quien escribe, y se dice.
+            model: r.model.clone(), thinking: r.thinking.clone(), fallback: r.fallback.clone(), self_reviewed: true, gaps: r.gaps.clone(), skipped: r.skipped.clone(), rejected: r.rejected.clone()
+            screenshots: [ShotView { name: s.name.clone(), caption: s.caption.clone(), command: s.command.clone(), source: s.source.clone(), path: std.path.join(dir, "screenshots/${s.name}"), exists: nein.home.exists(std.path.join(dir, "screenshots/${s.name}")) } for s in r.shots]
+        })
+        if historical { if stage_of(d, r) is .Some(s) { v.review_label = .Some(LabelView { name: s.name.clone(), revision: r.revision }) } }
+        v.files = files_of(d.repo, r, listed, mut v.truncated)
+    }
+    for i in 0..listed.len() { v.findings.push(finding_view(d, listed[i], i + 1, v, en)) }
+    for f in v.findings { if f.selected && f.status != "resolved" { v.picked += 1 } }
+    v
+}
+
+fn group_of(t: Thread) -> str { if t.current() { "current" } else { t.status.clone() } }
+
+fn files_of(repo: str, r: Run, listed: Vec<Thread>, mut truncated: bool) -> Vec<FileView> needs { std.sys.Process } {
+    let patch = nein.home.git(repo, ["diff", "--no-color", "--no-ext-diff", "-M", r.base_sha.clone(), r.head_sha.clone()])
+    if patch.len() > PATCH_LIMIT {
+        // Un diff enorme se corta en el último archivo entero que cabe.
+        let head = patch[0..std.text.floor_char_boundary(patch, PATCH_LIMIT)].clone()
+        patch = head[0..(std.text.rfind(head, "\ndiff --git ") ?? head.len())].clone()
+        truncated = true
+    }
+    let all = split_diff(patch)
+    let out: Vec<FileView> = []
+    let taken: Set<str> = Set.new()
+    for step in r.tour { for path in step.files { for f in all { if f.path == path && taken.insert(path.clone()) { out.push(f.clone()) } } } }
+    for f in all { if taken.insert(f.path.clone()) { out.push(f.clone()) } }
+    for i in 0..out.len() {
+        for n in 0..listed.len() {
+            // Lo resuelto y lo descartado ya no piden atención en el diff.
+            if listed[n].status == "resolved" || listed[n].dismissed() { continue }
+            for c in listed[n].f.citations {
+                let after = c.sha == r.head_sha
+                if c.path != out[i].path || (!after && c.sha != r.base_sha) { continue }
+                out[i].marks += 1
+                for k in 0..out[i].rows.len() {
+                    let .Some(line) = (if after { out[i].rows[k].after } else { out[i].rows[k].before }) else { continue }
+                    if line >= c.start && line <= c.end { out[i].rows[k].cited = true }
+                    if line == c.start && !out[i].rows[k].marks.contains(n + 1) { out[i].rows[k].marks.push(n + 1) }
+                }
+            }
+        }
+        out[i].open = out[i].marks > 0 || out[i].rows.len() <= OPEN_ROWS
+    }
+    out
+}
+
+fn finding_view(d: Doc, t: Thread, number: u64, v: ViewModel, en: bool) -> FindingView {
+    let f = t.f
+    let out = FindingView {
+        id: f.id.clone(), thread: f.thread.clone(), number, group: group_of(t), status: t.status.clone(), kind: f.kind.clone(), severity: f.severity.clone(), title: f.title.clone(), plain: f.plain.clone(), condition: f.condition.clone(), consequence: f.consequence.clone()
+        verification: f.verification.clone(), head_sha: f.head_sha.clone(), security: f.security, preexisting: f.preexisting, rating: t.rating.clone(), selected: t.selected, can_pick: !v.historical && t.status != "resolved" && !t.dismissed()
+        check_note: if t.check is .Some(c) { c.note.clone() } else { "" }, history: history_of(d, f.thread)
+    }
+    if t.probe() is .Some(p) {
+        let one = probe_view(p, en)
+        if p.outcome != "reproduced" && p.outcome != "passed" { out.evidence_note = one.reason.clone() }
+        out.probe = .Some(one)
+    }
+    for c in f.citations {
+        let one = CitationView { r#ref: c.r#ref.clone(), path: c.path.clone(), sha: c.sha.clone(), start: c.start, text: c.text.clone() }
+        let after = if v.run is .Some(r) { c.sha == r.head_sha } else { false }
+        let before = if v.run is .Some(r) { c.sha == r.base_sha } else { false }
+        if after || before { for i in 0..v.files.len() { if v.files[i].path == c.path { for k in 0..v.files[i].rows.len() { if (if after { v.files[i].rows[k].after } else { v.files[i].rows[k].before }) == .Some(c.start) { one.file = .Some(i); one.row = .Some(k) } } } } }
+        out.citations.push(one)
+    }
+    out
+}
+
+// -----------------------------------------------------------------------------
+// TRASPASO A N_EIN
+// Lo seleccionado vuelve a la conversación como un encargo: una tarea por
+// hallazgo, con sus pruebas, y nada más.
+// -----------------------------------------------------------------------------
+
+fn indented(text: str) -> str { std.text.join(["    $line" for line in text.split("\n")], "\n") }
+
+fn handoff_item(d: Doc, t: Thread, n: u64) -> str {
+    let f = t.f
+    let status = match t.status { "new" => "found in the latest review", "persists" => "still present in the latest review", _ => "NOT checked by the latest review: reproduce it before changing any code" }
+    let out: Vec<str> = ["## $n. ${f.title}", "", "Status: $status · ${f.kind} · ${f.severity}${if f.security { " · security" } else { "" }}${if f.preexisting { " · already present before this branch" } else { "" }} · reviewed at ${cut12(f.head_sha)}"]
+    if t.rating is .Some(r) { out.push("User's rating: ${r.verdict}${if r.reason.is_empty() { "" } else { " (${r.reason})" }}") }
+    let story = history_of(d, f.thread)
+    if !story.is_empty() { out.push("Chain history: ${std.text.join(["${e.stage} [snapshot ${e.revision}, ${cut12(e.head_sha)}]: ${e.outcome}" for e in story], " → ")}") }
+    out.append_move(["", f.plain.clone(), "", "- Condition: ${f.condition}", "- Consequence: ${f.consequence}", "- Cited:"])
+    for c in f.citations { out.push("  - ${c.r#ref}"); out.push(indented(fenced(c.text, ""))) }
+    if t.probe() is .Some(p) {
+        out.push("- Probe: `${p.command}` ${probe_label(p.outcome, true)} (exit ${if p.exit_code is .Some(code) { "$code" } else { "none" }})")
+        if !p.reason.is_empty() { out.push("  Assessment: ${p.reason}") }
+        if !p.protocol.is_empty() { out.push("  Protocol: ${p.protocol}; check: ${p.check}") }
+        if !p.source.is_empty() { out.push("  ${p.file}:"); out.push(indented(fenced(p.source, ""))) }
+        if !p.output.is_empty() { out.push("  Output:"); out.push(indented(fenced(p.output, ""))) }
+        if p.baseline is .Some(b) { out.push("  Base ${b.sha}: ${probe_label(b.outcome, true)}. ${b.reason}") }
+    }
+    if t.check is .Some(c) { out.push("- Latest check: ${c.note}") }
+    if !f.verification.is_empty() { out.push("- Still unproven: ${f.verification}") }
+    std.text.join(out, "\n")
+}
+
+/// Texto para el agente: instrucciones en inglés, contenido en el idioma de la conversación.
+pub fn handoff(d: Doc, head_now: str) -> str needs { std.sys.Process } {
+    let picked = d.selection()
+    let chain = ""
+    if chain_view(d) is .Some(c) {
+        let last = d.revisions[d.revisions.len() - 1].stages
+        let target = last[last.len() - 1]
+        chain = "Chain: ${c.name}, snapshot ${c.revision}. Integration ${if c.complete { "reviewed" } else { "NOT completed; these are partial results" }}.\nTarget work: ${target.head} at ${target.head_sha}. This chain session name is not a Git branch.\n${if c.drift.is_empty() { "" } else { "Refs moved since the snapshot: ${std.text.join(c.drift, ", ")}. Do not present this as a review of their new tips.\n" }}Before editing, establish the appropriate work branch at the final chain head (or its intended successor), preserving existing work. Reproduce the selected findings there. Do not edit an earlier PR merely because it is checked out.\n\n"
+    }
+    if picked.is_empty() { return "${chain}Nothing is selected in p_reviewer for ${d.branch}. Ask the user to choose the findings to fix in the reviewer first; do not pick any yourself.\n" }
+    let moved = if head_now.is_empty() || head_now == d.head_sha { "" } else { " The branch is now at ${cut12(head_now)}: check each finding against the current code." }
+    let secure = if picked.any({ t => t.f.security }) { "\n   A security finding is fixed at its cause (validate or encode where the untrusted value is used, check the owner where the object is loaded), not by blocking the one input the probe used. Its regression test keeps the attack: it must fail again if the fix is removed. Look for the same pattern in sibling code and report what you find instead of widening the task." } else { "" }
+    let items = [handoff_item(d, picked[i], i + 1) for i in 0..picked.len()]
+    "# p_reviewer selection · ${d.branch}\n\n${chain}The user selected ${nein.text.plural(picked.len(), "finding", "findings")} in p_reviewer and asked you to apply the review. Latest reviewed head: ${cut12(d.head_sha)}.$moved\n\nWork them as one ordinary job:\n1. Add one task per finding below to the job's work document (`docs/work/`, or `WORK.md` in older projects), in this order and with these titles. Add no other tasks: findings that are not listed here are not part of this job.\n2. For each task, reproduce the defect first. Check that the probe exercises the claimed condition; an execution error or an inapplicable scenario is not a red test. Preserve its explicit result protocol and make it a project regression test when it fits. Then fix it, run the checks and commit the task.$secure\n3. If a finding does not reproduce or turns out to be wrong, change no code for it. Report it back with your evidence; that is a valid outcome.\n4. When the job is closed, offer in one line to open the reviewer again for a second review.\n\n${std.text.join(items, "\n\n")}\n"
+}
+
+// -----------------------------------------------------------------------------
+// CADENAS
+// -----------------------------------------------------------------------------
+
+fn label_in(v: std.json.Value, key: str, what: str, other: str) -> str fails { Trouble } {
+    let text = nein.js.text(v, key).trim()
+    if text.is_empty() && !nein.js.has(v, key) && !other.is_empty() { return other.clone() }
+    if text.is_empty() || nein.text.runes(text) > 200 || nein.re.hits(r"[\x00-\x1f\x7f]", text) { fail bad("$what: texto no válido") }
+    text
+}
+
+/// Fija todos los rangos de una cadena, solo con lecturas: rechaza divergencias antes de crear nada.
+pub fn plan_chain(cwd: str, v: std.json.Value) -> (str, str, Vec<Stage>) needs { std.sys.Process } fails { Trouble } {
+    let steps = nein.js.list(v, "steps")
+    if steps.len() < 2 || steps.len() > 50 { fail bad("la cadena necesita entre 2 y 50 tramos ordenados") }
+    let repo = here(cwd)?.repo.clone()
+    let base = label_in(v, "base", "base", "")?
+    let base_sha = commit_of(repo, base)?
+    let out: Vec<Stage> = []
+    for i in 0..steps.len() {
+        let n = i + 1
+        if nein.js.has(steps[i], "base") { if commit_of(repo, label_in(steps[i], "base", "base del tramo", "")?)? != base_sha { fail bad("la base del tramo $n no es el head del tramo anterior") } }
+        let head = label_in(steps[i], "head", "head", "")?
+        let head_sha = commit_of(repo, head)?
+        if base_sha == head_sha { fail bad("tramo $n: base y head son iguales") }
+        if !is_ancestor(repo, base_sha, head_sha) { fail bad("tramo $n: la base no es ancestro del head") }
+        let url = nein.js.text(steps[i], "prUrl")
+        if !url.is_empty() && !nein.re.hits(r"^https?://[^\s@]+$", url) { fail bad("URL de PR no válida") }
+        out.push(Stage { name: label_in(steps[i], "name", "nombre del tramo", "#$n")?, base, head: head.clone(), base_sha, head_sha: head_sha.clone(), pr_url: url })
+        base = head
+        base_sha = head_sha
+    }
+    let first = out[0].clone()
+    out.push(Stage { name: "Integración", kind: "integration", base: first.base, base_sha: first.base_sha, head: base, head_sha: base_sha })
+    (label_in(v, "name", "nombre de cadena", "")?, repo, out)
+}
+
+/// Revisa los tramos en orden y la integración al final. Repetir la misma cadena sigue donde se quedó.
+pub fn review_chain(h: nein.home.Home, cwd: str, v: std.json.Value, repeat: bool, origin: str) -> Doc needs { nein.home.World, http.Client, std.tasks.Tasks } fails { Trouble } {
+    let (name, repo, stages) = plan_chain(cwd, v)?
+    let route = (nein.settings.load(h) ?? nein.settings.Models {}).reviewer ?? nein.settings.default_reviewer()
+    // El revisor forma parte de la evaluación: cambiarlo abre otra.
+    let print = std.text.to_hex(std.crypto.sha256("${std.json.encode(stages)}${route.model}${route.thinking}").to_vec())
+    let key = "chain:$name"
+    let me = myself()
+    let busy = false
+    let ordinal: u64 = 0
+    change_doc(h, repo, key, { mut d =>
+        if d.lease is .Some(o) { if o.alive() { busy = true } }
+        if !busy {
+            d.chain = name.clone()
+            let same = if d.revisions.is_empty() { false } else { d.revisions[d.revisions.len() - 1].fingerprint == print }
+            if !same || repeat { let n = d.revisions.len() + 1; d.revisions.push(Revision { ordinal: n, fingerprint: print.clone(), stages: stages.clone() }) }
+            ordinal = d.revisions.len()
+            d.lease = .Some(me.clone())
+        }
+    })?
+    if busy { fail bad("la cadena «$name» ya tiene una revisión activa") }
+    let done = try {
+        for i in 0..stages.len() {
+            if std.tasks.scope_cancelled() { break }
+            let d = read_doc(h, repo, key) ?? Doc {}
+            if d.runs.any({ r => r.revision == ordinal && r.position == i && r.status == "done" }) { continue }
+            said_log("[CHAIN] >> STAGE_START :: stage: ${i + 1}/${stages.len()} | name: ${stages[i].name}")
+            let q = Request { range: Range { repo: repo.clone(), branch: "", base_sha: stages[i].base_sha.clone(), head_sha: stages[i].head_sha.clone() }, origin: origin.clone(), chain: name.clone(), revision: ordinal, position: i, stages: stages.clone() }
+            if review(h, q)? is .Ran(r) { if r.status != "done" { break } } else { break }
+        }
+    }
+    change_doc(h, repo, key, { mut d => d.lease = .None })?
+    done?
+    read_doc(h, repo, key) ?? fail bad("la cadena no se pudo leer")
+}

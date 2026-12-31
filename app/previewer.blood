@@ -1,0 +1,448 @@
+// =============================================================================
+// [FLOW] NEIN PREVIEWER
+// La revisión de una rama desde la consola. `review` la hace, con `--background`
+// en un proceso propio que sigue aunque se cierre la sesión; `open` la enseña;
+// `status` y `handoff` leen; `stop` la para.
+// =============================================================================
+namespace nein.app
+
+const PREVIEWER_USAGE: str = "uso: nein previewer [open] [--chain NOMBRE] [--once]
+     nein previewer review [--base REF] [--head REF] [--pr URL] [--risk TEXTO] [--full] [--background | --no-open] [--json]
+     nein previewer chain --file MANIFIESTO [--plan] [--again] [--no-open]
+     nein previewer chains
+     nein previewer handoff | status | stop [--chain NOMBRE]
+     nein previewer check"
+const STOP_MS: i64 = 60_000
+const START_MS: i64 = 20_000
+const POLL_MS: i64 = 3_000
+
+/// Lo que se fijó al pedirla y lleva el proceso que sigue solo.
+@derive(std.Json)
+struct Detached { range: nein.review.Range, asked: i64, risk: str = "", pr: str = "", full: bool = false, origin: str = "" }
+
+/// La sesión de n_ein que lo pide, si es una quien llama.
+fn origin(h: nein.home.Home) -> str { h.var("N_EIN_SESSION_ID") }
+
+fn key_of(r: nein.review.Range, chain: str) -> str { if chain.is_empty() { r.name() } else { "chain:$chain" } }
+
+pub fn reviewer_item(h: nein.home.Home) -> nein.front.Item needs { std.sys.Fs, std.sys.Process } {
+    let r = nein.review.here(h.cwd) catch { _ => return front_item("no disponible", "") }
+    let d = nein.review.read_doc(h, r.repo, r.name()) ?? nein.review.Doc {}
+    if d.active() is .Some(_) { return front_item("revisando", "previewer:open") }
+    if d.latest_done() is .Some(done) { if done.head_sha == r.head_sha { let n = d.threads("").count { t => t.current() }; return front_item(if n == 0 { "sin hallazgos" } else { nein.text.plural(n, "vigente", "vigentes") }, "previewer:open") } }
+    if (try nein.review.resolve(h.cwd, "", "")).is_err() { return front_item("sin cambios propios", "") }
+    let last = if d.runs.is_empty() { "" } else { let one = d.runs[d.runs.len() - 1]; if one.head_sha == r.head_sha { one.status.clone() } else { "" } }
+    front_item(if last == "failed" { "revisar otra vez" } else if d.latest_done().is_some() { "volver a revisar" } else { "revisar la rama" }, "previewer:review")
+}
+
+fn front_item(note: str, action: str) -> nein.front.Item { nein.front.Item { label: "Revisor", note: note.clone(), key: "r", action: action.clone() } }
+
+fn tell(text: str) -> u8 needs { std.sys.Stdio } { print_line(nein.text.clean(text)); 0 }
+
+/// Ejecuta algo que se puede cortar con ctrl+c o SIGTERM: se cancela y deja todo cerrado antes de salir.
+fn guarded(work: () -> u8) -> u8 needs { std.tasks.Tasks, std.sys.Signals } {
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup]) ?? return work()
+    defer { let _ = try std.sys.Signals.close(move signals) }
+    let code: u8 = 1
+    scope {
+        let token = std.tasks.scope_token()
+        let job = fork { work() }
+        while !std.tasks.Task.is_finished(job) { if (std.sys.Signals.wait(signals, .Some(150_000_000)) ?? .None).is_some() { token.cancel() } }
+        code = std.tasks.Task.join_ok(move job)
+    }
+    code
+}
+
+/// Revisa cuando le toque. Falso si otra ya lleva esos commits o la sacaron de la cola.
+fn in_turn(h: nein.home.Home, q: nein.review.Request) -> Option<nein.review.Run> needs { nein.home.World, http.Client, std.tasks.Tasks } fails { nein.review.Trouble } {
+    let one = q.clone()
+    let me = nein.review.myself()
+    let key = q.range.name()
+    loop {
+        match nein.review.review(h, one)? {
+            .Ran(r) => return .Some(r.clone())
+            .Covered => return .None
+            .Busy(why) => if q.asked == 0 { fail nein.review.Trouble { why: why.clone() } }
+        }
+        if !one.waited {
+            let mine = false
+            nein.review.change_doc(h, q.range.repo, key, { mut d => mine = d.enqueue(nein.review.Queued { range: q.range.clone(), risk: q.risk.clone(), full: q.full, owner: me.clone(), asked: q.asked }, nein.home.now_ms()) })?
+            if !mine { return .None }
+            one.waited = true
+        }
+        loop {
+            std.tasks.sleep(std.time.millis(1000)) catch { _ => () }
+            let d = nein.review.read_doc(h, q.range.repo, key) ?? return .None
+            if std.tasks.scope_cancelled() { let _ = try nein.review.change_doc(h, q.range.repo, key, { mut doc => if doc.holds(me.pid, q.asked) { doc.queued = .None } }); return .None }
+            if !d.holds(me.pid, q.asked) { return .None }
+            let free = if d.active() is .Some(r) { !r.owner.alive() } else { true }
+            if free { break }
+        }
+    }
+}
+
+fn report(d: nein.review.Doc, r: nein.review.Run) -> str {
+    let out: Vec<str> = ["// 000  REVISIÓN ${std.text.upper(match r.status { "done" => "terminada", "cancelled" => "cancelada", _ => "sin terminar" })}"]
+    if !r.error.is_empty() { out.push("▏ ${r.error}") }
+    out.push("▏ modelo: ${r.model} · ${r.thinking}")
+    out.push("▏ ${if r.since.is_empty() { "mira la rama entera" } else { "mira lo nuevo desde ${nein.review.cut12(r.since)}, ya revisado; con --full, la rama entera" }}")
+    if r.fallback is .Some(f) { out.push("▏ ${nein.review.fallback_note(r.model, f, true, false)}") }
+    if r.spec is .Some(s) { out.push(if s.source == "none" { "▏ sin especificación: ${s.note}" } else { "▏ especificación: ${s.path}${if s.source == "head" { " del head" } else { " del árbol de trabajo, fuera de git · modificado ${s.modified}" }}" }) }
+    if !r.risk.is_empty() { out.push("▏ riesgo declarado: ${r.risk}") }
+    if r.suite is .Some(s) {
+        out.push("▏ ${std.text.join([one.clone() for one in [nein.review.suite_word(s.outcome, false), s.command.clone(), nein.review.headline(s.reason)] if !one.is_empty()], " · ")}")
+        if s.outcome == "regressed" || s.outcome == "failed" { if s.head is .Some(side) { let lines = side.output.split("\n"); for i in nein.text.less(lines.len(), 12)..lines.len() { out.push("▏    ${lines[i]}") } } }
+    }
+    if !r.summary.is_empty() { out.push("\n${r.summary}") }
+    if !r.tour.is_empty() { out.push("\n// 001  RECORRIDO") }
+    for i in 0..r.tour.len() { let s = r.tour[i]; out.push("\n${i + 1}. ${s.title}${if s.earlier { " · ya revisado" } else { "" }}\n▏ ${"${s.plain} ${s.why}".trim()}\n▏ ${std.text.join(s.files, " · ")}") }
+    let all = d.threads("")
+    if !all.is_empty() { out.push("\n// 002  HALLAZGOS") }
+    for i in 0..all.len() {
+        let t = all[i]
+        let f = t.f
+        out.push("\n${nein.ui.two(i + 1)} ${nein.review.status_word(t.status, false)} · ${nein.review.severity_word(f.severity, false)} · ${nein.review.kind_word(f.kind, false)}${if f.security { " · seguridad" } else { "" }}${if f.preexisting { " · ya estaba antes de la rama" } else { "" }} · ${f.title}${if t.probe() is .Some(p) { " · ${nein.review.probe_label(p.outcome, false)}" } else { "" }}\n▏ ${f.plain}")
+        if t.probe() is .Some(p) {
+            if !p.reason.is_empty() { out.push("▏ ${p.reason}") }
+            if p.baseline is .Some(b) { out.push("▏ base ${nein.review.cut12(b.sha)}: ${nein.review.probe_label(b.outcome, false)} · ${b.reason}") }
+        }
+        if t.check is .Some(c) { out.push("▏ ${c.note}") }
+        if t.status != "resolved" { for c in f.citations { out.push("▏ ${c.r#ref}") } }
+    }
+    for gap in r.gaps { out.push("\n· pendiente: $gap") }
+    for one in r.skipped { out.push("\n· omitido por la suite (esperado): $one") }
+    for one in r.shots { out.push("\n· captura: ${one.caption} · ${one.name}") }
+    if !r.rejected.is_empty() { out.push("\n· apartados: ${r.rejected.len()} (sin citas válidas o mal formados)") }
+    std.text.join(out, "\n")
+}
+
+/// Lanza la revisión en su propio proceso y dice en qué quedó.
+fn launch(h: nein.home.Home, f: Flags) -> str needs { nein.home.World } fails { nein.review.Trouble } {
+    let asked = nein.home.now_ms()
+    let r = nein.review.resolve(h.cwd, f.get("base"), f.get("head"))?
+    let name = r.name()
+    let sha = nein.review.cut12(r.head_sha)
+    let full = !f.get("full").is_empty()
+    let d = nein.review.read_doc(h, r.repo, name) ?? nein.review.Doc {}
+    // RUIDO -> Cerrar otra vez el mismo encargo no paga otra revisión de lo mismo; `review` a secas sí la repite.
+    for one in d.runs {
+        if one.head_sha != r.head_sha || one.base_sha != r.base_sha || (full && !one.since.is_empty()) { continue }
+        if one.status == "running" && one.owner.alive() { return "// 003 REVISOR · $sha ya se está revisando · $name" }
+        if one.status == "done" { return "// 003 REVISOR · $sha ya está revisado · $name\n▏ nein previewer la abre" }
+    }
+    if d.queued is .Some(q) { if q.range.head_sha == r.head_sha && q.owner.alive() && (q.full || !full) { return "// 003 REVISOR · $sha ya está en cola · $name" } }
+    let given = std.json.encode(Detached { range: r.clone(), asked, risk: nein.review.risk_line(f.get("risk")), pr: f.get("pr"), full, origin: origin(h) })
+    let log = h.path("previewer/background.log")
+    let _ = try nein.home.make_dir(h.path("previewer"))
+    if (try std.sys.Fs.stat(log)) is .Ok(st) { if st.len > 1_048_576 { let _ = try std.sys.Fs.remove(log) } }
+    let from = (nein.home.read(log) ?? "").len()
+    let cmd = std.sys.command(h.program)
+    for one in ["previewer", "review", "--project", r.repo.clone(), "--detached", given] { std.sys.arg(mut cmd, one) }
+    std.sys.in_dir(mut cmd, r.repo)
+    // BLINDAJE -> Grupo propio: quien mate los comandos del agente no la alcanza.
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .File { path: log.clone(), append: true }, stderr: .MergeStdout, own_group: true, reset_sigpipe: true, detached: true }) catch { e => fail nein.review.Trouble { why: "no se pudo lanzar: ${e.kind.message()}" } }
+    let pid = child.pid().to_u64()
+    let waiting = false
+    let mine: Option<nein.review.Run> = .None
+    let ended = false
+    while nein.home.now_ms() - asked < START_MS && !waiting && mine.is_none() && !ended {
+        std.sys.Clock.sleep(std.time.millis(100))
+        if (child.try_wait() ?? .None).is_some() { ended = true }
+        d = nein.review.read_doc(h, r.repo, name) ?? continue
+        for one in d.runs { if one.owner.pid == pid { mine = .Some(one.clone()) } }
+        if d.queued is .Some(q) { if q.owner.pid == pid { waiting = true } }
+    }
+    if move child.detach() is .Err(e) { let std.sys.IoDetachError { child: stuck, .. } = move e; stuck.abort() }
+    if ended && mine.is_none() {
+        let said = nein.home.read(log) ?? ""
+        let tail = if from < said.len() { said[std.text.floor_char_boundary(said, from)..].clone() } else { "" }
+        for line in tail.split("\n") { if line.starts_with("[ERR]") { fail nein.review.Trouble { why: nein.re.drop("^.*? reason: ", line) } } }
+        return "// 003 REVISOR · la lleva otra revisión más nueva de la rama · $name"
+    }
+    let loose = nein.home.lines(nein.home.git(r.repo, ["status", "--porcelain"])).len()
+    let unseen = if loose > 0 && f.get("head").is_empty() { "\n▏ ${nein.text.plural(loose, "archivo", "archivos")} sin commit que esta revisión no ve" } else { "" }
+    if waiting { return "// 003 REVISOR · en cola · $name\n▏ al acabar la que está en marcha empieza sola con $sha$unseen" }
+    let since = if mine is .Some(one) { one.since.clone() } else { "" }
+    "// 003 REVISOR · revisando en segundo plano · $name\n▏ ${if since.is_empty() { "mira la rama entera" } else { "mira lo nuevo desde ${nein.review.cut12(since)}, ya revisado, y lo que quedó abierto; con --full, la rama entera" }}\n▏ tarda unos minutos y sigue aunque cierres la sesión; nein previewer la abre y nein previewer stop la para$unseen"
+}
+
+fn status_text(h: nein.home.Home, r: nein.review.Range, d: nein.review.Doc, reason: str) -> str needs { std.sys.Process } {
+    let o = nein.js.obj()
+    let all = d.threads("")
+    o.str("branch", if d.chain.is_empty() { r.name() } else { d.branch.clone() })
+    o.str("head", r.head_sha)
+    o.bool("reviewable", reason.is_empty())
+    o.str("reason", reason)
+    o.raw("session", if d.id.is_empty() { "null" } else { nein.js.quoted(d.id) })
+    o.raw("reviewed", if d.latest_done() is .Some(one) { nein.js.quoted(one.head_sha) } else { "null" })
+    o.raw("running", if d.active() is .Some(one) { "{\"started\":${one.started},\"head\":${nein.js.quoted(one.head_sha)},\"alive\":${one.owner.alive()}}" } else { "null" })
+    o.raw("queued", if d.queued is .Some(q) { "{\"head\":${nein.js.quoted(q.range.head_sha)}}" } else { "null" })
+    let last = d.runs.filter { one => one.status != "running" }
+    o.raw("last", if last.is_empty() { "null" } else { let one = last[last.len() - 1]; "{\"status\":\"${one.status}\",\"head\":${nein.js.quoted(one.head_sha)},\"error\":${nein.js.quoted(one.error)}}" })
+    o.num("current", all.count({ t => t.current() }).to_i64())
+    o.num("unchecked", all.count({ t => t.status == "unchecked" }).to_i64())
+    o.num("unrated", all.count({ t => t.current() && t.rating.is_none() }).to_i64())
+    o.num("selected", d.selection().len().to_i64())
+    if nein.review.chain_view(d) is .Some(c) { o.raw("chain", std.json.encode(c)) }
+    o.end()
+}
+
+fn stop_review(h: nein.home.Home, repo: str, key: str) -> str needs { nein.home.World } fails { nein.review.Trouble } {
+    let d = nein.review.read_doc(h, repo, key) ?? return "// 003 REVISOR · no hay ninguna revisión en marcha · $key"
+    let dropped = d.queued.is_some()
+    let run = d.active()
+    // FAIL CLOSED -> Sin confirmar la identidad, el pid podría ser ya de otro.
+    if run is .Some(r) { if r.owner.alive() && !r.owner.confirmed() { fail nein.review.Trouble { why: "no se puede confirmar qué proceso la lleva; no se para nada" } } }
+    // Lo que esperaba turno también se va, y antes, para que no empiece al quedar libre la rama.
+    nein.review.change_doc(h, repo, key, { mut doc => doc.queued = .None })?
+    let .Some(r) = run else { return "// 003 REVISOR · ${if dropped { "ya no espera ninguna revisión" } else { "no hay ninguna revisión en marcha" }} · $key" }
+    let _ = try std.sys.Process.kill(r.owner.pid, 15)
+    let from = nein.home.now_ms()
+    while nein.home.now_ms() - from < STOP_MS {
+        std.sys.Clock.sleep(std.time.millis(100))
+        let now = nein.review.read_doc(h, repo, key) ?? break
+        let one = now.run(r.id) ?? break
+        if one.status != "running" { return "// 003 REVISOR · revisión parada${if dropped { ", y la que esperaba" } else { "" }} · $key" }
+        if !r.owner.alive() { nein.review.change_doc(h, repo, key, { mut _doc => () })? }
+    }
+    fail nein.review.Trouble { why: "sigue cerrando tras un minuto" }
+}
+
+pub fn previewer(move h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll, std.sys.Tty, std.sys.Signals } {
+    // El temporal de una sesión se borra tras ella; una revisión puede sobrevivirla.
+    h.tmp = h.system_tmp.clone()
+    previewer_order(h, rest) catch {
+        Usage { why } => { std.sys.Stdio.eprintln("[ERR] :: ARGS_BAD :: reason: $why\n$PREVIEWER_USAGE"); 64 }
+        nein.review.Trouble { why } => { std.sys.Stdio.eprintln("[ERR] :: REVIEW_FAIL :: reason: ${nein.text.clean(why)}"); 1 }
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("[ERR] :: REVIEW_FAIL :: reason: ${kind.message()} · $path"); 1 }
+    }
+}
+
+fn previewer_order(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks, std.sys.Poll, std.sys.Tty, std.sys.Signals } fails { Usage, nein.review.Trouble, std.sys.IoError } {
+    let f = flags(rest, ["base", "head", "pr", "risk", "file", "chain", "branch", "detached"], ["full", "background", "no-open", "json", "once", "plan", "again"])?
+    let verb = f.loose.get_cloned(0) ?? "open"
+    let chain = f.get("chain")
+    let tty = interactive(h) && f.get("json").is_empty()
+    if verb == "check" {
+        let area = std.path.join(h.tmp, "nein-check-${nein.home.uuid()[0..8]}")
+        for one in ["copia", "origen"] { std.sys.Fs.make_dir_all(std.path.join(area, one))? }
+        let kind = nein.review.sandbox_for(h, std.path.join(area, "copia"), std.path.join(area, "origen")).kind
+        let _ = try std.sys.Fs.remove_tree(area)
+        return tell("// 003 REVISOR · ${if kind == "none" { "sin aislamiento: las revisiones no ejecutan tests ni sondas" } else { "aislamiento $kind" }}")
+    }
+    if verb == "review" && !f.get("detached").is_empty() {
+        let given = std.json.decode<Detached>(f.get("detached")) catch { _ => fail Usage { why: "--detached no se entiende" } }
+        let q = nein.review.Request { range: given.range.clone(), pr_url: given.pr.clone(), risk: given.risk.clone(), full: given.full, asked: given.asked, origin: given.origin.clone() }
+        let code = guarded({ => finish_background(h, q) })
+        return code
+    }
+    if verb == "review" && !f.get("background").is_empty() { return tell(launch(h, f)?) }
+    if verb == "review" {
+        let r = nein.review.resolve(h.cwd, f.get("base"), f.get("head"))?
+        let q = nein.review.Request { range: r.clone(), pr_url: f.get("pr"), risk: nein.review.risk_line(f.get("risk")), full: !f.get("full").is_empty(), origin: origin(h) }
+        let code = guarded({ => finish_review(h, q, !f.get("json").is_empty()) })
+        if code != 0 || !f.get("no-open").is_empty() || !f.get("json").is_empty() { return code }
+        return show(h, r.repo, r.name(), tty)?
+    }
+    if verb == "chain" {
+        let v = nein.js.parse(nein.home.read(nein.home.absolute(f.get("file"), h.cwd, h.user)) ?? fail Usage { why: "indica el manifiesto con --file" })
+        let (name, repo, stages) = nein.review.plan_chain(h.cwd, v)?
+        if !f.get("plan").is_empty() { return tell(std.json.encode_pretty(stages)) }
+        let code = guarded({ => finish_chain(h, v, !f.get("again").is_empty()) })
+        if code != 0 || !f.get("no-open").is_empty() { return code }
+        return show(h, repo, "chain:$name", tty)?
+    }
+    let r = nein.review.here(h.cwd)?
+    if !f.get("branch").is_empty() { r.branch = f.get("branch"); r.head_sha = nein.review.tip(r.repo, r.branch) }
+    let key = key_of(r, chain)
+    let d = nein.review.read_doc(h, r.repo, key) ?? nein.review.Doc {}
+    match verb {
+        "open" => {
+            if d.runs.is_empty() { print_line("no hay revisiones de ${if chain.is_empty() { r.name() } else { "la cadena $chain" }}: pide una con «nein previewer review»"); return 1 }
+            if !origin(h).is_empty() && origin(h) != d.origin { nein.review.change_doc(h, r.repo, key, { mut doc => doc.origin = origin(h) })? }
+            if !f.get("once").is_empty() { return tell(nein.review.printed(nein.review.build(h, d, "", nein.settings.lang(h).chat)?, 96)) }
+            show(h, r.repo, key, tty)?
+        }
+        "status" => {
+            let reason = if !chain.is_empty() { if d.runs.is_empty() { "cadena no registrada" } else { "" } } else { match try nein.review.resolve(h.cwd, "", f.get("branch")) { .Ok(_) => "", .Err(e) => e.why.clone() } }
+            tell(status_text(h, r, d, reason))
+        }
+        "handoff" => if d.id.is_empty() { tell("No p_reviewer session exists for ${if chain.is_empty() { r.name() } else { "chain:$chain" }}. Nothing to apply: offer to open the reviewer first.") } else { tell(nein.review.handoff(d, if chain.is_empty() { r.head_sha.clone() } else { "" })) }
+        "stop" => tell(stop_review(h, r.repo, key)?)
+        "chains" => { let rows: Vec<str> = []; for one in nein.review.chains_in(h, r.repo) { if nein.review.chain_view(one) is .Some(c) { rows.push(std.json.encode(c)) } }; tell(nein.js.array(rows)) }
+        other => fail Usage { why: "no conozco «$other»" }
+    }
+}
+
+fn finish_review(h: nein.home.Home, q: nein.review.Request, json: bool) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let done = in_turn(h, q) catch { nein.review.Trouble { why } => { std.sys.Stdio.eprintln("[ERR] :: REVIEW_FAIL :: reason: ${nein.text.clean(why)}"); return 1 } }
+    let .Some(r) = done else { return 0 }
+    let d = nein.review.read_doc(h, q.range.repo, q.range.name()) ?? nein.review.Doc {}
+    print_line(if json { std.json.encode(r) } else { nein.text.clean(report(d, r)) })
+    if r.status == "done" { 0 } else { 1 }
+}
+
+fn finish_background(h: nein.home.Home, q: nein.review.Request) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let code = finish_review(h, q, true)
+    let d = nein.review.read_doc(h, q.range.repo, q.range.name()) ?? return code
+    if d.runs.is_empty() { return code }
+    let r = d.runs[d.runs.len() - 1]
+    // Una parada a propósito no se anuncia.
+    if r.status == "cancelled" { return code }
+    let n = d.threads("").count { t => t.current() }
+    let suite = if r.suite is .Some(s) { if s.outcome == "regressed" { "la suite falla por la rama · " } else { "" } } else { "" }
+    nein.review.notify(h, "revisor · ${nein.home.base(q.range.repo)}/${q.range.name()}", if r.status == "done" { "$suite${if n == 0 { "sin hallazgos" } else { nein.text.plural(n, "hallazgo", "hallazgos") }} · nein previewer" } else { "no terminó: ${r.error}" })
+    code
+}
+
+fn finish_chain(h: nein.home.Home, v: std.json.Value, repeat: bool) -> u8 needs { nein.home.World, http.Client, std.tasks.Tasks } {
+    let d = nein.review.review_chain(h, h.cwd, v, repeat, origin(h)) catch { nein.review.Trouble { why } => { std.sys.Stdio.eprintln("[ERR] :: CHAIN_FAIL :: reason: ${nein.text.clean(why)}"); return 1 } }
+    let .Some(c) = nein.review.chain_view(d) else { return 1 }
+    print_line("// 000 CADENA · ${c.name} · ${if c.complete { "integración revisada" } else { "parcial: integración pendiente" }}")
+    for i in 0..c.stages.len() { let s = c.stages[i]; print_line("▏ ${i + 1}. ${s.name} · ${nein.review.stage_word(s.status, false)} · ${nein.review.cut12(s.base_sha)} → ${nein.review.cut12(s.head_sha)}${if s.error.is_empty() { "" } else { " · ${nein.text.clean(s.error)}" }}") }
+    for t in d.threads("") { print_line("\n${nein.review.status_word(t.status, false)} · ${nein.text.clean(t.f.title)}\n▏ ${nein.text.clean(t.f.plain)}") }
+    if c.complete { 0 } else { 1 }
+}
+
+/// Aquí si hay una terminal delante; si no, en Herdr o diciendo qué escribir.
+fn show(h: nein.home.Home, repo: str, key: str, tty: bool) -> u8 needs { nein.home.World, std.sys.Poll, std.sys.Tty, std.sys.Signals } fails { nein.review.Trouble, std.sys.IoError } {
+    if tty { return review_screen(h, repo, key)? }
+    let d = nein.review.read_doc(h, repo, key) ?? return 1
+    tell(nein.review.open_away(h, d))
+}
+
+// -----------------------------------------------------------------------------
+// LA PANTALLA
+// -----------------------------------------------------------------------------
+
+fn cleaned(v: nein.review.ViewModel) -> nein.review.ViewModel {
+    // [AUTH] Todo lo que se pinta lo escribieron el modelo o el código revisado: se limpia entero.
+    std.json.decode<nein.review.ViewModel>(nein.text.clean_value(nein.js.parse(std.json.encode(v))).encode()) ?? nein.review.ViewModel {}
+}
+
+fn fetch(h: nein.home.Home, repo: str, key: str, run: str, lang: str) -> Result<nein.review.ViewModel, str> needs { std.sys.Fs, std.sys.Process } {
+    let d = nein.review.read_doc(h, repo, key) ?? return .Err("la revisión guardada no se puede leer")
+    match try nein.review.build(h, d, run, lang) { .Ok(v) => { let one = cleaned(v); one.version = v.version.clone(); .Ok(one) }, .Err(e) => .Err(e.why.clone()) }
+}
+
+fn review_screen(h: nein.home.Home, repo: str, key: str) -> u8 needs { nein.home.World, std.sys.Poll, std.sys.Tty, std.sys.Signals } fails { std.sys.IoError } {
+    let color = colors(h)
+    let lang = nein.settings.lang(h).chat
+    let first = nein.review.read_doc(h, repo, key) ?? nein.review.Doc {}
+    let tty = std.sys.Fs.open("/dev/tty", .Read)?
+    defer std.sys.Fs.close_quiet(move tty)
+    let signals = std.sys.Signals.open([.Term, .Hup])?
+    defer { let _ = try std.sys.Signals.close(move signals) }
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    watch(mut poller, signals)?
+    let raw = std.sys.Tty.raw_mode(tty)?
+    let t = nein.ui.Terminal { mouse: h.var("N_EIN_MOUSE") != "off", color }
+    let m = nein.review.Review { p: nein.ui.Painter { color }, session: first.id.clone(), now: nein.home.now_ms(), lang: lang.clone(), direct: !first.origin.is_empty() }
+    t.enter()
+    let d = nein.ui.Decoder {}
+    let events: Vec<std.sys.PollEvent> = []
+    let polled = m.now
+    let over = false
+    // La revisión pedida con R, y si terminó.
+    let child_pid: u64 = 0
+    let child_run = ""
+    let (width, height) = size_of(tty)
+    m.resize(width, height)
+    m.open()
+    while !over {
+        let wire = ""
+        while !m.out.is_empty() {
+            for want in move std.mem.take(mut m.out) {
+                match move want {
+                    .View(run) => m.arrived(fetch(h, repo, key, run, lang))
+                    .Version => if nein.review.read_doc(h, repo, key) is .Some(doc) { m.versioned(nein.review.version_of(doc)) }
+                    .Progress(run) => if nein.review.read_doc(h, repo, key) is .Some(doc) { if doc.run(run) is .Some(r) {
+                        // Si quien revisaba murió, se sabe aquí: con la pantalla abierta nadie más lo mira.
+                        if r.status == "running" && !r.owner.alive() { let _ = try nein.review.change_doc(h, repo, key, { mut _doc => () }) }
+                        m.progressed(nein.review.Progress { status: r.status.clone(), started: std.time.format_rfc3339(std.time.Timestamp { ns: r.started / 1000 * 1_000_000_000 }), activity: nein.review.activity_now(h, run) })
+                    } }
+                    .Rate { id, verdict, reason } => {
+                        let done = try nein.review.change_doc(h, repo, key, { mut doc => let _ = doc.rate(id, verdict, reason) })
+                        m.arrived(if done is .Err(e) { .Err(e.why.clone()) } else { fetch(h, repo, key, "", lang) })
+                    }
+                    .Select { id, on } => {
+                        let done = try nein.review.change_doc(h, repo, key, { mut doc => let _ = doc.select(id, on) })
+                        m.arrived(if done is .Err(e) { .Err(e.why.clone()) } else { fetch(h, repo, key, "", lang) })
+                    }
+                    .Find => match try nein.review.here(repo) {
+                        .Ok(r) => m.found(if nein.review.read_doc(h, repo, r.name()) is .Some(doc) { doc.id.clone() } else { "" }, r.name())
+                        .Err(e) => m.say(e.why, true)
+                    }
+                    .Again => {
+                        let cmd = std.sys.command(h.program)
+                        for one in ["previewer", "review", "--no-open", "--project", repo.clone()] { std.sys.arg(mut cmd, one) }
+                        if move (try std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true })).ok() is .Some(child) {
+                            child_pid = child.pid().to_u64()
+                            if move child.detach() is .Err(e) { let std.sys.IoDetachError { child: stuck, .. } = move e; stuck.abort(); child_pid = 0 }
+                        }
+                        if child_pid == 0 { m.reviewed("no se pudo lanzar") }
+                    }
+                    .Notify { title, body } => nein.review.notify(h, title, body)
+                    .Reach => if nein.review.read_doc(h, repo, key) is .Some(doc) { match nein.review.reach(h, doc) { .Ok(who) => m.reachable(who), .Err((code, detail)) => m.refused(code, detail) } }
+                    .Send(phrase) => if nein.review.read_doc(h, repo, key) is .Some(doc) { match nein.review.send_to(h, doc, phrase.starts_with("apply")) { .Ok(who) => m.sent(who), .Err((code, detail)) => m.refused(code, detail) } }
+                    .Copy(text) => wire.push(nein.ui.copy_text(text))
+                    .Edit { path, line, head, warn } => {
+                        t.leave()
+                        let _ = try std.sys.Tty.restore(tty, raw)
+                        let why = edit(h, std.path.join(repo, path), line)
+                        let _ = try std.sys.Tty.raw_mode(tty)
+                        t.enter()
+                        m.edited(why, warn, !nein.home.git_ok(repo, ["diff", "--quiet", head, "--", path.clone()]))
+                    }
+                    .Leave => over = true
+                }
+            }
+        }
+        if over { break }
+        let lines = m.screen()
+        lines.truncate(m.height)
+        let frame = t.frame(nein.ui.Screen { lines, cursor: .None }, "")
+        if !frame.is_empty() || !wire.is_empty() { nein.ui.send("$wire$frame") }
+        events.clear()
+        let got = std.sys.Poll.wait(mut poller, mut events, .Some((if d.waiting() { ESC_MS } else { LOOK_MS }).to_u64() * 1_000_000)) ?? 0
+        m.now = nein.home.now_ms()
+        let (w, tall) = size_of(tty)
+        if w != m.width || tall != m.height { t.forget(); nein.ui.send("\u{1b}[2J"); m.resize(w, tall) }
+        let all: Vec<nein.ui.Input> = []
+        for one in events {
+            if one.token.raw == SIGNALS_TOKEN { over = true }
+            if one.token.raw == KEYS_TOKEN {
+                let into = std.bytes.Bytes.new()
+                if (std.sys.Stdio.read_in_max(mut into, 65_536) ?? 0) == 0 { over = true } else { all.append_move(d.feed_bytes(into)) }
+            }
+        }
+        if got == 0 && d.waiting() { all = d.flush() }
+        for one in all {
+            match one {
+                .Key(k) => m.key(k.name, k.text)
+                .Paste(text) => m.paste(text)
+                .Wheel { down, .. } => m.wheel(down)
+                .Mouse { action: .Down, x, y } => m.click(x, y)
+                .Kitty => t.speaks_kitty()
+                .Known => t.known()
+                _ => ()
+            }
+        }
+        if m.now - polled >= POLL_MS { polled = m.now; m.tick() }
+        if child_pid > 0 && !nein.review.running(child_pid) {
+            let doc = nein.review.read_doc(h, repo, key) ?? nein.review.Doc {}
+            let why = ""
+            for r in doc.runs { if r.owner.pid == child_pid { child_run = r.id.clone(); if r.status != "done" { why = if r.error.is_empty() { r.status.clone() } else { r.error.clone() } } } }
+            if child_run.is_empty() { why = "no llegó a empezar" }
+            child_pid = 0
+            child_run = ""
+            m.reviewed(why)
+        }
+    }
+    t.leave()
+    let _ = try std.sys.Tty.restore(tty, raw)
+    // BLINDAJE -> Una revisión lanzada con R no sigue sola al salir: se cancela y borra su copia.
+    if child_pid > 0 { let _ = try std.sys.Process.kill(child_pid, 15); print_line("// 003 REVISOR · revisión cancelada al salir") }
+    0
+}

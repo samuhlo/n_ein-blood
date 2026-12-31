@@ -12,9 +12,11 @@ enum Errand {
     Diff { root: str, path: str, from: str, commit: str }
     Files(str)
     Sessions
+    /// La revisión de la rama de esa carpeta.
+    Reviewer { root: str, seen: bool }
 }
 
-enum Done { Survey(nein.ui.Survey), Diff { path: str, commit: str, rows: Vec<nein.ui.DiffRow> }, Files(Vec<str>), Sessions(Vec<nein.store.Saved>) }
+enum Done { Survey(nein.ui.Survey), Diff { path: str, commit: str, rows: Vec<nein.ui.DiffRow> }, Files(Vec<str>), Sessions(Vec<nein.store.Saved>), Reviewer { text: str, active: bool } }
 
 const KEYS_TOKEN: u64 = 2
 const SIGNALS_TOKEN: u64 = 3
@@ -22,6 +24,8 @@ const SIGNALS_TOKEN: u64 = 3
 const LOOK_MS: i64 = 150
 /// Lo que se espera al resto de una secuencia antes de darla por la tecla esc.
 const ESC_MS: i64 = 30
+/// Cada cuánto se mira una revisión en marcha.
+const REVIEW_MS: i64 = 5_000
 
 fn runner(h: nein.home.Home, errands: std.sync.Channel<Errand>, done: std.sync.Channel<Done>, wake: std.sys.Waker) needs { nein.home.World } {
     let cache = nein.survey.Cache {}
@@ -31,10 +35,44 @@ fn runner(h: nein.home.Home, errands: std.sync.Channel<Errand>, done: std.sync.C
             .Diff { root, path, from, commit } => .Diff { rows: nein.survey.diff(root, path, from, commit), path, commit }
             .Files(root) => .Files(nein.survey.files(root))
             .Sessions => .Sessions(nein.store.list(h, h.cwd))
+            .Reviewer { root, seen } => reviewer_line(h, root, seen)
         }
         let _ = done.send(result)
         wake.wake()
     }
+}
+
+fn reviewer_line(h: nein.home.Home, root: str, seen: bool) -> Done needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let r = nein.review.here(root) catch { _ => return .Reviewer { text: "", active: false } }
+    let d = nein.review.read_doc(h, r.repo, r.name()) ?? return .Reviewer { text: "", active: false }
+    let active = (if d.active() is .Some(one) { one.owner.alive() } else { false }) || d.queued.is_some()
+    .Reviewer { text: nein.review.rail_text(d, nein.home.now_ms(), seen || active), active }
+}
+
+/// Lo que esta sesión cuenta de sí misma a quien quiera entregarle una revisión.
+struct Presence { id: str = "", state: str = "" }
+
+fn Presence.tell(mut n: Presence, h: nein.home.Home, s: nein.ui.Session) needs { std.sys.Fs, std.sys.Process } {
+    let id = s.stats.session.clone()
+    let state = if !s.asks.is_empty() { "blocked" } else if s.working() || s.compacting || s.recovering > 0 || s.closing { "working" } else if !s.editor.value().trim().is_empty() { "draft" } else { "idle" }
+    if id == n.id && state == n.state { return }
+    if id != n.id { n.forget(h) }
+    if id.is_empty() { return }
+    n.id = id.clone()
+    n.state = state.clone()
+    let _ = try nein.home.write_private(nein.review.live_path(h, id), std.json.encode(nein.review.Live { owner: nein.review.myself(), project: h.cwd.clone(), state }))
+}
+
+fn Presence.forget(n: Presence, h: nein.home.Home) needs { std.sys.Fs } { if !n.id.is_empty() { let _ = try std.sys.Fs.remove(nein.review.live_path(h, n.id)) } }
+
+/// Recibe la selección del revisor si la sesión está parada, sin borrador y en la rama revisada.
+fn receive_letter(h: nein.home.Home, mut s: nein.ui.Session) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let id = s.stats.session.clone()
+    let .Some(l) = nein.review.letter_for(h, id) else { return }
+    let verdict = if s.closing { "no-agent" } else if s.working() || s.compacting || !s.asks.is_empty() { "busy" } else if !s.editor.value().trim().is_empty() { "draft" }
+        else if !l.branch.is_empty() && nein.work.branch(nein.work.project_root(h.cwd)) != l.branch { "branch" } else { "" }
+    nein.review.reply_letter(h, id, verdict)
+    if verdict.is_empty() { s.start_turn(nein.review.phrase_of(l.chain, l.english)) }
 }
 
 struct Taste { hide_thinking: bool = false, motion: nein.ui.Motion = .Full }
@@ -219,10 +257,15 @@ fn loop_on(mut poller: std.sys.Poller, mut f: Front, mut s: nein.ui.Session, mut
     let ticked = nein.home.now_ms()
     s.start()
     s.resize(width, height)
+    let presence = Presence {}
+    let review_seen = false
+    let review_asked: i64 = 0
+    let review_active = false
     let zone = std.sys.Clock.zone_offset(std.sys.Clock.wall()) ?? 0
     loop {
         let wire = attend(mut f, mut s, p, errands)
-        if f.over { return }
+        if f.over { presence.forget(f.h); return }
+        presence.tell(f.h, s)
         if move std.mem.take(mut f.edit) is .Some((path, line)) {
             t.leave()
             let _ = try std.sys.Tty.restore(tty, raw)
@@ -262,12 +305,24 @@ fn loop_on(mut poller: std.sys.Poller, mut f: Front, mut s: nein.ui.Session, mut
         while p.out.try_recv() is .Ok(ev) { s.receive(ev) }
         while done.try_recv() is .Ok(one) {
             match move one {
-                .Survey(found) => { s.receive(.Status { key: "branch", text: found.branch.clone() }); s.surveyed(found) }
+                .Reviewer { text, active } => {
+                    // El final de una revisión que se vio en marcha se dice; lo demás solo se enseña.
+                    if review_active && !active && !text.is_empty() { s.note(.Info, "$text · nein previewer") }
+                    review_seen = review_seen || active
+                    review_active = active
+                    s.receive(.Status { key: "reviewer", text })
+                }
+                .Survey(found) => {
+                    review_asked = s.now
+                    let _ = errands.send(.Reviewer { root: found.root.clone(), seen: review_seen })
+                    s.receive(.Status { key: "branch", text: found.branch.clone() }); s.surveyed(found) }
                 .Diff { path, commit, rows } => s.diffed(path, commit, rows)
                 .Files(list) => s.filed(list)
                 .Sessions(all) => s.listed(all, zone)
             }
         }
+        receive_letter(f.h, mut s)
+        if review_active && s.now - review_asked >= REVIEW_MS { review_asked = s.now; let _ = errands.send(.Reviewer { root: if s.rail.root.is_empty() { f.h.cwd.clone() } else { s.rail.root.clone() }, seen: true }) }
         if s.now - ticked >= s.pace() || s.now < ticked { ticked = s.now; s.tick() }
     }
 }

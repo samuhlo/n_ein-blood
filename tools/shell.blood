@@ -60,8 +60,9 @@ pub fn bash(p: Place, command: str, timeout_s: Option<f64>) -> Outcome needs { n
     if command.trim().is_empty() { return failed("command is required") }
     if timeout_s is .Some(s) { if s <= 0.0 || s > 2_147_483.0 { return failed("Invalid timeout: must be a positive number of seconds") } }
     if !nein.home.is_dir(p.cwd) { return failed("Working directory does not exist: ${p.cwd}\nCannot execute bash commands.") }
-    let cmd = std.sys.command("bash")
-    std.sys.arg(mut cmd, "-c")
+    let argv: Vec<str> = if p.wrap.is_empty() { ["bash", "-c"] } else { p.wrap.clone() }
+    let cmd = std.sys.command(argv[0])
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i]) }
     std.sys.arg(mut cmd, command)
     std.sys.in_dir(mut cmd, p.cwd)
     if !p.env.is_empty() { cmd.env = .Some(p.env.clone()) }

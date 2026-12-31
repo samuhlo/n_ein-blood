@@ -94,6 +94,21 @@ fn steps_of(text: str) -> Vec<Step> {
 }
 
 /// Lo que haría un modelo que sigue el guion: el siguiente paso según las herramientas que ya respondieron.
+/// Quien revisa, de mentira: escribe una sonda que busca MAL en b.ts, la ejecuta y lo cuenta.
+fn review_script(asked: str) -> str {
+    let head = if nein.re.groups("Head: ([0-9a-f]{40})", asked) is .Some(g) { g[1].clone() } else { "" }
+    let probe = "if grep -q MAL b.ts; then echo '${probe_line("reproduced", "b.ts dice MAL")}'; exit 1; fi\necho '${probe_line("passed", "b.ts ya no lo dice")}'\n"
+    let w = nein.js.obj()
+    w.str("path", ".previewer-probes/p.sh")
+    w.str("content", probe)
+    let spec = "{\"command\":\"sh .previewer-probes/p.sh\",\"file\":\".previewer-probes/p.sh\",\"protocol\":\"nein-probe-v1\",\"check\":\"sin-mal\",\"compareBase\":true}"
+    let finding = if asked.contains("Prior status") || !asked.contains("MAL") { "" } else { "{\"kind\":\"bug\",\"severity\":\"high\",\"title\":\"b.ts dice MAL\",\"plain\":\"El fichero trae una palabra que no debe.\",\"condition\":\"al leer b.ts\",\"consequence\":\"se ve MAL\",\"citations\":[\"b.ts@$head:L1\"],\"probe\":$spec}" }
+    let report = "{\"summary\":\"Cambia lo que dice b.ts.\",\"tour\":[{\"title\":\"El texto\",\"plain\":\"Cambia b.ts.\",\"why\":\"Es lo pedido.\",\"files\":[\"b.ts\"]}],\"findings\":[$finding],\"gaps\":[\"nadie lo ha mirado en pantalla\"]}"
+    "tool: write ${w.end()}\ntool: bash {\"command\":\"sh .previewer-probes/p.sh\"}\nsay: ```json\\n$report\\n```"
+}
+
+fn probe_line(outcome: str, reason: str) -> str { "NEIN_PROBE_RESULT {\"check\":\"sin-mal\",\"outcome\":\"$outcome\",\"reason\":\"$reason\"}" }
+
 fn answer(fd: std.os.Fd, body: str, shared: std.sync.Mutex<State>) needs { std.sys.Net, std.sys.Clock } {
     let v = nein.js.parse(body)
     let input = nein.js.list(v, "input")
@@ -110,6 +125,7 @@ fn answer(fd: std.os.Fd, body: str, shared: std.sync.Mutex<State>) needs { std.s
         }
     }
     if asked.starts_with("<conversation>") { asked = "say: ## Goal\\nresumen de prueba" }
+    if asked.starts_with("Review the branch") { asked = review_script(asked) }
     if asked.contains("safety reviewer") { asked = if asked.contains("NO_PERMITAS") { "say: {\"allow\": false, \"reason\": \"It would lose uncommitted work.\"}" } else { "say: {\"allow\": true, \"reason\": \"asked for\"}" } }
     let steps = steps_of(asked)
     let pause: i64 = 0

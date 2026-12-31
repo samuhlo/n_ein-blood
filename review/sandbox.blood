@@ -1,0 +1,237 @@
+// =============================================================================
+// [AUTH] AISLAMIENTO DE LA REVISIÓN
+// En una revisión corre código que nadie ha leído: el de la rama y el de sus
+// dependencias. Solo puede escribir en su copia, los temporales y sus cachés; el
+// resto del disco queda en solo lectura, y lo que guarda credenciales ni se lee.
+// `sandbox-exec` en macOS, `bwrap` en Linux. Sin ninguno no se ejecuta nada. La
+// red queda abierta: hace falta para instalar, y una clave guardada en un sitio
+// que no se conoce sigue siendo legible.
+// =============================================================================
+namespace nein.review
+
+/// `open`: dentro de lo cerrado puede haber algo abierto. Manda la última regla que contiene a la ruta.
+struct Rule { path: str, open: bool }
+
+/// Cómo se envuelve una orden de shell; sin `wrap`, no hay aislamiento.
+pub struct Sandbox { pub kind: str, wrap: Vec<str> = [], rules: Vec<Rule> = [] }
+
+/// Entradas de la carpeta personal que guardan sesiones, claves o lo que se tecleó, también sus copias.
+const PRIVATE_HOME: str = r"^\.(ssh|aws|azure|gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials|config|claude|codex|gemini|copilot|pi|ein|n_ein|opencode|mcp-auth|linear|expo|warp|hermes|codeium|engram|atuin|password-store|env|(bash|zsh|python|node_repl|psql|mysql)_history|histfile|viminfo)($|[-._])"
+const PRIVATE_INSIDE: [str; 19] = [
+    "Library/Keychains", "Library/Application Support", "Library/Cookies", "Library/Containers", "Library/Group Containers", "Library/Mobile Documents", "Library/Mail", "Library/Messages",
+    ".local/share/opencode", ".local/share/keyrings", ".local/share/atuin", ".local/share/fish", ".cache/huggingface/token", ".cargo/credentials.toml", ".gradle/gradle.properties", ".m2/settings.xml", ".zsh_sessions", ".bash_sessions", ".lesshst"
+]
+/// Lo que hace falta para encontrar herramientas y cachés; nada de esto es una credencial.
+const TOOL_ENV: [str; 24] = [
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TERM", "TMPDIR", "TZ", "LANG", "NO_COLOR", "BUN_INSTALL", "PNPM_HOME", "NVM_DIR", "VOLTA_HOME", "GOROOT", "CARGO_HOME", "RUSTUP_HOME",
+    "JAVA_HOME", "ANDROID_HOME", "PYENV_ROOT", "RBENV_ROOT", "DEVELOPER_DIR", "SDKROOT", "N_EIN_BLOOD_CACHE"
+]
+
+fn names(dir: str) -> Vec<str> needs { std.sys.Fs } { [one.name.clone() for one in std.sys.Fs.list(dir) ?? []] }
+
+/// Las cachés de las revisiones de un proyecto. En las del usuario no se escribe: de ahí salen los
+/// paquetes de su próxima instalación.
+fn cache_of(h: nein.home.Home, origin: str) -> str needs { std.sys.Process } {
+    let shared = nein.home.git(origin, ["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    let digest = std.text.to_hex(std.crypto.sha256(if shared.is_empty() { origin } else { shared }).to_vec())
+    std.path.join(h.root, "cache/previewer/${nein.re.drop(r"[^\w.-]", nein.home.base(origin))}-${digest[0..8]}")
+}
+
+/// FAIL CLOSED -> Una lista de lo permitido: quitar las claves conocidas dejaría pasar la que nadie previó.
+fn clean_env(h: nein.home.Home, cache: str) -> Vec<str> {
+    let out: Vec<str> = ["CI=1"]
+    for name in TOOL_ENV { if h.env.get(name) is .Some(value) { if name != "TMPDIR" { out.push("$name=$value") } } }
+    out.push("TMPDIR=${h.system_tmp}")
+    let own = [("BUN_INSTALL_CACHE_DIR", "bun"), ("npm_config_cache", "npm"), ("YARN_CACHE_FOLDER", "yarn"), ("PIP_CACHE_DIR", "pip"), ("XDG_CACHE_HOME", "xdg"), ("GOPATH", "go"), ("GOMODCACHE", "go/pkg/mod"), ("GOCACHE", "go-build")]
+    for (name, dir) in own { out.push("$name=$cache/$dir") }
+    // Go deja sus módulos en solo lectura, y borrar la carpeta fallaría.
+    out.push("GOFLAGS=-modcacherw")
+    out
+}
+
+/// A dónde llevan los enlaces de una carpeta privada: quien guarda su configuración en otro sitio la enlaza aquí.
+fn linked(dir: str, depth: u64, user: str) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for name in names(dir) {
+        let path = std.path.join(dir, name)
+        let .Ok(st) = (try std.sys.Fs.lstat(path)) else { continue }
+        if st.kind is .Symlink {
+            let to = nein.home.real(path)
+            // Un enlace a la carpeta personal, o más arriba, cerraría también las herramientas.
+            if to != path && to != user && !nein.home.inside(user, to) { out.push(to) }
+        } else if depth > 1 && st.kind is .Dir { out.append_move(linked(path, depth - 1, user)) }
+    }
+    out
+}
+
+fn rules_for(h: nein.home.Home, copy: str, origin: str, cache: str) -> Vec<Rule> needs { std.sys.Fs } {
+    let user = nein.home.real(h.user)
+    let closed: Vec<str> = [h.root.clone(), std.path.join(h.user, ".n_ein")]
+    let opened: Vec<str> = [copy.clone(), cache.clone()]
+    for base in [h.root.clone(), std.path.join(h.user, ".n_ein")] { for one in ["runtimes", "installations", "cache"] { opened.push(std.path.join(base, one)) } }
+    for name in names(h.user) {
+        if !nein.re.hits(PRIVATE_HOME, name) { continue }
+        let path = std.path.join(h.user, name)
+        closed.append_move(linked(path, if name == ".config" { 2 } else { 1 }, user))
+        closed.push(path)
+    }
+    // Git necesita su configuración; al lado puede guardar contraseñas sin cifrar.
+    let git = std.path.join(h.user, ".config/git")
+    for name in names(git) { if std.text.lower(name).contains("credential") { closed.push(std.path.join(git, name)) } else { opened.push(std.path.join(git, name)) } }
+    for one in PRIVATE_INSIDE { closed.push(std.path.join(h.user, one)) }
+    // Las claves en la raíz del propio proyecto: la copia no las lleva, el original sí.
+    for name in names(origin) { if nein.re.hits(r"^\.(env|dev\.vars)($|\.)", name) { closed.push(std.path.join(origin, name)) } }
+    let out: Vec<Rule> = []
+    for (list, open) in [(opened, true), (closed, false)] {
+        for path in list {
+            if !nein.home.exists(path) { continue }
+            let real = nein.home.real(path)
+            if real != path { out.push(Rule { path: real, open }) }
+            out.push(Rule { path: path.clone(), open })
+        }
+    }
+    // De la más general a la más concreta; con la misma ruta en los dos lados gana cerrar, que va después.
+    out.sort_by { a, b => if a.path.len() != b.path.len() { a.path.len().cmp(b.path.len()) } else { b.open.cmp(a.open) } }
+    out
+}
+
+fn sb(path: str) -> str { "(subpath \"${path.replace("\\", "\\\\").replace("\"", "\\\"")}\")" }
+
+fn usable(argv: Vec<str>) -> bool needs { std.sys.Process } {
+    let args = argv.slice(1, argv.len())
+    args.push("/usr/bin/true")
+    nein.home.ok(nein.home.run_within(argv[0], args, "", 10_000))
+}
+
+/// El aislamiento que se puede usar aquí para esa copia.
+pub fn sandbox_for(h: nein.home.Home, copy: str, origin: str) -> Sandbox needs { std.sys.Fs, std.sys.Process } {
+    let cache = cache_of(h, origin)
+    let _ = try std.sys.Fs.make_dir_all(cache)
+    let rules = rules_for(h, copy, origin, cache)
+    let none = Sandbox { kind: "none", rules: rules.clone() }
+    if h.var("N_EIN_PREVIEWER_SANDBOX") == "none" { return none }
+    let writable: Vec<str> = []
+    for path in [copy.clone(), h.system_tmp.clone(), "/tmp", "/private/tmp", "/private/var/folders", "/dev", cache] { if nein.home.exists(path) { let real = nein.home.real(path); if !writable.contains(real) { writable.push(real) } } }
+    // BLINDAJE -> El original se cierra al final aunque viva bajo una ruta permitida.
+    let shut: Vec<str> = [nein.home.real(origin)]
+    if nein.home.exists("/usr/bin/sandbox-exec") {
+        // En SBPL gana la última regla que coincide: primero se niega toda escritura, después se abre lo permitido.
+        let reads = std.text.join(["(${if r.open { "allow" } else { "deny" }} file-read-data ${sb(r.path)})" for r in rules], "")
+        // El llavero responde por su servicio, y macOS da los argumentos y el entorno de otros procesos por sysctl.
+        let profile = "(version 1)(allow default)(deny file-write*)(allow file-write* ${std.text.join([sb(one) for one in writable], " ")})(deny file-write* ${std.text.join([sb(one) for one in shut], " ")})$reads(deny mach-lookup (global-name \"com.apple.SecurityServer\") (global-name \"com.apple.securityd.xpc\"))(deny process-info*)(deny sysctl-read (sysctl-name-prefix \"kern.procargs\"))(allow process-info* (target self))"
+        let argv: Vec<str> = ["/usr/bin/sandbox-exec", "-p", profile]
+        if usable(argv) { argv.append_move(["/bin/bash", "-c"]); return Sandbox { kind: "sandbox-exec", wrap: argv, rules } }
+        return none
+    }
+    for dir in h.var("PATH").split(":") {
+        let bwrap = std.path.join(dir, "bwrap")
+        if dir.is_empty() || !nein.home.exists(bwrap) { continue }
+        // Sin espacio de procesos propio, /proc enseña el entorno de los demás programas del usuario.
+        let argv: Vec<str> = [bwrap, "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+        for path in writable { if path != "/dev" { argv.append_move(["--bind", path.clone(), path.clone()]) } }
+        for path in shut { argv.append_move(["--ro-bind", path.clone(), path.clone()]) }
+        for r in rules { if r.open { argv.append_move([if writable.contains(r.path) { "--bind" } else { "--ro-bind" }, r.path.clone(), r.path.clone()]) } else if nein.home.is_dir(r.path) { argv.append_move(["--tmpfs", r.path.clone()]) } else { argv.append_move(["--ro-bind", "/dev/null", r.path.clone()]) } }
+        if usable(argv) { argv.append_move(["/bin/bash", "-c"]); return Sandbox { kind: "bwrap", wrap: argv, rules } }
+    }
+    none
+}
+
+// -----------------------------------------------------------------------------
+// LA GUARDIA
+// Explica el motivo a quien revisa; debajo está el aislamiento.
+// -----------------------------------------------------------------------------
+
+fn hidden(rules: Vec<Rule>, path: str) -> bool {
+    let shut = false
+    for r in rules { if r.path == path || nein.home.inside(path, r.path) { shut = !r.open } }
+    shut
+}
+
+/// Por qué una llamada sale de la copia; vacío si no sale.
+fn off_limits(h: nein.home.Home, box: Sandbox, copy: str, origin: str, tool: str, args: std.json.Value) -> str needs { std.sys.Fs } {
+    if tool == "bash" {
+        let command = nein.js.text(args, "command")
+        // La copia vive en `<repo>-worktrees/`: nombrar la copia no es nombrar el original.
+        for path in [origin.clone(), nein.home.real(origin)] {
+            let from: u64 = 0
+            while (try command.find_from(path, from)).ok() is .Some(at) {
+                from = at + path.len()
+                let next = if from < command.len() { command.byte(from) } else { ' ' }
+                if !(std.text.is_ascii_alnum(next) || next == '_' || next == '-' || next == '.') { return "The author's repository is off limits; work only in the review copy." }
+            }
+        }
+        if nein.re.hits(r"\bgit\b[^|;&\n]*\b(push|pull|fetch|remote|clone|worktree|config|submodule)\b|(^|[\s;&|(])gh\s", command) { return "The review copy has no remotes and nothing is published from a review." }
+        return ""
+    }
+    let path = nein.js.text(args, "path")
+    let target = nein.guard.landing(if path.is_empty() { "." } else { path }, nein.guard.Context { cwd: copy.clone(), scratch: [], home: h.user.clone() })
+    let root = nein.home.real(copy)
+    if tool == "write" || tool == "edit" { return if target == root || nein.home.inside(target, root) { "" } else { "Review probes are written only inside the review copy." } }
+    if hidden(box.rules, target) || target.starts_with("/proc") { return "That path holds the author's credentials; a review never needs it." }
+    // GUARD -> Buscar en una carpeta lee lo que hay dentro, archivos ocultos incluidos.
+    if (tool == "grep" || tool == "find") && box.rules.any({ r => !r.open && nein.home.inside(r.path, target) }) { return "That folder holds the author's credentials; search inside the review copy." }
+    ""
+}
+
+// -----------------------------------------------------------------------------
+// EJECUTAR
+// -----------------------------------------------------------------------------
+
+const OUTPUT_LIMIT: u64 = 4_000
+
+/// `exit` sin valor si no terminó por sí misma.
+struct Execution { exit: Option<i64> = .None, output: str = "", records: Vec<str> = [], late: bool = false }
+
+fn tail_of(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let at = text.len() - most
+    while !text.is_char_boundary(at) { at += 1 }
+    "…${text[at..]}"
+}
+
+/// Una orden aislada, en su propio grupo de procesos. Nada de ella le sobrevive.
+fn execute(h: nein.home.Home, box: Sandbox, origin: str, cwd: str, command: str, limit_ms: u64) -> Execution needs { nein.home.World, std.tasks.Tasks } {
+    if box.wrap.is_empty() { return Execution { output: "sin aislamiento del sistema no se ejecuta nada" } }
+    let cmd = std.sys.command(box.wrap[0])
+    for i in 1..box.wrap.len() { std.sys.arg(mut cmd, box.wrap[i]) }
+    std.sys.arg(mut cmd, command)
+    std.sys.in_dir(mut cmd, cwd)
+    cmd.env = .Some(clean_env(h, cache_of(h, origin)))
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .MergeStdout, own_group: true, reset_sigpipe: true }) catch { e => return Execution { output: e.kind.message() } }
+    let all = std.bytes.Bytes.new()
+    let spill = ""
+    let ended = nein.tools.pump(mut child, .Some(std.sys.Clock.now() + limit_ms * 1_000_000), mut all, mut spill, h.system_tmp)
+    // BLINDAJE -> Lo que dejó en segundo plano muere con ella: se corta el grupo entero, haya acabado o no.
+    child.abort()
+    if !spill.is_empty() { let _ = try std.sys.Fs.remove(spill) }
+    let text = std.text.from_utf8_lossy(all)
+    let records = [line.trim() for line in text.split("\n") if line.starts_with(PREFIX)]
+    Execution { exit: if ended is .Exit(code) { .Some(code) } else { .None }, output: tail_of(text.trim(), OUTPUT_LIMIT), records, late: ended is .Late }
+}
+
+test "la copia se escribe, lo demás no, y las claves no se leen" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let base = nein.home.real(t.path())
+        for dir in ["copia", "origen", "yo/.ssh", "yo/.n_ein-blood"] { std.sys.Fs.make_dir_all("$base/$dir")? }
+        std.sys.write_text("$base/yo/.ssh/id", "SECRETO")?
+        std.sys.write_text("$base/origen/.env", "CLAVE")?
+        let h = nein.home.testing(base)
+        h.user = "$base/yo"
+        h.root = "$base/yo/.n_ein-blood"
+        h.env = h.env.set("PATH", "/usr/bin:/bin")?
+        h.env = h.env.set("OPENAI_API_KEY", "nada")?
+        let copy = "$base/copia"
+        let origin = "$base/origen"
+        let box = sandbox_for(h, copy, origin)
+        if box.kind == "none" { return }
+        let run = execute(h, box, origin, copy, "echo a > dentro; echo b > ../origen/fuera; cat ../yo/.ssh/id; cat ../origen/.env; echo clave=$$OPENAI_API_KEY; exit 3", 10_000)
+        assert run.exit == .Some(3) && nein.home.exists("$copy/dentro") && !nein.home.exists("$origin/fuera")
+        assert !run.output.contains("SECRETO") && !run.output.contains("CLAVE") && !run.output.contains("clave=nada")
+        assert execute(h, box, origin, copy, "sleep 20", 300).late
+        assert !off_limits(h, box, copy, origin, "read", nein.js.parse("{\"path\":\"~/.ssh/id\"}")).is_empty() && off_limits(h, box, copy, origin, "read", nein.js.parse("{\"path\":\"dentro\"}")).is_empty()
+        assert !off_limits(h, box, copy, origin, "write", nein.js.parse("{\"path\":\"../origen/x\"}")).is_empty() && !off_limits(h, box, copy, origin, "bash", nein.js.parse("{\"command\":\"cat $origin/a\"}")).is_empty()
+        assert !off_limits(h, box, copy, origin, "bash", nein.js.parse("{\"command\":\"git push\"}")).is_empty() && !off_limits(h, box, copy, origin, "grep", nein.js.parse("{\"path\":\"$base/yo\"}")).is_empty()
+    }
+}

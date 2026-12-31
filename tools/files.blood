@@ -4,7 +4,14 @@
 namespace nein.tools
 
 /// Dónde se trabaja y con qué entorno.
-pub struct Place { pub cwd: str, pub user: str, pub tmp: str, pub env: Vec<str> = [] }
+pub struct Place {
+    pub cwd: str
+    pub user: str
+    pub tmp: str
+    pub env: Vec<str> = []
+    /// Con qué se envuelve cada orden de shell, hasta su `-c`; vacío, solo `bash -c`.
+    pub wrap: Vec<str> = []
+}
 
 pub fn Place.full(p: Place, path: str) -> str {
     // El modelo a veces repite la `@` con la que la persona nombró el fichero.

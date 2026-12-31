@@ -18,8 +18,8 @@ const BASE: [str; 13] = [
     r#"{"type":"function","name":"nein_escalate","description":"Pass the rest of this job to the high-risk model. Call before writing further when exploration reveals migrations or schema changes, changes to or deletion of data that already exists, users, permissions, authentication, contracts others consume, concurrency or delivery. Also use it when two corrective attempts at the same problem brought no new evidence and model capability is the limit; expected red TDD tests do not count. Saving the records a feature is meant to save, or adding an optional field, is not high risk by itself. Harmless if already on that model.","parameters":{"type":"object","properties":{"reason":{"type":"string","description":"What makes this change high risk, in a few words"}},"required":["reason"],"additionalProperties":false},"strict":false}"#,
 ]
 const GRAPH: str = r#"{"type":"function","name":"codegraph_explore","description":"Explore project structure with CodeGraph before grep/find/read: relevant literal source, callers and dependencies. Name concrete symbols or paths and one question. Returned source is already read; retrieve only missing or changed evidence. Source is limited to 3 files by default; raise maxFiles for a specific cross-cutting question. Use the omitted-symbol references to focus follow-ups instead of repeating a broad map.","parameters":{"type":"object","properties":{"query":{"type":"string","description":"The structural question, naming concrete symbols or files when known"},"maxFiles":{"type":"integer","minimum":1,"maximum":12,"description":"Files whose literal source is included; default 3. Expand only for the needed scope."}},"required":["query"],"additionalProperties":false},"strict":false}"#
-/// Lo que puede usar quien revisa una rama: leer, ejecutar en su copia y nada más.
-const REVIEW: [str; 5] = ["read", "bash", "grep", "find", "ls"]
+/// Lo que puede usar quien revisa una rama: leer y, con aislamiento, ejecutar y escribir en su copia.
+const REVIEW: [str; 4] = ["read", "grep", "find", "ls"]
 
 /// La lista para una sesión; `graph`, si hay CodeGraph.
 pub fn all(graph: bool) -> str {
@@ -28,9 +28,13 @@ pub fn all(graph: bool) -> str {
     nein.js.array(out)
 }
 
-pub fn reviewer() -> str {
+pub fn reviewer(execute: bool, graph: bool) -> str {
     let out: Vec<str> = []
-    for one in BASE { if nein.guard.one_of(REVIEW, nein.js.text(nein.js.parse(one), "name")) { out.push(one.clone()) } }
+    for one in BASE {
+        let name = nein.js.text(nein.js.parse(one), "name")
+        if nein.guard.one_of(REVIEW, name) || (execute && nein.guard.one_of(["bash", "write", "edit"], name)) { out.push(one.clone()) }
+    }
+    if graph { out.push(GRAPH.clone()) }
     nein.js.array(out)
 }
 
@@ -38,5 +42,5 @@ test "las definiciones son JSON válido y no se repiten" {
     let list = nein.js.items(nein.js.parse(all(true)))
     let names: Set<str> = Set.new()
     for one in list { assert nein.js.text(one, "type") == "function" && names.insert(nein.js.text(one, "name")) && nein.js.child(one, "parameters").is_object() }
-    assert list.len() == BASE.len() + 1 && nein.js.items(nein.js.parse(reviewer())).len() == 5
+    assert list.len() == BASE.len() + 1 && nein.js.items(nein.js.parse(reviewer(true, false))).len() == 7 && nein.js.items(nein.js.parse(reviewer(false, true))).len() == 5
 }

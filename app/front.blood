@@ -81,8 +81,6 @@ pub fn home_page(h: nein.home.Home, o: Options) -> str needs { nein.home.World, 
     front(h, state, view, !o.no_intro)?
 }
 
-fn reviewer_item(h: nein.home.Home) -> nein.front.Item needs { nein.home.World } { nein.front.Item { label: "Revisor", note: "", key: "r", action: "previewer" } }
-
 fn yes() -> bool needs { std.sys.Stdio } {
     let into = std.bytes.Bytes.new()
     let _ = std.sys.Stdio.read_in_max(mut into, 256) ?? 0

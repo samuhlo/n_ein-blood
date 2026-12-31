@@ -1,0 +1,116 @@
+// =============================================================================
+// [AUTH] DEVOLVER LA SELECCIÓN A LA SESIÓN
+// `a` entrega «aplica la revisión» a la sesión de n_ein que pidió revisar. Por
+// aquí no viaja texto libre: la frase la compone quien la recibe. Solo entra si
+// esa sesión sigue viva, parada, sin nada a medio escribir y en la misma rama. El
+// buzón es un fichero que solo lee el dueño de esta máquina.
+// =============================================================================
+namespace nein.review
+
+/// Cómo está una sesión abierta. `state`: idle, working, blocked o draft.
+@derive(std.Json)
+pub struct Live { pub owner: Owner, pub project: str, pub state: str }
+
+@derive(std.Json)
+pub struct Letter { pub chain: str = "", pub branch: str = "", pub english: bool = false, pub at: i64 }
+
+const ANSWER_MS: i64 = 4_000
+
+fn safe_id(id: str) -> bool { nein.re.hits("^[0-9A-Za-z-]{8,64}$", id) }
+
+pub fn live_path(h: nein.home.Home, id: str) -> str { h.path("live/$id.json") }
+
+fn letter_path(h: nein.home.Home, id: str) -> str { h.path("live/$id.letter") }
+
+fn reply_path(h: nein.home.Home, id: str) -> str { h.path("live/$id.reply") }
+
+/// A quién iría, o por qué no: un código y su detalle.
+pub fn reach(h: nein.home.Home, d: Doc) -> Result<str, (str, str)> needs { std.sys.Fs, std.sys.Process } {
+    if !safe_id(d.origin) { return .Err(("no-origin", "")) }
+    let text = nein.home.read(live_path(h, d.origin)) ?? return .Err(("no-agent", ""))
+    let l = std.json.decode<Live>(text) catch { _ => return .Err(("no-agent", "")) }
+    if !l.owner.alive() { return .Err(("no-agent", "")) }
+    if l.state == "draft" { return .Err(("draft", "")) }
+    if l.state != "idle" { return .Err(("busy", l.state)) }
+    let project = nein.home.real(l.project)
+    if project != nein.home.real(d.repo) && !nein.home.inside(project, nein.home.real(d.repo)) { return .Err(("elsewhere", l.project)) }
+    // GUARD -> «aplica la revisión» lee la sesión de la rama activa: con otra, aplicaría otra selección.
+    if d.chain.is_empty() {
+        let active = nein.home.git(d.repo, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+        if active != d.branch { return .Err(("branch", if active.is_empty() { "HEAD suelto" } else { active })) }
+    }
+    .Ok("n_ein · ${d.origin[0..8]}")
+}
+
+/// Entrega y espera a que la sesión diga que la ha recibido.
+pub fn send_to(h: nein.home.Home, d: Doc, english: bool) -> Result<str, (str, str)> needs { nein.home.World } {
+    if reach(h, d) is .Err(why) { return .Err(why.clone()) }
+    let at = nein.home.now_ms()
+    let _ = try std.sys.Fs.remove(reply_path(h, d.origin))
+    if (try nein.home.write_private(letter_path(h, d.origin), std.json.encode(Letter { chain: d.chain.clone(), branch: if d.chain.is_empty() { d.branch.clone() } else { "" }, english, at }))).is_err() { return .Err(("gone", "no se pudo escribir")) }
+    while nein.home.now_ms() - at < ANSWER_MS {
+        std.sys.Clock.sleep(std.time.millis(50))
+        let said = nein.home.read(reply_path(h, d.origin)) ?? continue
+        let _ = try std.sys.Fs.remove(reply_path(h, d.origin))
+        return if said == "ok" { .Ok("n_ein") } else { .Err((said, "")) }
+    }
+    // Sin respuesta no se sabe si llegó: se retira para que no entre tarde.
+    let _ = try std.sys.Fs.remove(letter_path(h, d.origin))
+    .Err(("gone", "n_ein"))
+}
+
+/// Lo que espera en el buzón de esta sesión; se retira al leerlo.
+pub fn letter_for(h: nein.home.Home, id: str) -> Option<Letter> needs { std.sys.Fs, std.sys.Clock } {
+    if !safe_id(id) { return .None }
+    let text = nein.home.read(letter_path(h, id)) ?? return .None
+    let _ = try std.sys.Fs.remove(letter_path(h, id))
+    let l = std.json.decode<Letter>(text) catch { _ => return .None }
+    // Fuera de plazo quien la mandó ya dijo que no llegó: aceptarla ahora la duplicaría.
+    if nein.home.now_ms() - l.at > ANSWER_MS { .None } else { .Some(l) }
+}
+
+pub fn reply_letter(h: nein.home.Home, id: str, verdict: str) needs { std.sys.Fs } { let _ = try nein.home.write_private(reply_path(h, id), if verdict.is_empty() { "ok" } else { verdict }) }
+
+/// La línea del carril: cuánto lleva la revisión y, al acabar, cuántos hallazgos esperan. `seen`: se vio
+/// en marcha en esta sesión, así que su final interesa aunque no haya nada que valorar.
+pub fn rail_text(d: Doc, now: i64, seen: bool) -> str {
+    if d.active() is .Some(r) { let minutes = (now - r.started) / 60_000; return "revisor · ${if minutes > 0 { "$minutes min" } else { "empezando" }}${if d.queued.is_some() { " · otra en cola" } else { "" }}" }
+    if d.queued.is_some() && !seen { return "revisor · en cola" }
+    let last = if d.runs.is_empty() { "" } else { d.runs[d.runs.len() - 1].status.clone() }
+    if seen && last == "failed" { return "revisor · no terminó" }
+    let n = d.threads("").count { t => t.current() && t.rating.is_none() }
+    let all = d.threads("").count { t => t.current() }
+    if n > 0 { "revisor · $n por valorar" } else if all > 0 { "revisor · ${nein.text.plural(all, "vigente", "vigentes")}" } else if seen && last == "done" { "revisor · sin hallazgos" } else { "" }
+}
+
+// -----------------------------------------------------------------------------
+// HERDR
+// Organiza la terminal en pestañas. Solo dentro de él: fuera, nadie las abre.
+// -----------------------------------------------------------------------------
+
+fn herdr(h: nein.home.Home, args: Vec<str>) -> std.json.Value needs { std.sys.Process } {
+    if h.var("HERDR_ENV") != "1" || h.var("HERDR_WORKSPACE_ID").is_empty() { return .Null }
+    let out = nein.home.run_within("herdr", args, "", 10_000)
+    if nein.home.ok(out) { nein.js.child(nein.js.parse(out.stdout), "result") } else { .Null }
+}
+
+pub fn notify(h: nein.home.Home, title: str, body: str) needs { std.sys.Process } { let _ = herdr(h, ["notification", "show", title.clone(), "--body", body.clone(), "--sound", "done"]) }
+
+/// Entrecomilla para fish y para sh; una ruta con comilla o barra invertida no se arriesga.
+fn quoted(text: str) -> str { if text.is_empty() || nein.re.hits(r"['\\\n]", text) { "" } else { "'$text'" } }
+
+/// Abre el revisor fuera de esta terminal, o dice qué escribir.
+pub fn open_away(h: nein.home.Home, d: Doc) -> str needs { std.sys.Process } {
+    let chain = if d.chain.is_empty() { "" } else { " --chain ${quoted(d.chain)}" }
+    let manual = "// 003 REVISOR · ábrelo en una terminal: ${nein.setup.COMMAND} previewer --project ${quoted(d.repo)}$chain"
+    let list = herdr(h, ["tab", "list", "--workspace", h.var("HERDR_WORKSPACE_ID")])
+    if list.is_null() { return manual }
+    let label = "revisor · ${nein.home.base(d.repo)}/${if d.chain.is_empty() { d.branch.clone() } else { d.chain.clone() }}"
+    for tab in nein.js.list(list, "tabs") { if nein.js.text(tab, "label") == label { let _ = herdr(h, ["tab", "focus", nein.js.text(tab, "tab_id")]); return "// 003 REVISOR · enfocada la pestaña «$label» de Herdr" } }
+    if quoted(h.program).is_empty() || quoted(d.repo).is_empty() { return manual }
+    let made = herdr(h, ["tab", "create", "--workspace", h.var("HERDR_WORKSPACE_ID"), "--cwd", d.repo.clone(), "--label", label.clone(), "--focus", "--env", "N_EIN_BLOOD_HOME=${h.root}", "--env", "N_EIN_CHANNEL=${h.channel}"])
+    let pane = nein.js.text(nein.js.child(made, "root_pane"), "pane_id")
+    if pane.is_empty() { return manual }
+    let _ = herdr(h, ["pane", "run", pane, "exec ${quoted(h.program)} previewer open --project ${quoted(d.repo)}$chain"])
+    "// 003 REVISOR · abierto en la pestaña «$label» de Herdr"
+}

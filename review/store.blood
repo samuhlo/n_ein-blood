@@ -1,0 +1,337 @@
+// =============================================================================
+// [DATA] SESIONES DEL REVISOR
+// Una sesión por rama de un repositorio; cada revisión de un head es una
+// ejecución. Vive en el hogar del canal, nunca en el repositorio revisado. Cada
+// hallazgo pertenece a un hilo (el id de su primera aparición): valoración y
+// selección van por hilo, así que volver a revisar no las toca. Un fichero por
+// sesión, que se cambia con un cerrojo y se sustituye de una vez.
+// =============================================================================
+namespace nein.review
+
+@derive(std.Json)
+pub struct Run {
+    pub id: str, pub base_sha: str, pub head_sha: str
+    /// El último commit ya revisado del que parte; vacío si miró la rama entera.
+    pub since: str = ""
+    pub model: str, pub thinking: str = "", pub fallback: Option<Fallback> = .None
+    /// running, done, failed o cancelled.
+    pub status: str = "running"
+    pub error: str = "", pub summary: str = "", pub tour: Vec<TourStep> = [], pub gaps: Vec<str> = [], pub skipped: Vec<str> = [], pub rejected: Vec<str> = []
+    pub tokens: u64 = 0, pub spec: Option<Spec> = .None, pub shots: Vec<Shot> = [], pub owner: Owner, pub asked: i64 = 0, pub risk: str = "", pub suite: Option<Suite> = .None
+    pub started: i64, pub ended: i64 = 0
+    /// De qué evaluación de la cadena es, y qué tramo; en una rama, cero y cero.
+    pub revision: u64 = 0, pub position: u64 = 0
+}
+
+/// Una aparición de un hallazgo en una revisión.
+@derive(std.Json)
+pub struct Found {
+    pub id: str, pub run: str, pub thread: str, pub head_sha: str, pub kind: str, pub severity: str, pub title: str, pub plain: str, pub condition: str = "", pub consequence: str = "", pub verification: str = ""
+    pub citations: Vec<Citation> = [], pub probe: Option<Probe> = .None, pub security: bool = false, pub preexisting: bool = false
+}
+
+/// Lo que una revisión posterior comprobó de un hilo sin volver a reportarlo: resolved, persists o unchecked.
+@derive(std.Json)
+pub struct Check { pub run: str, pub thread: str, pub outcome: str, pub note: str = "", pub probe: Option<Probe> = .None }
+
+@derive(std.Json)
+pub struct Rated { pub thread: str, pub verdict: str, pub reason: str = "" }
+
+/// Una revisión que espera a que acabe la que está en marcha en su rama.
+@derive(std.Json)
+pub struct Queued { pub range: Range, pub risk: str = "", pub full: bool = false, pub owner: Owner, pub asked: i64 }
+
+@derive(std.Json)
+pub struct Stage { pub name: str, pub kind: str = "change", pub base: str, pub head: str, pub base_sha: str, pub head_sha: str, pub pr_url: str = "" }
+
+/// Una evaluación de una cadena: todos sus tramos, fijados por SHA.
+@derive(std.Json)
+pub struct Revision { pub ordinal: u64, pub fingerprint: str, pub stages: Vec<Stage> }
+
+@derive(std.Json)
+pub struct Doc {
+    pub id: str = "", pub repo: str = "", pub branch: str = "", pub pr_url: str = "", pub base_sha: str = "", pub head_sha: str = ""
+    /// La sesión de n_ein que pidió la revisión: a quien se devuelve lo marcado.
+    pub origin: str = ""
+    pub runs: Vec<Run> = [], pub found: Vec<Found> = [], pub checks: Vec<Check> = [], pub ratings: Vec<Rated> = [], pub selected: Vec<str> = [], pub queued: Option<Queued> = .None
+    pub chain: str = "", pub revisions: Vec<Revision> = [], pub lease: Option<Owner> = .None
+    /// Sube con cada cambio.
+    pub changes: u64 = 0
+}
+
+const INTERRUPTED: str = "interrumpida: el proceso que revisaba terminó sin cerrarla"
+const RISK_LIMIT: u64 = 300
+
+// -----------------------------------------------------------------------------
+// PROCESOS
+// -----------------------------------------------------------------------------
+
+fn running(pid: u64) -> bool needs { std.sys.Process } {
+    // Sin permiso para avisarle, existe: es de otro usuario.
+    match try std.sys.Process.kill(pid, 0) { .Ok(_) => true, .Err(e) => e.code != 3 }
+}
+
+fn identity_of(pid: u64) -> str needs { std.sys.Process } { nein.text.one_line(nein.home.run_within("ps", ["-p", "$pid", "-o", "lstart="], "", 2_000).stdout) }
+
+pub fn myself() -> Owner needs { std.sys.Process } { let pid = std.sys.Process.pid().to_u64(); Owner { pid, identity: identity_of(pid) } }
+
+/// Si el proceso sigue siendo el que era. Lo que no se puede comprobar cuenta como vivo.
+pub fn Owner.alive(o: Owner) -> bool needs { std.sys.Process } {
+    if !running(o.pid) { return false }
+    let now = if o.identity.is_empty() { "" } else { identity_of(o.pid) }
+    now.is_empty() || now == o.identity
+}
+
+/// Si se ha podido confirmar que es él: lo que hace falta para enviarle una señal.
+pub fn Owner.confirmed(o: Owner) -> bool needs { std.sys.Process } { !o.identity.is_empty() && identity_of(o.pid) == o.identity }
+
+// -----------------------------------------------------------------------------
+// EL FICHERO
+// -----------------------------------------------------------------------------
+
+pub fn run_dir(h: nein.home.Home, run: str) -> str { h.path("previewer/runs/$run") }
+
+/// La sesión de una rama, o de una cadena con `chain:nombre`.
+fn doc_path(h: nein.home.Home, repo: str, branch: str) -> str { h.path("previewer/sessions/${std.text.to_hex(std.crypto.sha256("$repo#$branch").to_vec())[0..24]}.json") }
+
+pub fn read_doc(h: nein.home.Home, repo: str, branch: str) -> Option<Doc> needs { std.sys.Fs } {
+    let text = nein.home.read(doc_path(h, repo, branch)) ?? return .None
+    (try std.json.decode<Doc>(text)).ok()
+}
+
+/// Cierra como fallidas las revisiones cuyo proceso ya no existe: nadie más va a terminarlas.
+fn Doc.reap(mut d: Doc, now: i64) needs { std.sys.Process } {
+    for i in 0..d.runs.len() { if d.runs[i].status == "running" && !d.runs[i].owner.alive() { d.runs[i].status = "failed"; d.runs[i].error = INTERRUPTED; d.runs[i].ended = now } }
+    if d.queued is .Some(q) { if !q.owner.alive() { d.queued = .None } }
+}
+
+/// Cambia la sesión de una rama; la crea si no existe.
+pub fn change_doc(h: nein.home.Home, repo: str, branch: str, body: (mut Doc) -> ()) needs { nein.home.World } fails { Trouble } {
+    let path = doc_path(h, repo, branch)
+    let lock = "$path.lock"
+    nein.home.make_dir(nein.home.parent(path)) catch { e => fail bad("no se puede guardar la revisión: ${e.kind.message()}") }
+    let held = false
+    for _ in 0..200u64 {
+        if (try std.sys.Fs.create_dir_mode(lock, 0o700)).is_ok() { held = true; break }
+        // Un cambio dura milisegundos: un cerrojo viejo es de alguien que murió con él.
+        if (try std.sys.Fs.stat(lock)) is .Ok(st) { if nein.home.now_ms() - st.modified.ns / 1_000_000 > 20_000 { let _ = try std.sys.Fs.remove_tree(lock) } }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    if !held { fail bad("otra ventana está cambiando esta revisión y no termina: $lock") }
+    let done = try {
+        let d = Doc { id: nein.home.uuid(), repo: repo.clone(), branch: branch.clone() }
+        // BLINDAJE -> Un fichero que no se entiende no se pisa: guarda decisiones de la persona.
+        if nein.home.read(path) is .Some(text) { d = std.json.decode<Doc>(text) catch { _ => fail bad("no se entiende la revisión guardada: $path") } }
+        d.reap(nein.home.now_ms())
+        body(mut d)
+        d.changes += 1
+        nein.home.write_private(path, std.json.encode(d)) catch { e => fail bad("no se puede guardar la revisión: ${e.kind.message()}") }
+    }
+    let _ = try std.sys.Fs.remove_tree(lock)
+    done?
+}
+
+/// Las cadenas guardadas de un repositorio.
+pub fn chains_in(h: nein.home.Home, repo: str) -> Vec<Doc> needs { std.sys.Fs } {
+    let out: Vec<Doc> = []
+    for one in std.sys.Fs.list(h.path("previewer/sessions")) ?? [] {
+        if !one.name.ends_with(".json") { continue }
+        let text = nein.home.read(h.path("previewer/sessions/${one.name}")) ?? continue
+        if (try std.json.decode<Doc>(text)) is .Ok(d) { if d.repo == repo && !d.chain.is_empty() { out.push(d.clone()) } }
+    }
+    out
+}
+
+// -----------------------------------------------------------------------------
+// LEER LA SESIÓN
+// -----------------------------------------------------------------------------
+
+/// El riesgo declarado, en una línea: se guarda, se enseña y viaja en el prompt del revisor.
+pub fn risk_line(text: str) -> str { nein.text.limit_runes(nein.text.one_line(nein.text.clean(text)), RISK_LIMIT) }
+
+fn both_risks(a: str, b: str) -> str { if a.is_empty() || a == b { b.clone() } else if b.is_empty() { a.clone() } else { risk_line("$a · $b") } }
+
+pub fn Doc.active(d: Doc) -> Option<Run> { for r in d.runs { if r.status == "running" { return .Some(r.clone()) } }; .None }
+
+pub fn Doc.run(d: Doc, id: str) -> Option<Run> { for r in d.runs { if r.id == id { return .Some(r.clone()) } }; .None }
+
+/// La última revisión terminada.
+pub fn Doc.latest_done(d: Doc) -> Option<Run> { let out: Option<Run> = .None; for r in d.runs { if r.status == "done" { out = .Some(r.clone()) } }; out }
+
+fn Doc.order(d: Doc, run: str) -> u64 { d.runs.find_index({ r => r.id == run }) ?? 0 }
+
+/// Un hallazgo en su última aparición, con su estado respecto a la última revisión terminada.
+pub struct Thread { pub f: Found, pub status: str, pub check: Option<Check> = .None, pub rating: Option<Rating> = .None, pub selected: bool = false }
+
+pub fn Thread.current(t: Thread) -> bool { t.status == "new" || t.status == "persists" }
+
+/// La sonda que cuenta: la de la última comprobación o, si no, la suya.
+pub fn Thread.probe(t: Thread) -> Option<Probe> { if t.check is .Some(c) { if c.probe is .Some(p) { return .Some(p.clone()) } }; t.f.probe.clone() }
+
+fn Thread.dismissed(t: Thread) -> bool { if t.rating is .Some(r) { r.verdict == "descartar" } else { false } }
+
+/// Un hallazgo por hilo, del más reciente al más antiguo; con `through`, tal como estaba tras esa revisión.
+/// Nada desaparece: lo resuelto y lo no comprobado siguen listados con su estado.
+pub fn Doc.threads(d: Doc, through: str) -> Vec<Thread> {
+    let limit = if through.is_empty() { d.runs.len() } else { d.order(through) + 1 }
+    let latest: Option<u64> = .None
+    for i in 0..nein.text.least(limit, d.runs.len()) { if d.runs[i].status == "done" { latest = .Some(i) } }
+    let out: Vec<Thread> = []
+    let seen: Set<str> = Set.new()
+    let i = limit
+    while i > 0 {
+        i -= 1
+        for f in d.found {
+            if f.run != d.runs[i].id || !seen.insert(f.thread.clone()) { continue }
+            let check: Option<Check> = .None
+            let at: u64 = 0
+            for c in d.checks { if c.thread == f.thread { let n = d.order(c.run); if n > i && n < limit && n >= at { check = .Some(c.clone()); at = n } } }
+            let outcome = if check is .Some(c) { c.outcome.clone() } else { "" }
+            let status = if latest == .Some(i) { if d.found.any({ o => o.thread == f.thread && o.id != f.id && d.order(o.run) < i }) { "persists" } else { "new" } }
+                else if outcome == "resolved" { "resolved" } else if outcome == "persists" && latest == .Some(at) { "persists" } else { "unchecked" }
+            let rating: Option<Rating> = .None
+            for r in d.ratings { if r.thread == f.thread { rating = .Some(Rating { verdict: r.verdict.clone(), reason: r.reason.clone() }) } }
+            out.push(Thread { f: f.clone(), status, check, rating, selected: d.selected.contains(f.thread) })
+        }
+    }
+    out
+}
+
+pub fn Doc.selection(d: Doc) -> Vec<Thread> { d.threads("").filter { t => t.selected && t.status != "resolved" } }
+
+// -----------------------------------------------------------------------------
+// DECIDIR
+// -----------------------------------------------------------------------------
+
+/// Valora un hallazgo. Descartarlo lo saca de lo que vuelve a n_ein.
+pub fn Doc.rate(mut d: Doc, id: str, verdict: str, reason: str) -> bool {
+    let .Some(i) = d.found.find_index({ f => f.id == id }) else { return false }
+    let thread = d.found[i].thread.clone()
+    d.ratings.retain { r => r.thread != thread }
+    d.ratings.push(Rated { thread: thread.clone(), verdict: verdict.clone(), reason: nein.text.limit_runes(reason.trim(), REASON_LIMIT) })
+    if verdict == "descartar" { d.selected.retain { one => one != thread } }
+    true
+}
+
+pub fn Doc.select(mut d: Doc, id: str, on: bool) -> bool {
+    let .Some(i) = d.found.find_index({ f => f.id == id }) else { return false }
+    let thread = d.found[i].thread.clone()
+    d.selected.retain { one => one != thread }
+    if on { for t in d.threads("") { if t.f.thread == thread { if t.dismissed() || t.status == "resolved" { return false } } }; d.selected.push(thread) }
+    true
+}
+
+// -----------------------------------------------------------------------------
+// EMPEZAR Y ESPERAR TURNO
+// -----------------------------------------------------------------------------
+
+/// `Covered`: lo que se pide ya lo lleva otra revisión. `Busy`: hay una en marcha; quien pueda esperar, que espere.
+enum Turn { Mine(Run), Covered, Busy(str) }
+
+fn same_commits(r: Run, x: Range) -> bool { r.head_sha == x.head_sha && r.base_sha == x.base_sha }
+
+/// BLINDAJE -> Una hora futura es de antes de atrasar el reloj: no manda.
+fn later(one: i64, asked: i64, now: i64) -> bool { one > asked && one <= now }
+
+/// Se pone a la cola, donde solo cabe una: la que se pidió más tarde, que contiene a las demás, con el
+/// riesgo de todas y entera si alguna lo era. Falso si ya espera otra más nueva.
+fn Doc.enqueue(mut d: Doc, q: Queued, now: i64) -> bool {
+    let one = q.clone()
+    let mine = true
+    if d.queued is .Some(before) {
+        one.risk = both_risks(before.risk, q.risk)
+        one.full = before.full || q.full
+        if later(before.asked, q.asked, now) { mine = false; one.range = before.range.clone(); one.owner = before.owner.clone(); one.asked = before.asked }
+    }
+    d.queued = .Some(one)
+    mine
+}
+
+/// Si conserva su sitio en la cola.
+fn Doc.holds(d: Doc, pid: u64, asked: i64) -> bool { if d.queued is .Some(q) { q.owner.pid == pid && q.asked == asked } else { false } }
+
+struct Start { range: Range, model: str, thinking: str, owner: Owner, risk: str, full: bool, since: str, asked: i64 = 0, waited: bool = false, alone: bool = true, revision: u64 = 0, position: u64 = 0 }
+
+/// Empieza una revisión si nadie la lleva ya. Se decide todo aquí, con el cerrojo puesto.
+fn Doc.begin(mut d: Doc, s: Start, id: str, now: i64) -> Turn {
+    let risk = s.risk.clone()
+    let full = s.full
+    if s.alone {
+        if s.waited && !d.holds(s.owner.pid, s.asked) { return .Covered }
+        if d.queued is .Some(q) { full = full || q.full }
+        if s.asked > 0 {
+            for r in d.runs { if (r.status == "running" || r.status == "done") && ((same_commits(r, s.range) && (!full || r.since.is_empty())) || later(r.asked, s.asked, now)) { return .Covered } }
+            if d.queued is .Some(q) { if later(q.asked, s.asked, now) { return .Covered } }
+        }
+        if d.active() is .Some(r) { return .Busy("ya hay una revisión en marcha de esta rama, sobre ${cut12(r.head_sha)}; espera a que acabe o párala con «nein previewer stop»") }
+        // GUARD -> Quien llega cuando la rama queda libre no adelanta a quien esperaba.
+        if d.queued.is_some() && s.asked == 0 { return .Busy("hay otra revisión de esta rama esperando su turno; espera a que acabe o quítala con «nein previewer stop»") }
+        // La que esperaba va dentro: cede el sitio y su riesgo.
+        if d.queued is .Some(q) { risk = both_risks(q.risk, risk); d.queued = .None }
+    }
+    let r = Run { id: id.clone(), base_sha: s.range.base_sha.clone(), head_sha: s.range.head_sha.clone(), since: if full { "" } else { s.since.clone() }, model: s.model.clone(), thinking: s.thinking.clone(), owner: s.owner.clone(), asked: s.asked, risk, started: now, revision: s.revision, position: s.position }
+    d.runs.push(r.clone())
+    .Mine(r)
+}
+
+/// Lo que deja una revisión al terminar. `thread` en un hallazgo es el hilo que continúa; vacío, uno nuevo.
+struct Ending { status: str, error: str = "", summary: str = "", tour: Vec<TourStep> = [], gaps: Vec<str> = [], skipped: Vec<str> = [], rejected: Vec<str> = [], shots: Vec<Shot> = [], tokens: u64 = 0, spec: Option<Spec> = .None, found: Vec<Found> = [], checks: Vec<Check> = [] }
+
+/// Solo una revisión terminada con éxito, y la última en empezar, mueve el head vigente.
+fn Doc.finish(mut d: Doc, id: str, e: Ending, now: i64) {
+    let .Some(i) = d.runs.find_index({ r => r.id == id }) else { return }
+    if d.runs[i].status != "running" { return }
+    let r = d.runs[i].clone()
+    d.runs[i] = Run { status: e.status.clone(), error: e.error.clone(), summary: e.summary.clone(), tour: e.tour.clone(), gaps: e.gaps.clone(), skipped: e.skipped.clone(), rejected: e.rejected.clone(), shots: e.shots.clone(), tokens: e.tokens, spec: e.spec.clone(), ended: now, ..r }
+    if e.status != "done" { return }
+    let known: Set<str> = Set.new()
+    for f in d.found { let _ = known.insert(f.thread.clone()) }
+    let used: Set<str> = Set.new()
+    for f in e.found {
+        let one = f.clone()
+        one.run = id.clone()
+        // GUARD -> Solo se continúa un hilo de esta sesión, y una vez por revisión; lo demás abre hilo propio.
+        if !known.contains(one.thread) || used.contains(one.thread) { one.thread = one.id.clone() }
+        let _ = used.insert(one.thread.clone())
+        d.found.push(one)
+    }
+    for c in e.checks { if known.contains(c.thread) && used.insert(c.thread.clone()) { let one = c.clone(); one.run = id.clone(); d.checks.push(one) } }
+    for k in i + 1..d.runs.len() { if d.runs[k].status == "done" { return } }
+    d.base_sha = d.runs[i].base_sha.clone()
+    d.head_sha = d.runs[i].head_sha.clone()
+}
+
+fn sample(id: str, thread: str) -> Found { Found { id: id.clone(), run: "", thread: thread.clone(), head_sha: "h", kind: "bug", severity: "high", title: "t", plain: "p" } }
+
+test "un hallazgo sigue, se resuelve y conserva su valoración" {
+    let d = Doc {}
+    let me = Owner { pid: 1 }
+    let r = Range { repo: "/r", branch: "x", base_sha: "b", head_sha: "h1" }
+    let s = Start { range: r.clone(), model: "m", thinking: "", owner: me.clone(), risk: "", full: false, since: "" }
+    assert d.begin(s, "r1", 1) is .Mine(_) && d.begin(s, "r2", 1) is .Busy(_)
+    d.finish("r1", Ending { status: "done", found: [sample("a", ""), sample("b", "")] }, 2)
+    assert d.threads("").len() == 2 && d.threads("")[0].status == "new" && d.head_sha == "h1"
+    assert d.rate("a", "vale", " bien ") && d.select("a", true) && d.selection().len() == 1
+    assert d.begin(s, "r2", 3) is .Mine(_)
+    d.finish("r2", Ending { status: "done", found: [sample("c", "a")], checks: [Check { run: "", thread: "b", outcome: "resolved", note: "ya" }] }, 4)
+    let all = d.threads("")
+    assert all.len() == 2 && all[0].f.id == "c" && all[0].status == "persists" && all[0].selected && (if all[0].rating is .Some(x) { x.reason == "bien" } else { false })
+    assert all[1].status == "resolved" && !d.select("b", true) && d.threads("r1")[1].status == "new"
+    assert d.rate("c", "descartar", "") && d.selection().is_empty() && !d.select("c", true)
+    // Una que falla no cambia lo vigente.
+    assert d.begin(s, "r3", 5) is .Mine(_)
+    d.finish("r3", Ending { status: "failed", error: "x" }, 6)
+    assert d.threads("")[0].status == "persists"
+}
+
+test "la cola guarda la más nueva, con el riesgo de todas" {
+    let d = Doc {}
+    let r = Range { repo: "/r", branch: "x", base_sha: "b", head_sha: "h1" }
+    let one = Queued { range: r.clone(), risk: "datos", owner: Owner { pid: 1 }, asked: 10 }
+    let two = Queued { range: Range { head_sha: "h2", ..r.clone() }, risk: "permisos", owner: Owner { pid: 2 }, asked: 20 }
+    assert d.enqueue(two, 30) && !d.enqueue(one, 30) && d.holds(2, 20)
+    assert (if d.queued is .Some(w) { w.risk == "permisos · datos" && w.range.head_sha == "h2" } else { false })
+    let s = Start { range: r.clone(), model: "m", thinking: "", owner: Owner { pid: 1 }, risk: "", full: false, since: "", asked: 10 }
+    assert d.begin(s, "r1", 30) is .Covered
+    assert d.begin(Start { range: Range { head_sha: "h2", ..r.clone() }, owner: Owner { pid: 2 }, asked: 20, waited: true, ..s.clone() }, "r1", 30) is .Mine(_)
+}

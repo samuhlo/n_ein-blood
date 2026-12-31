@@ -33,9 +33,11 @@ pub fn home(move env: std.sys.EnvMap, project: str) -> nein.home.Home needs { st
     // GUARD -> El canal acaba en una ruta: solo valen los conocidos.
     if !nein.guard.one_of(["dev", "preview", "stable"], channel) { channel = "dev" }
     let tmp = nein.home.real(env.get("TMPDIR") ?? "/tmp")
+    // Dentro de una sesión TMPDIR es su carpeta; el del sistema viaja aparte.
+    let system_tmp = nein.home.real(env.get("N_EIN_SYSTEM_TMPDIR") ?? tmp.clone())
     let cwd = nein.home.real(if project.is_empty() { "." } else { nein.home.absolute(project, nein.home.real("."), user) })
     nein.home.Home {
-        dir: std.path.join(root, channel), root, channel, user, cwd, tmp: tmp.clone(), system_tmp: tmp
+        dir: std.path.join(root, channel), root, channel, user, cwd, tmp, system_tmp
         assets: env.get("N_EIN_ASSETS") ?? std.path.join(tree, "assets"), env, program
     }
 }
