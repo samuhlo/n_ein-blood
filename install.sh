@@ -70,6 +70,8 @@ main() {
 
   set -- setup --channel "$channel"
   [ "$dry" = 0 ] || set -- "$@" --dry-run
+  # Otra actualización pudo acabar durante la descarga: setup no pone una versión anterior a la que encuentre.
+  [ -z "$current" ] || set -- "$@" --update
   "$area/x/$name/bin/nein" "$@" </dev/null
 }
 
