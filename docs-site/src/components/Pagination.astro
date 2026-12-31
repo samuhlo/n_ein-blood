@@ -1,0 +1,16 @@
+---
+const { prev, next } = Astro.locals.starlightRoute.pagination;
+---
+
+<nav class="pager" aria-label="Páginas vecinas">
+	{prev && <a href={prev.href} rel="prev"><span class="way">← anterior</span><span>{prev.label}</span></a>}
+	{next && <a href={next.href} rel="next" class="next"><span class="way">siguiente →</span><span>{next.label}</span></a>}
+</nav>
+
+<style>
+	.pager { display: grid; grid-template-columns: 1fr 1fr; gap: 1px; border-block: 1px solid var(--rule); }
+	a { display: grid; gap: 0.25rem; padding: 1rem 0; color: var(--concrete); text-decoration: none; }
+	a:hover { color: var(--peach); }
+	.next { grid-column: 2; text-align: end; }
+	.way { font-family: var(--mono); font-size: 0.8rem; color: var(--faint); }
+</style>

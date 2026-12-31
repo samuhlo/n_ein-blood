@@ -1,0 +1,117 @@
+---
+// =============================================================================
+// [UI] CABECERA
+// La barra de la sesión de n_ein: marca a la izquierda y teclas a la derecha. Las
+// teclas que se ven funcionan en cualquier página, salvo mientras se escribe.
+// =============================================================================
+import Search from "@astrojs/starlight/components/Search.astro";
+import { areas } from "../data/areas";
+import { base, page, repo } from "../data/site";
+
+const here = Astro.url.pathname;
+const at = here.replace(base, "").replace(/^\/|\/$/g, "");
+const links = [
+	{ key: "i", label: "Instalar", href: page("empezar/instalar"), on: at === "empezar/instalar" },
+	{ key: "d", label: "Documentación", href: page("empezar/que-es"), on: at !== "" && at !== "empezar/instalar" },
+	{ key: "g", label: "GitHub", href: repo, on: false },
+];
+const groups: readonly (readonly [string, readonly (readonly [string, string])[]])[] = [
+	["Moverse", [["j k", "apartado siguiente y anterior"], ["← →", "otra pestaña; en la documentación, otra página"]]],
+	["Ir a", [["h", "Portada"], ...links.map((one) => [one.key, one.label] as const), ...areas.map((area) => [area.key, area.label] as const)]],
+	["Además", [["b /", "buscar"], ["?", "esta ayuda"]]],
+];
+const keys = Object.fromEntries([
+	["h", `${base}/`],
+	...links.map((one) => [one.key, one.href]),
+	...areas.map((area) => [area.key, page(area.pages[0])]),
+]);
+---
+
+<div class="bar" data-keys={JSON.stringify(keys)}>
+	<a href={`${base}/`} class="brand" aria-label="nein-blood, portada">n<b>_</b>ein<span class="tail">blood</span></a>
+	<nav aria-label="Principal">
+		{links.map((one) => (
+			<a class:list={{ wide: one.key !== "d" }} href={one.href} aria-current={one.on ? "page" : undefined}><kbd>{one.key}</kbd><span>{one.label}</span></a>
+		))}
+		<button type="button" data-search aria-label="Buscar"><kbd>b</kbd><span>Buscar</span></button>
+		<button type="button" class="wide" data-help aria-label="Teclas"><kbd>?</kbd><span>Teclas</span></button>
+	</nav>
+</div>
+{/* El buscador de Starlight se abre desde la barra o con su tecla; su botón no se enseña. */}
+<div class="host" inert><Search /></div>
+
+<dialog class="keys not-content" aria-labelledby="keys-title">
+	<p class="label" id="keys-title"><span class="slash">//</span> Teclas</p>
+	<dl>
+		{groups.map(([name, rows]) => (
+			<div>
+				<dt>{name}</dt>
+				{rows.map(([combo, what]) => <dd><span>{combo.split(" ").map((one) => <kbd>{one}</kbd>)}</span>{what}</dd>)}
+			</div>
+		))}
+	</dl>
+	<form method="dialog"><button><kbd>esc</kbd> cerrar</button></form>
+</dialog>
+
+<script>
+	import { keys } from "../scripts/keys";
+
+	const bar = document.querySelector<HTMLElement>("[data-keys]");
+	const host = document.querySelector<HTMLElement>(".host");
+	const help = document.querySelector<HTMLDialogElement>("dialog.keys");
+
+	const search = (): void => {
+		// Dentro de algo inerte, el diálogo tampoco recibiría el foco.
+		host?.removeAttribute("inert");
+		host?.querySelector<HTMLButtonElement>("button[data-open-modal]")?.click();
+	};
+	document.querySelector("[data-search]")?.addEventListener("click", (event) => {
+		// El buscador se cierra con cualquier clic de fuera, y este lo es.
+		event.stopPropagation();
+		search();
+	});
+	document.querySelector("[data-help]")?.addEventListener("click", () => help?.showModal());
+	if (help) keys(new Map<string, string>(Object.entries(JSON.parse(bar?.dataset["keys"] ?? "{}"))), help, search);
+</script>
+
+<style>
+	.bar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; height: 100%; }
+	.brand { font-family: var(--mono); font-weight: 600; font-size: 1.05rem; color: var(--concrete); text-decoration: none; white-space: nowrap; }
+	.brand b { color: var(--peach); }
+	.tail { margin-inline-start: 0.6em; font-weight: 400; color: var(--faint); }
+	nav { display: flex; align-items: center; gap: 1.4rem; }
+	nav :is(a, button) {
+		display: inline-flex;
+		align-items: baseline;
+		gap: 0.5rem;
+		padding: 0.3rem 0;
+		border: 0;
+		background: none;
+		font-family: var(--mono);
+		font-size: 0.84rem;
+		color: var(--muted);
+		text-decoration: none;
+		cursor: pointer;
+	}
+	nav :is(a, button):hover, nav a[aria-current] { color: var(--concrete); }
+	nav a[aria-current] { box-shadow: 0 2px 0 var(--peach); }
+	kbd { font-family: var(--mono); color: var(--peach); }
+	.host { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+	.keys { margin: auto; width: min(34rem, 100% - 2rem); padding: 1.5rem 1.75rem; border: 1px solid var(--faint); background: var(--panel); color: var(--text); font-family: var(--mono); font-size: 0.88rem; }
+	.keys::backdrop { background: rgb(11 10 10 / 75%); }
+	.keys p { margin: 0 0 1.2rem; }
+	.keys dl { margin: 0; }
+	.keys dl div { display: grid; gap: 0.3rem; padding: 0.8rem 0; border-top: 1px solid var(--rule); }
+	.keys dt { color: var(--faint); }
+	.keys dd { display: grid; grid-template-columns: 5rem 1fr; margin: 0; line-height: 1.6; }
+	.keys dd kbd { margin-inline-end: 0.8rem; }
+	.keys button { padding: 0.4rem 0 0; border: 0; background: none; font: inherit; color: var(--muted); cursor: pointer; }
+	@media (max-width: 50rem) {
+		/* En el móvil no hay teclas: quedan los dos destinos que hacen falta, con su nombre. */
+		nav { gap: 1.1rem; }
+		nav kbd, nav .wide { display: none; }
+		nav :is(a, button) { padding: 0.5rem 0; }
+		:global([data-has-sidebar]) nav { margin-inline-end: 2.75rem; }
+	}
+	@media (max-width: 23rem) { .tail { display: none; } }
+</style>

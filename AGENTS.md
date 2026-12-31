@@ -8,5 +8,6 @@ Port de investigación de n_ein a Blood. Lee el documento abierto de `docs/work/
 - **Paquetes:** `./scripts/blood pkg add <nombre> --dry-run` dice qué permisos piden. Después, `./scripts/blood pkg lock`.
 - **Comprobar:** `./scripts/check.sh`.
 - **Versiones:** `./scripts/version.sh X.Y.Z` las cambia todas; publicar es un tag sobre `main` y lo pide Samu ([cómo](docs/versiones.md)).
+- **Web:** `docs-site/` (`bun run dev`, y `bun run check && bun run build && bun test` antes de cerrar). Un cambio de órdenes, teclas, permisos o variables se cuenta también ahí. [Cómo está hecha](docs-site/README.md).
 - **Idioma:** documentación, comentarios y commits en español; identificadores en inglés. Comentarios y logs con el estilo de n_ein.
 - **Credenciales:** no se copian de Pi, Codex ni Claude. Este programa hace su propio inicio de sesión.

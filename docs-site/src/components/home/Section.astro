@@ -1,0 +1,32 @@
+---
+// [UI] SECCIÓN -> Rótulo y explicación en el margen; a la derecha, lo que se toca.
+type Props = { id: string; num: string; title: string };
+const { id, num, title } = Astro.props;
+---
+
+<section id={id}>
+	<div class="rail">
+		<h2 class="label"><span class="slash">//</span> <span class="num">{num}</span><br />{" "}{title}</h2>
+		<slot name="rail" />
+	</div>
+	<div class="body"><slot /></div>
+</section>
+
+<style>
+	section {
+		display: grid;
+		grid-template-columns: 15.5rem minmax(0, 1fr);
+		column-gap: 4.5rem;
+		padding-block: 4.25rem;
+		scroll-margin-top: 3rem;
+	}
+	h2 { margin: 0 0 1rem; font-size: 1.15rem; }
+	.rail { font-family: var(--mono); font-size: 0.9rem; line-height: 1.65; color: var(--muted); }
+	.rail :global(p) { margin: 0 0 1rem; }
+	.rail :global(a:not(.stamp)) { color: var(--peach); text-underline-offset: 3px; }
+	@media (max-width: 62rem) {
+		section { grid-template-columns: minmax(0, 1fr); row-gap: 1.75rem; padding-block: 3.25rem; }
+		h2 br { display: none; }
+		.rail { max-width: 36rem; }
+	}
+</style>

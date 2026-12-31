@@ -1,0 +1,6 @@
+{
+  "extends": "astro/tsconfigs/strictest",
+  "compilerOptions": { "types": ["bun", "astro/client"], "lib": ["ESNext", "DOM", "DOM.Iterable"] },
+  "include": [".astro/types.d.ts", "**/*"],
+  "exclude": ["dist"]
+}

@@ -1,0 +1,258 @@
+---
+// =============================================================================
+// [UI] LA SESIÓN, PARA PROBARLA
+// El guion es el de `nein-blood --demo` (engine/demo.blood) y la salida de `-p`,
+// la de una ejecución real contra el servidor simulado. Sin JavaScript se ve la
+// sesión parada en su pregunta.
+// =============================================================================
+import { page } from "../../data/site";
+import Mark from "./Mark.astro";
+import Section from "./Section.astro";
+import Tabs from "./Tabs.astro";
+
+const acts = [
+	["lee", "go/cmd/n-ein/ui.go:30-89", "60 líneas"],
+	["lee", "go/cmd/n-ein/ui_test.go", "140 líneas"],
+	["busca", "wrapParts", "2 resultados"],
+	["edita", "go/cmd/n-ein/ui.go", "+1 −1"],
+	["ejecuta", "go test ./cmd/n-ein -run TestHome", "1 línea"],
+] as const;
+const options = [
+	["sí, con el caso de 80 columnas", "añade el test que lo reproduce"],
+	["no, solo el arreglo", ""],
+	["enséñame antes el diff", ""],
+] as const;
+const menu = [
+	["Entrar con ChatGPT", "tu suscripción", "l"],
+	["Sesión nueva", "", "t"],
+	["Seguir la última", "sin sesiones", "c"],
+	["Revisor", "no disponible", "r"],
+	["Elegir una sesión", "sin sesiones", "s"],
+	["Estado del proyecto", "sin documento", "e"],
+	["Encargo y evidencia", "vista local", "w"],
+] as const;
+---
+
+<Section id="sesion" num="002" title="Una sesión">
+	<Fragment slot="rail">
+		<p>Escribes un encargo y ves cada paso: qué lee, qué cambia y qué ejecuta. Si hay algo que decidir, te lo pregunta con opciones.</p>
+		<p>Es la demo que trae el programa: <code>nein-blood --demo</code>, sin cuenta ni modelo.</p>
+		<p><a href={page("usar/sesion")}>Cómo se maneja</a></p>
+	</Fragment>
+
+	<div class="session">
+		<div class="top">
+			<Tabs label="Pantallas" names={["Sesión", "Portada", "Sin interfaz"]} />
+			<button type="button" class="replay">Repetir</button>
+		</div>
+
+		<div class="screen" role="tabpanel">
+			<p class="status"><span>n<b>_</b>ein&nbsp;&nbsp; <i>sesión</i></span><i>mi-proyecto · main</i></p>
+			<div class="split">
+				<div class="talk">
+					<p class="ask">arregla el ancho de la portada</p>
+					<div class="turn" data-step="0">
+						<p class="thinking">Miro cómo se compone el aviso de versión y dónde se recorta.</p>
+						<ul class="acts">
+							{acts.map(([verb, what, result], i) => (
+								<li data-at={i + 2}><span class="tick" aria-hidden="true">✓</span><span class="verb">{verb}</span><span class="path">{what}</span><span class="result">{result}</span></li>
+							))}
+						</ul>
+						<p class="working" aria-hidden="true"><span class="flap">n</span> trabajando</p>
+					</div>
+					<div class="answer" hidden>
+						<p><span class="slash">//</span> <i>001</i> <strong>Qué cambia</strong></p>
+						<p>El aviso ya no se corta en 80 columnas: <code>wrapParts</code> lo parte por sus separadores y la segunda línea va con la misma sangría.</p>
+						<pre><code>{"func notice(parts []string, width int) []string {\n    // Parte por los separadores, sin cortar una palabra.\n    return wrapParts(parts, \" · \", width-4)\n}"}</code></pre>
+						<p><span class="slash">//</span> <i>002</i> <strong>Cómo comprobarlo</strong></p>
+						<p><code>go test ./cmd/n-ein -run TestHome</code> pasa con el caso de 80 columnas.</p>
+					</div>
+					<div class="decision">
+						<p><span class="slash">//</span> <i>001</i> <strong>DECISIÓN</strong></p>
+						<p class="question">¿Dejo también el test?</p>
+						<div class="options" role="listbox" aria-label="¿Dejo también el test?" tabindex="0">
+							{options.map(([text, note], i) => <div role="option" aria-selected={i === 0 ? "true" : "false"}>{text} <i>{note}</i></div>)}
+						</div>
+						<p class="hint">j/k mover · enter elegir</p>
+					</div>
+				</div>
+				<div class="lane">
+					<p><span class="slash">//</span> <i>001</i> <strong>ENCARGO</strong></p>
+					<p>«arregla el ancho de la portada»</p>
+					<p><span class="slash">//</span> <i>002</i> <strong>CAMBIOS</strong></p>
+					<p class="changes">sin cambios</p>
+					<p><span class="slash">//</span> <i>003</i> <strong>SESIÓN</strong></p>
+					<p>modelo&nbsp;&nbsp; guion · medium<br />rama&nbsp;&nbsp;&nbsp;&nbsp; main</p>
+					<p>contexto <span class="percent">8%</span> <span class="meter"><span></span></span></p>
+				</div>
+			</div>
+		</div>
+
+		<div class="screen front" role="tabpanel" hidden>
+			<div class="mark-box"><Mark still /></div>
+			<p class="slogan">no hace falta tanto</p>
+			<p>mi-proyecto · main · limpio</p>
+			<div class="options" role="listbox" aria-label="Menú de la portada" tabindex="0">
+				{menu.map(([text, note, key], i) => <div role="option" aria-selected={i === 0 ? "true" : "false"}><span>{text}</span><i>{note}</i><i class="key">{key}</i></div>)}
+			</div>
+			<p class="hint">tab vistas · j/k mover · enter abrir · q salir</p>
+		</div>
+
+		<div class="screen plain" role="tabpanel" hidden>
+			<pre><code><span class="slash">$</span> nein-blood -p "¿qué hace suma.ts?" --json
+<i>[TOOL] &gt;&gt; READ :: {'{"path":"suma.ts"}'}
+[TOOL] &gt;&gt; BASH :: {'{"command":"git status --short"}'}</i>
+{'{"session":"adbd1c6d-da80-4315-9ecb-19f872d8d4a8",\n "result":"suma.ts exporta una función que suma dos números.",\n "ok":true}'}
+
+<span class="slash">$</span> nein-blood -p "¿qué hace suma.ts?" --json 2&gt;/dev/null | jq -r .result
+suma.ts exporta una función que suma dos números.</code></pre>
+			<p class="hint">Los pasos van por stderr y la respuesta por stdout. Sale con 0 si terminó y con 1 si falló.</p>
+		</div>
+	</div>
+</Section>
+
+<script>
+	import { still } from "../../scripts/halftone";
+	import { show, tabs } from "../../scripts/tabs";
+
+	const root = document.querySelector<HTMLElement>(".session");
+	const turn = root?.querySelector<HTMLElement>(".turn");
+	const decision = root?.querySelector<HTMLElement>(".decision");
+	const answer = root?.querySelector<HTMLElement>(".answer");
+	const replay = root?.querySelector<HTMLElement>(".replay");
+	const changes = root?.querySelector(".changes");
+	const percent = root?.querySelector(".percent");
+	const flap = root?.querySelector(".flap");
+	const rows = [...(root?.querySelectorAll<HTMLElement>("[data-at]") ?? [])];
+	// Los tiempos de la demo: lo que tarda cada paso en acabar.
+	const WAITS = [900, 1400, 650, 750, 850, 2450, 500];
+	let timer = 0;
+	let spin = 0;
+
+	const context = (value: number): void => {
+		if (percent) percent.textContent = `${value}%`;
+		root?.querySelector<HTMLElement>(".meter")?.style.setProperty("--part", `${value}%`);
+	};
+	const step = (at: number): void => {
+		if (!turn || !decision) return;
+		turn.dataset["step"] = String(at);
+		for (const row of rows) {
+			const mine = Number(row.dataset["at"]);
+			row.dataset["state"] = at < mine ? "waiting" : at === mine ? "running" : "done";
+		}
+		turn.querySelector<HTMLElement>(".thinking")?.toggleAttribute("data-off", at < 1);
+		if (changes) changes.textContent = at > 5 ? "ui.go  +1 −1" : "sin cambios";
+		const ended = at >= WAITS.length;
+		turn.toggleAttribute("data-busy", !ended);
+		decision.toggleAttribute("data-off", !ended);
+		if (ended) { clearInterval(spin); return; }
+		timer = window.setTimeout(() => step(at + 1), WAITS[at]);
+	};
+	const play = (): void => {
+		clearTimeout(timer);
+		clearInterval(spin);
+		if (!answer || !decision) return;
+		answer.hidden = true;
+		decision.hidden = false;
+		context(8);
+		if (still()) { step(WAITS.length); return; }
+		spin = window.setInterval(() => { if (flap) flap.textContent = String.fromCharCode(97 + Math.floor(Math.random() * 26)); }, 83);
+		step(0);
+	};
+	const finish = (): void => {
+		if (!answer || !decision || decision.hasAttribute("data-off")) return;
+		decision.hidden = true;
+		answer.hidden = false;
+		context(25);
+	};
+
+	/** Una lista con las teclas de la sesión: j/k, flechas, enter y clic. */
+	const choose = (list: HTMLElement | null | undefined, done: () => void): void => {
+		if (!list) return;
+		const all = [...list.querySelectorAll<HTMLElement>("[role=option]")];
+		const mark = (index: number): void => all.forEach((one, i) => one.setAttribute("aria-selected", String(i === index)));
+		all.forEach((one, i) => {
+			one.addEventListener("pointerenter", () => mark(i));
+			one.addEventListener("click", () => { mark(i); done(); });
+		});
+		list.addEventListener("keydown", (event) => {
+			const by = event.key === "j" || event.key === "ArrowDown" ? 1 : event.key === "k" || event.key === "ArrowUp" ? -1 : 0;
+			if (!by && event.key !== "Enter") return;
+			event.preventDefault();
+			if (!by) { done(); return; }
+			const at = all.findIndex((one) => one.getAttribute("aria-selected") === "true");
+			mark((at + by + all.length) % all.length);
+		});
+	};
+	choose(decision?.querySelector<HTMLElement>(".options"), finish);
+	choose(root?.querySelector<HTMLElement>(".front .options"), () => {});
+
+	tabs(root?.querySelector("[role=tablist]") ?? null, (index) => {
+		show(root?.querySelectorAll<HTMLElement>(".screen") ?? [], index);
+		if (replay) replay.hidden = index !== 0;
+	});
+	replay?.addEventListener("click", play);
+	if (root) new IntersectionObserver((entries, watch) => {
+		if (!entries.some((one) => one.isIntersecting)) return;
+		watch.disconnect();
+		play();
+	}, { threshold: 0.35 }).observe(root);
+</script>
+
+<style>
+	.top { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+	.replay { border: 0; background: none; padding: 0; font-family: var(--mono); font-size: 0.85rem; color: var(--peach); text-decoration: underline; text-underline-offset: 4px; cursor: pointer; }
+	.screen { height: 33rem; margin-top: 1.4rem; padding: 1.3rem 1.5rem; overflow: auto; background: var(--panel); border: 1px solid var(--rule); font-family: var(--mono); font-size: 0.84rem; line-height: 1.6; color: var(--text); }
+	.screen[hidden] { display: none; }
+	.screen p { margin: 0; }
+	.screen i { font-style: normal; color: var(--faint); }
+	.screen strong { font-weight: 500; color: var(--concrete); }
+	.slash, .status b { color: var(--peach); }
+	.status { display: flex; justify-content: space-between; color: var(--concrete); }
+	.split { display: grid; grid-template-columns: minmax(0, 1fr) 14.5rem; height: calc(100% - 2.6rem); margin-top: 1.2rem; }
+	.talk { display: flex; flex-direction: column; padding-inline-end: 1.5rem; }
+	.ask { padding: 0.25rem 0.9rem; background: var(--tile-high); border-inline-start: 2px solid var(--faint); color: var(--concrete); }
+	.thinking { margin-top: 1.1rem !important; color: var(--faint); }
+	.acts { list-style: none; margin: 1.1rem 0 0; padding: 0; }
+	.acts li { display: flex; gap: 0.75rem; }
+	.acts li[data-state="waiting"], .thinking[data-off], .decision[data-off] { visibility: hidden; }
+	.tick { color: var(--peach); }
+	li[data-state="running"] .tick { visibility: hidden; }
+	li[data-state="running"] .result { display: none; }
+	.verb { flex: 0 0 4rem; }
+	.path { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--concrete); }
+	.result { white-space: nowrap; color: var(--faint); }
+	.working { display: none; margin-top: 1.1rem !important; color: var(--faint); }
+	[data-busy] .working { display: block; }
+	.flap { display: inline-block; width: 1.6em; text-align: center; background: var(--tile-high); color: var(--peach); }
+	.decision { margin-top: auto; padding-top: 1.2rem; border-top: 1px solid var(--rule); }
+	.decision[hidden] { display: none; }
+	.question { margin-block: 0.7rem !important; color: var(--concrete); }
+	.options { outline-offset: 6px; }
+	[role="option"] { position: relative; padding: 0.1rem 0.5rem 0.1rem 1.6rem; cursor: pointer; }
+	[role="option"][aria-selected="true"] { background: var(--peach-wash); color: var(--concrete); font-weight: 600; }
+	[role="option"][aria-selected="true"]::before { content: "▸"; position: absolute; left: 0.45rem; color: var(--peach); }
+	[role="option"] i { font-weight: 400; color: var(--muted); }
+	.hint { margin-top: 0.8rem !important; color: var(--faint); }
+	.answer { display: grid; gap: 0.8rem; margin-top: 1.1rem; }
+	.answer[hidden] { display: none; }
+	.answer code { color: var(--peach-pale); }
+	.answer pre { margin: 0; padding: 0.7rem 0.9rem; overflow-x: auto; background: var(--ground); }
+	.lane { display: grid; align-content: start; gap: 0.8rem; padding-inline-start: 1.5rem; border-inline-start: 1px solid var(--rule); color: var(--muted); }
+	.meter { display: inline-block; width: 5rem; height: 3px; margin-inline-start: 0.4rem; vertical-align: middle; background: var(--rule); }
+	.meter span { display: block; width: var(--part, 8%); height: 100%; background: var(--muted); }
+	.front { display: grid; align-content: center; justify-items: center; gap: 0.2rem; }
+	.front .mark-box { width: min(100%, 20rem); margin-bottom: 1.4rem; }
+	.front .slogan { color: var(--faint); }
+	.front .options { width: min(100%, 27rem); margin-top: 1.6rem; }
+	.front [role="option"] { display: grid; grid-template-columns: 1fr 9rem 1rem; }
+	.front .hint { margin-top: 1.6rem !important; text-align: center; }
+	.plain pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+	@media (max-width: 48rem) {
+		.screen { padding: 1rem; font-size: 0.8rem; }
+		.split { grid-template-columns: minmax(0, 1fr); }
+		.talk { padding: 0; }
+		.lane { display: none; }
+		.front [role="option"] { grid-template-columns: 1fr auto 1rem; gap: 0.5rem; }
+	}
+</style>

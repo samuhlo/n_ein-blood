@@ -1,0 +1,35 @@
+---
+import { repo } from "../../data/site";
+import Hero from "./Hero.astro";
+import Index from "./Index.astro";
+import Measures from "./Measures.astro";
+import Permissions from "./Permissions.astro";
+import Program from "./Program.astro";
+import Session from "./Session.astro";
+import Status from "./Status.astro";
+---
+
+<div class="home not-content">
+	<Hero />
+	<Measures />
+	<Session />
+	<Permissions />
+	<Program />
+	<Status />
+	<Index />
+	<footer>
+		<span>Hecho por <a href="https://github.com/samuhlo">samuhlo</a>. Licencia <a href={`${repo}/blob/main/LICENSE`}>MIT</a>.</span>
+		<span>Escrito en <a href="https://blood-lang.org/">Blood</a>, a partir de <a href="https://github.com/samuhlo/n_ein">n_ein</a>.</span>
+	</footer>
+</div>
+
+<style>
+	.home { width: min(100% - 3rem, 75rem); margin-inline: auto; }
+	footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem 2rem; padding-block: 2rem 3rem; border-top: 1px solid var(--rule); font-family: var(--mono); font-size: 0.85rem; color: var(--muted); }
+	footer a { color: var(--concrete); text-underline-offset: 3px; }
+	/* La portada ocupa todo el ancho y pone sus propios márgenes. */
+	:global(html:has(.home) .content-panel) { padding: 0; }
+	:global(html:has(.home) .content-panel .sl-container) { max-width: none; margin: 0; }
+	:global(html:has(.home) main > .content-panel:first-of-type) { display: none; }
+	:global(html:has(.home) .main-pane .pager), :global(html:has(.home) .content-panel > .sl-container > footer) { display: none; }
+</style>

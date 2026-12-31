@@ -1,0 +1,158 @@
+/* =============================================================================
+   [UI] EL COLOR Y LA LETRA
+   Un solo acento, el melocotón: el amarillo de n_ein y el rojo de Blood
+   mezclados. Aquí no entra ninguno de los dos por separado. Solo hay tema
+   oscuro, como en la terminal y en la web de Blood.
+   ============================================================================= */
+
+@import "@fontsource-variable/martian-mono/standard.css";
+@import "@fontsource-variable/jetbrains-mono/index.css";
+@import "@fontsource-variable/ibm-plex-sans/index.css";
+
+:root,
+:root[data-theme="dark"] {
+	color-scheme: dark;
+
+	--peach: #ff9160;
+	--peach-pale: #ffd0b5;
+	--peach-deep: #b9512c;
+	--peach-wash: #2a1812;
+
+	--ground: #0b0a0a;
+	--panel: #141212;
+	--tile-high: #1f1c1b;
+	--tile-low: #171514;
+	--rule: #2b2725;
+	--concrete: #faf3f0;
+	--text: #ddd5d1;
+	--muted: #a39a95;
+	/* El gris más oscuro que todavía se lee sobre el fondo (4,9:1). */
+	--faint: #857c77;
+
+	--display: "Martian Mono Variable", "JetBrains Mono Variable", ui-monospace, monospace;
+	--mono: "JetBrains Mono Variable", ui-monospace, "SF Mono", Menlo, monospace;
+	--prose: "IBM Plex Sans Variable", system-ui, sans-serif;
+
+	/* Tejido de las barras: lo que falta hasta el total. */
+	--hatch: repeating-linear-gradient(135deg, var(--rule) 0 1px, transparent 1px 5px);
+
+	--sl-font: var(--prose);
+	--sl-font-mono: var(--mono);
+	--sl-font-system-mono: var(--mono);
+	--sl-color-accent: var(--peach);
+	--sl-color-accent-high: var(--peach-pale);
+	--sl-color-accent-low: var(--peach-wash);
+	--sl-color-text-accent: var(--peach);
+	--sl-color-text-invert: var(--ground);
+	--sl-color-white: var(--concrete);
+	--sl-color-gray-1: var(--concrete);
+	--sl-color-gray-2: var(--text);
+	--sl-color-gray-3: var(--muted);
+	--sl-color-gray-4: var(--faint);
+	--sl-color-gray-5: var(--rule);
+	--sl-color-gray-6: var(--panel);
+	--sl-color-black: var(--ground);
+	--sl-color-bg: var(--ground);
+	--sl-color-bg-nav: var(--ground);
+	--sl-color-bg-sidebar: var(--ground);
+	--sl-color-bg-inline-code: var(--tile-high);
+	--sl-color-hairline: var(--rule);
+	--sl-color-hairline-light: var(--rule);
+	--sl-color-hairline-shade: var(--rule);
+	--sl-nav-height: 3.5rem;
+	--sl-content-width: 46rem;
+	--sl-text-h1: 1.9rem;
+	--sl-text-h2: 1.15rem;
+	--sl-text-h3: 1rem;
+}
+
+/* Lo que se copia en una terminal se ve carácter a carácter: `--` y `!=` no se funden. */
+:is(code, pre, kbd, .home) { font-variant-ligatures: none; }
+
+::selection { background: var(--peach); color: var(--ground); }
+:focus-visible { outline: 2px solid var(--peach); outline-offset: 3px; }
+
+/* Rótulo de n_ein: // 001 TÍTULO */
+.label {
+	font-family: var(--display);
+	font-stretch: 75%;
+	font-weight: 500;
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	line-height: 1.35;
+	color: var(--concrete);
+}
+.label .slash { color: var(--peach); }
+.label .num { color: var(--faint); }
+
+/* Sello: palabra entintada que gotea un píxel. Los de una misma frase gotean por sitios distintos. */
+.stamp {
+	position: relative;
+	display: inline-block;
+	padding: 0 0.42em;
+	background: var(--peach);
+	color: var(--ground);
+	font-family: var(--display);
+	font-stretch: 75%;
+	font-weight: 600;
+	font-size: 0.94em;
+	line-height: 1.4;
+	text-transform: uppercase;
+	text-decoration: none;
+	--drip: 22%;
+}
+.stamp::before,
+.stamp::after {
+	content: "";
+	position: absolute;
+	/* Nace dentro de la tinta: con el zoom, justo en el borde se abriría una rendija. */
+	top: calc(100% - 2px);
+	left: var(--drip);
+	width: 3px;
+	height: 5px;
+	background: var(--peach);
+	transition: height 0.35s cubic-bezier(0.5, 0, 0.9, 0.6);
+}
+.stamp::after { left: calc(var(--drip) + 3px); height: 8px; }
+.stamp:nth-of-type(2n) { --drip: 71%; }
+.stamp:nth-of-type(3n) { --drip: 46%; }
+a.stamp:hover::after { height: 15px; }
+a.stamp:hover::before { height: 8px; }
+
+/* Pestañas subrayadas; la elegida gotea. */
+.tabs { display: flex; flex-wrap: wrap; gap: 0.35rem 1.25rem; }
+.tabs button {
+	position: relative;
+	padding: 0.3rem 0 0.45rem;
+	border: 0;
+	border-bottom: 2px solid var(--rule);
+	background: none;
+	color: var(--muted);
+	font-family: var(--display);
+	font-stretch: 75%;
+	font-size: 0.84rem;
+	letter-spacing: 0.05em;
+	text-transform: uppercase;
+	cursor: pointer;
+}
+.tabs button:hover { color: var(--concrete); }
+.tabs button[aria-selected="true"] { color: var(--concrete); border-color: var(--peach); }
+.tabs button[aria-selected="true"]::after {
+	content: "";
+	position: absolute;
+	top: 100%;
+	left: 68%;
+	width: 3px;
+	/* Cruza el subrayado (2px) entero y sigue: es la misma tinta. */
+	height: 9px;
+	background: var(--peach);
+}
+
+/* Dónde han dejado j/k. */
+[data-here] { outline: none; }
+.sl-markdown-content h2[data-here]:not(:where(.not-content *))::before { content: "//"; margin-inline-end: 1ch; }
+.home [data-here] h2 .slash, .sl-markdown-content [data-here]::before { background: var(--peach); color: var(--ground); }
+
+@media (prefers-reduced-motion: reduce) {
+	*, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+}

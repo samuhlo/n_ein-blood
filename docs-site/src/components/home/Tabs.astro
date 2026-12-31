@@ -1,0 +1,8 @@
+---
+type Props = { label: string; names: readonly string[] };
+const { label, names } = Astro.props;
+---
+
+<div class="tabs" role="tablist" aria-label={label}>
+	{names.map((name, i) => <button type="button" role="tab" aria-selected={i === 0 ? "true" : "false"} tabindex={i === 0 ? 0 : -1}>{name}</button>)}
+</div>

@@ -1,0 +1,67 @@
+name: Web
+# La documentación y el enlace de instalación, juntos: Pages sustituye el sitio entero en cada despliegue.
+on:
+  push:
+    branches: [main]
+    paths: ['docs-site/**', scripts/site.sh, .github/workflows/web.yml]
+  # En todos: la web cita órdenes, variables y código del programa, y un cambio allí puede dejarla atrás.
+  pull_request:
+  workflow_dispatch:
+  # Una versión recién publicada pasa por aquí para que el enlace apunte a ella.
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.5.0 }
+      - working-directory: docs-site
+        run: bun install --frozen-lockfile
+      - name: Tipos, compilación y enlaces
+        working-directory: docs-site
+        run: bun run check && bun run build && bun test
+  publish:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    # De uno en uno, y la versión se mira ya dentro: el último en desplegar siempre lleva la más nueva.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      # Desde un tag también se publica la web de main: una versión no devuelve la documentación atrás.
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+      - uses: actions/setup-node@v7
+        with: { node-version: 24 }
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: 1.5.0 }
+      - working-directory: docs-site
+        run: bun install --frozen-lockfile
+      # Los tests de la web van en el PR: aquí un desfase dejaría el enlace sin la versión nueva.
+      - name: La web y el instalador de la última versión publicada
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release list --exclude-drafts --limit 100 --json tagName,publishedAt --jq 'sort_by(.publishedAt) | last | .tagName')
+          ./scripts/site.sh "$tag"
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: docs-site/dist
+      - id: deploy
+        uses: actions/deploy-pages@v4

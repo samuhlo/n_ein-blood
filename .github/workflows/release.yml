@@ -57,20 +57,8 @@ jobs:
   # El enlace cambia al final: nunca apunta a una versión que no se puede bajar.
   link:
     needs: publish
-    runs-on: ubuntu-24.04
+    uses: ./.github/workflows/web.yml
     permissions:
       contents: read
       pages: write
       id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}install.sh
-    steps:
-      - uses: actions/checkout@v7
-      - run: mkdir site && cp install.sh site/install.sh
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v4
-        with:
-          path: site
-      - id: deploy
-        uses: actions/deploy-pages@v4

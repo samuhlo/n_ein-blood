@@ -1,0 +1,41 @@
+---
+import { getEntry } from "astro:content";
+import { areas } from "../../data/areas";
+import { page } from "../../data/site";
+import Section from "./Section.astro";
+
+const list = await Promise.all(areas.map(async (area) => ({
+	...area,
+	links: await Promise.all(area.pages.map(async (slug) => ({ slug, title: (await getEntry("docs", slug))?.data.title ?? slug }))),
+})));
+---
+
+<Section id="indice" num="006" title="La documentación">
+	<Fragment slot="rail">
+		<p>Pulsa el número para saltar a esa parte, <kbd>j</kbd> y <kbd>k</kbd> para recorrer la página o <kbd>b</kbd> para buscar. <kbd>?</kbd> enseña todas las teclas.</p>
+	</Fragment>
+	<div class="areas">
+		{list.map((area) => (
+			<div class="area">
+				<h3><kbd>{area.key}</kbd> {area.label}</h3>
+				<div>
+					<p>{area.desc}</p>
+					<ul>{area.links.map((one) => <li><a href={page(one.slug)}>{one.title}</a></li>)}</ul>
+				</div>
+			</div>
+		))}
+	</div>
+</Section>
+
+<style>
+	kbd { font-family: var(--mono); color: var(--peach); }
+	.areas { border-top: 1px solid var(--rule); }
+	.area { display: grid; grid-template-columns: 11rem 1fr; gap: 0.5rem 2rem; padding: 1.3rem 0; border-bottom: 1px solid var(--rule); }
+	h3 { margin: 0; font-family: var(--display); font-stretch: 75%; font-weight: 500; font-size: 1rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--concrete); }
+	h3 kbd { margin-inline-end: 0.5rem; }
+	p { margin: 0; line-height: 1.55; color: var(--muted); }
+	ul { display: flex; flex-wrap: wrap; gap: 0.35rem 1.4rem; margin: 0.7rem 0 0; padding: 0; list-style: none; font-family: var(--mono); font-size: 0.88rem; }
+	a { color: var(--concrete); text-decoration-color: var(--faint); text-underline-offset: 4px; }
+	a:hover { color: var(--peach); }
+	@media (max-width: 40rem) { .area { grid-template-columns: 1fr; } }
+</style>

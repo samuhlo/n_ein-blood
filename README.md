@@ -14,6 +14,7 @@
   <img src="https://img.shields.io/badge/Linux_x86__64_·_arm64-0C0011?style=for-the-badge&logo=linux&logoColor=FFCA40&labelColor=000000" alt="Linux x86_64 y arm64" />
   <br/><br/>
 
+[Web](https://samuhlo.github.io/n_ein-blood/) ·
 [Releases](https://github.com/samuhlo/n_ein-blood/releases) ·
 [Guía](docs/guia.md) ·
 [Arquitectura](docs/arquitectura.md) ·
@@ -116,6 +117,7 @@ setup/      instalar, actualizar, volver atrás y doctor
 mock/       el OpenAI de mentira para las pruebas
 assets/     persona, flujo, skills y vista web
 scripts/    compilador fijado, comprobación, versión y paquete
+docs-site/  la web de documentación
 ```
 
 ---

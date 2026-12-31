@@ -1,0 +1,96 @@
+---
+// =============================================================================
+// [UI] POR DÓNDE PASA UN ENCARGO
+// Las piezas y sus cables. El fragmento de Blood sale de guard/permission.blood
+// al compilar la web: si la función cambia de nombre, la compilación falla.
+// =============================================================================
+import guard from "../../../../guard/permission.blood?raw";
+import { page } from "../../data/site";
+import Section from "./Section.astro";
+
+const nodes = [
+	{ id: "main", name: "main.blood", x: 0, y: 50, text: "Pone los servicios del sistema: disco, red, reloj, procesos y terminal. Es el único sitio donde son de verdad." },
+	{ id: "app", name: "app/", x: 27, y: 50, text: "Entiende los argumentos y elige qué abrir: la portada, una sesión, un encargo sin interfaz o el revisor." },
+	{ id: "ui", name: "ui/", x: 50, y: 18, text: "Pinta y recoge teclas. Con el motor solo cruza órdenes y eventos, así que nunca espera al modelo." },
+	{ id: "engine", name: "engine/", x: 50, y: 82, text: "El bucle del agente, en su propia tarea. El mismo sirve a la sesión, a -p y a --demo." },
+	{ id: "model", name: "model/", x: 80, y: 10, text: "Habla con OpenAI con tu plan de ChatGPT y elige un modelo para cada encargo." },
+	{ id: "guard", name: "guard/", x: 80, y: 37, text: "Mira cada herramienta antes de que se ejecute. Si no puede asegurar que una orden solo lee, no la da por buena." },
+	{ id: "tools", name: "tools/", x: 80, y: 63, text: "read, write, edit, ls, grep, find y bash. Solo se ejecuta lo que los permisos dejan pasar." },
+	{ id: "store", name: "sessions/", x: 80, y: 90, text: "Cada hecho se añade al archivo de la sesión. Por eso se puede cerrar y seguir después." },
+] as const;
+const wires: readonly (readonly [string, string, number, number])[] = [["main", "app", 12, 26], ["app", "ui", 33, 49], ["app", "engine", 33, 49], ["ui", "engine", 53, 53], ["engine", "model", 60, 79], ["engine", "guard", 60, 79], ["engine", "tools", 60, 79], ["engine", "store", 60, 79]];
+const height = (id: string): number => nodes.find((one) => one.id === id)?.y ?? 0;
+const start: (typeof nodes)[number] = nodes[5];
+
+const found = /pub fn decide\([\s\S]*?\n\}/.exec(guard)?.[0];
+if (!found) throw new Error("guard/permission.blood ya no tiene decide()");
+const escape = (text: string): string => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+const code = escape(found.replace(" needs {", "\n    needs {"))
+	.replace(/\b(pub|fn|let|if|return|is|else)\b/g, '<span class="word">$1</span>')
+	.replace(/\bneeds\b/, '<span class="stamp">needs</span>')
+	.replace(/(?<![\w"])\.(Ask|Deny|DontAsk|Manual)\b/g, '<span class="case">.$1</span>');
+---
+
+<Section id="programa" num="004" title="Un solo programa">
+	<Fragment slot="rail">
+		<p>Lo que en n_ein son extensiones de Pi, un lanzador en Go y un revisor en TypeScript, aquí se compila junto. Sin Pi, Node ni Bun.</p>
+		<p>En Blood cada función declara qué toca. La de los permisos puede usar el disco y lanzar procesos, pero no la red: <code>needs</code> lo dice y el compilador lo comprueba.</p>
+		<p><a href={page("entender/arquitectura")}>Arquitectura</a></p>
+	</Fragment>
+
+	<div class="program">
+		<p class="tip">El camino de un encargo. Toca una pieza.</p>
+		<div class="scroll">
+			<div class="map" data-on={start.id}>
+				<svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+					{wires.map(([from, to, x1, x2]) => {
+						const a = height(from);
+						const b = height(to);
+						const turn = x1 === x2 ? `M${x1} ${a + 8}L${x2} ${b - 8}` : `M${x1} ${a}C${(x1 + x2) / 2} ${a} ${(x1 + x2) / 2} ${b} ${x2} ${b}`;
+						return <path d={turn} data-wire={`${from} ${to}`} class:list={{ on: from === start.id || to === start.id }} />;
+					})}
+				</svg>
+				{nodes.map((one) => (
+					<button type="button" style={`left:${one.x}%;top:${one.y}%`} data-node={one.id} data-text={one.text} aria-pressed={one.id === start.id ? "true" : "false"}>{one.name}</button>
+				))}
+			</div>
+		</div>
+		<p class="says" aria-live="polite">{start.text}</p>
+		<pre><code set:html={code} /></pre>
+		<p class="from">guard/permission.blood</p>
+	</div>
+</Section>
+
+<script>
+	const root = document.querySelector(".program");
+	const says = root?.querySelector(".says");
+	const all = [...(root?.querySelectorAll<HTMLButtonElement>("[data-node]") ?? [])];
+	for (const node of all) {
+		node.addEventListener("click", () => {
+			for (const one of all) one.setAttribute("aria-pressed", String(one === node));
+			for (const wire of root?.querySelectorAll<SVGPathElement>("[data-wire]") ?? []) {
+				wire.classList.toggle("on", wire.dataset["wire"]?.split(" ").includes(node.dataset["node"] ?? "") ?? false);
+			}
+			if (says) says.textContent = node.dataset["text"] ?? "";
+		});
+	}
+</script>
+
+<style>
+	.tip { margin: 0 0 1.4rem; font-family: var(--mono); font-size: 0.88rem; color: var(--muted); }
+	.scroll { overflow-x: auto; }
+	.map { position: relative; min-width: 34rem; height: 15rem; }
+	svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+	path { fill: none; stroke: var(--faint); stroke-width: 1; vector-effect: non-scaling-stroke; }
+	path.on { stroke: var(--peach); stroke-width: 2; }
+	.map button { position: absolute; transform: translateY(-50%); padding: 0.15rem 0.4rem; border: 0; background: var(--ground); font-family: var(--mono); font-size: 0.92rem; color: var(--text); cursor: pointer; }
+	.map button:hover { color: var(--peach); }
+	.map button[aria-pressed="true"] { background: var(--peach); color: var(--ground); font-weight: 600; }
+	.says { min-height: 3.2em; margin: 1.4rem 0 0; font-size: 1rem; line-height: 1.6; color: var(--concrete); }
+	pre { margin: 1.6rem 0 0; padding: 1.1rem 1.25rem; overflow-x: auto; background: var(--panel); border: 1px solid var(--rule); font-family: var(--mono); font-size: 0.84rem; line-height: 1.75; color: var(--text); }
+	pre code { font: inherit; }
+	pre :global(.word) { color: var(--peach); }
+	pre :global(.case) { color: var(--peach-pale); }
+	pre :global(.stamp) { text-transform: none; font-family: inherit; font-stretch: normal; }
+	.from { margin: 0.6rem 0 0; font-family: var(--mono); font-size: 0.8rem; color: var(--faint); }
+</style>
