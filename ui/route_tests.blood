@@ -9,4 +9,7 @@ test "un principal fijo sustituye al que eligió el enrutador" {
     assert s.answering().0.contains("gpt-6.3-astra")
     s.receive(.Stats(nein.engine.Stats { session: "s", path: "", model: "claude/opus", thinking: "medium", context_percent: 2, output: 0 }))
     assert s.answering().0.contains("opus") && s.answering().1 == "medium"
+    // De vuelta al automático sigue el mismo encargo: el motor no repite la ruta.
+    s.receive(.Stats(nein.engine.Stats { session: "s", path: "", model: nein.router.AUTO, thinking: "", context_percent: 2, output: 0 }))
+    assert s.answering().0.contains("gpt-6.3-astra") && s.answering().1 == "high"
 }
