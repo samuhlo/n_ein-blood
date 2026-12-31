@@ -93,7 +93,7 @@ fn start(h: nein.home.Home, p: nein.engine.Port, o: Opening) -> Engine needs { n
     e.recall()
     if !o.model.is_empty() {
         e.picked = .Some(nein.router.Route { model: if o.model.contains("/") { o.model.clone() } else { nein.catalog.full(o.model) }, thinking: if o.thinking.is_empty() { "medium" } else { o.thinking.clone() } })
-        if e.picked is .Some(r) { e.session.hold(.Model { id: r.model.clone(), thinking: r.thinking.clone() }) }
+        if e.picked is .Some(r) { e.remember(p, r.model, r.thinking) }
     }
     // FAIL CLOSED -> Un modo mal escrito no puede acabar en uno más abierto del que se pidió.
     let mode: nein.guard.Mode = if o.bad_mode { .Manual } else { o.mode ?? (if o.bypass { .Bypass } else { .Auto }) }
@@ -178,12 +178,17 @@ fn Engine.compact_guarded(mut e: Engine, p: nein.engine.Port, extra: str, token:
     }
 }
 
+/// Apunta el modelo elegido. En una sesión ya guardada va al disco: al volver a abrirla sigue el mismo proveedor.
+fn Engine.remember(mut e: Engine, p: nein.engine.Port, id: str, thinking: str) needs { std.sys.Fs, std.sys.Clock } {
+    let entry: nein.store.Entry = .Model { id: id.clone(), thinking: thinking.clone() }
+    if e.session.saved { e.keep(p, move entry) } else { e.session.hold(move entry) }
+}
+
 /// Un modelo elegido a mano para esta conversación; vacío vuelve al que elige cada encargo.
 fn Engine.pick(mut e: Engine, p: nein.engine.Port, id: str, thinking: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } {
     e.claude.reset()
     let auto = id.is_empty() || id == nein.router.AUTO
     e.picked = if auto { .None } else { .Some(nein.router.Route { model: id.clone(), thinking: thinking.clone() }) }
-    let entry: nein.store.Entry = .Model { id: if auto { "" } else { id.clone() }, thinking: thinking.clone() }
-    if e.session.saved { e.keep(p, move entry) } else { e.session.hold(move entry) }
+    e.remember(p, if auto { "" } else { id }, thinking)
     p.tell(.Stats(e.stats()))
 }

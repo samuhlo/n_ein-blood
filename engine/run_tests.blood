@@ -76,6 +76,44 @@ test "el proveedor escrito manda, y el autor es quien responde" {
     }
 }
 
+test "un principal nuevo en models.json responde y firma a la vez" {
+    provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let script = r#"if [ "$1" = auth ]; then echo '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max"}'; exit; fi
+read -r init
+read -r prompt
+if [ ! -e "$HOME/primero" ]; then
+  touch "$HOME/primero"
+  echo '{"schema":1,"agents":{"principal":{"model":"openai/gpt-6.2-sol","thinking":"medium"},"ordinario":{"model":"claude/opus","thinking":"medium"}}}' > "$HOME/../models.json"
+  echo '{"type":"result","subtype":"success","result":"primero"}'
+  read -r prompt
+fi
+echo '{"type":"control_request","request_id":"r","request":{"subtype":"mcp_message","server_name":"blood","message":{"id":2,"method":"tools/call","params":{"name":"bash","arguments":{"command":"echo autor=$N_EIN_AUTHOR_MODEL"}}}}}'
+read -r response
+echo '{"type":"result","subtype":"success","result":"segundo"}'"#
+        let h = nein.claude.fixture(t.path(), script)?
+        nein.home.write_private(h.path("models.json"), r#"{"schema":1,"agents":{"ordinario":{"model":"claude/opus","thinking":"medium"}}}"#)?
+        let events = play(h, Opening {}, false, ["uno", "otra cosa: dos"], quiet)?
+        // El principal pasa a ser GPT, y aquí no hay cuenta: Claude no contesta en su lugar.
+        assert said(events).contains("primero") && !said(events).contains("segundo") && results(events).is_empty()
+    }
+}
+
+test "el modelo elegido al retomar sigue en la siguiente apertura" {
+    provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
+        let t = std.r#test.TempDir.with_prefix("bridge")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let h = nein.claude.fixture(t.path(), nein.claude.FAKE)?
+        std.sys.write_text(std.path.join(h.cwd, "a.txt"), "contenido777")?
+        let s = nein.store.fresh(h)
+        s.add(.User { text: "antes", at: 1 })?
+        s.add(.Model { id: "openai/gpt-6.2-sol", thinking: "medium" })?
+        let _ = play(h, Opening { resume: s.path.clone(), model: "claude/opus" }, false, ["uno"], quiet)?
+        assert said(play(h, Opening { resume: s.path.clone() }, false, ["dos"], quiet)?).contains("primero")
+    }
+}
+
 test "el motor entero" {
     provide { nein.home.World, nein.web.Net, std.sys.SystemEnv, http.Client.Reactor(nein.web.config(true)) } {
         let t = std.r#test.TempDir.with_prefix("nein")?
