@@ -87,6 +87,7 @@ pub fn load(h: nein.home.Home, reviewer: Item) -> State needs { nein.home.World 
     let work = work_of(h)
     let sessions = session_rows(h)
     let login = nein.auth.load(h)
+    let claude = nein.claude.access(h)
     let graph = nein.run.find_graph(h)
     let version = version_of(h)
     let installed = version != "checkout de desarrollo"
@@ -100,9 +101,12 @@ pub fn load(h: nein.home.Home, reviewer: Item) -> State needs { nein.home.World 
     menu.push(Item { label: "Elegir una sesión", note: if sessions.is_empty() { "sin sesiones" } else { nein.text.plural(sessions.len(), "reciente", "recientes") }, key: "s", action: "view:3" })
     menu.push(Item { label: "Estado del proyecto", note: work.tasks.clone(), key: "e", action: "view:1" })
     menu.push(Item { label: "Encargo y evidencia", note: "vista local", key: "w", action: "work" })
+    // Una cuenta más, no otro modo. Al final: un enter por costumbre tiene que seguir abriendo la sesión.
+    if claude.why.is_empty() && claude.plan.is_empty() { menu.push(Item { label: "Conectar Claude", note: "junto a ChatGPT", key: "a", action: "claude-login" }) }
     let account = if login is .Some(l) { row("ChatGPT", l.email, "auth.json", "") } else { row("ChatGPT", "sin entrar · enter entra", "auth.json", "login") }
     let system: Vec<Row> = [
         row("n_ein", "${if installed { version.clone() } else { "checkout de desarrollo" }} · Blood", if installed { "install.json" } else { "dist" }, ""), account
+        if !claude.why.is_empty() { row("Claude Code", claude.why, "opcional", "") } else if claude.plan.is_empty() { row("Claude Code", "sin conectar · enter conecta", "opcional", "claude-login") } else { row("Claude Code", "plan ${claude.plan} · se elige con /modelos", "opcional", "") }
         row("CodeGraph", if graph.is_empty() { "no está: ein usará grep y read" } else { nein.home.short(graph, h.cwd, h.user) }, "PATH", "")
         if installed { row("doctor", "integridad de lo instalado", "nein-blood doctor", "doctor") } else { row("doctor", "sin instalación", "nein-blood doctor", "") }
         if installed { row("actualizaciones", "enter comprueba ahora", "releases ${h.channel}", "check-update") } else { row("actualizaciones", "con git, en este checkout", "Git", "") }

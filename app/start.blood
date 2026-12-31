@@ -21,6 +21,7 @@ fn follow(h: nein.home.Home, action: str) -> u8 needs { nein.home.World, http.Cl
     }
     match action {
         "login" => { let code = login(h); if code != 0 { return code }; session(with_scratch(h.clone()), nein.run.Opening {})? }
+        "claude-login" => { let code = nein.claude.account(h, ["login"]); if code != 0 { return code }; session(with_scratch(h.clone()), nein.run.Opening {})? }
         "tui" => session(with_scratch(h.clone()), nein.run.Opening {})?
         "previewer:open" => previewer(h.clone(), ["open"])
         "previewer:review" => previewer(h.clone(), ["review"])

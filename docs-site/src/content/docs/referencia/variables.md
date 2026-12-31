@@ -13,7 +13,7 @@ description: Ajustes para casos concretos; ninguna es necesaria.
 | `N_EIN_MOUSE=off` | No captura el ratón: selecciona tu terminal |
 | `N_EIN_NO_BROWSER=1` | No abre el navegador; escribe la dirección |
 | `N_EIN_CODEGRAPH_BIN` | Dónde está CodeGraph |
-| `N_EIN_CLAUDE_BIN` | Ruta absoluta de [Claude Code](/n_ein-blood/usar/modelos/#claude-code-opcional); sin ella, solo GPT |
+| `N_EIN_CLAUDE_BIN` | Ruta absoluta de [Claude Code](/n_ein-blood/usar/modelos/#claude-code-opcional); solo si no está en su sitio habitual |
 | `N_EIN_CROSS_REVIEW=1` | El [revisor](/n_ein-blood/usar/revisor/#que-revise-la-otra-familia) es de la otra familia |
 | `N_EIN_AUTHOR_MODEL` | El modelo que escribió la rama, para esa revisión |
 

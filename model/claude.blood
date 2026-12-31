@@ -10,12 +10,28 @@ pub fn selected(model: str) -> bool { model.starts_with("claude/") }
 /// Los esfuerzos que admite el ejecutable, para un modelo que no está en la lista.
 pub const LEVELS: [str; 5] = ["low", "medium", "high", "xhigh", "max"]
 
-pub fn catalog(h: nein.home.Home, move list: Vec<nein.catalog.Model>) -> Vec<nein.catalog.Model> {
-    if h.var("N_EIN_CLAUDE_BIN").starts_with("/") {
-        for name in ["opus", "sonnet", "haiku"] { list.push(nein.catalog.Model { id: "claude/$name", name: "Claude Code · $name", context: 200_000, levels: ["low", "medium", "high"] }) }
+/// `plan`: el de la última comprobación, vacío si falta entrar. `why`: por qué no se puede usar, vacío si se puede.
+pub struct Access { pub plan: str = "", pub why: str = "" }
+
+/// Lo que se sabe de Claude Code sin arrancarlo.
+pub fn access(h: nein.home.Home) -> Access needs { std.sys.Fs } {
+    if !h.var("N_EIN_MOCK_URL").is_empty() { return Access { why: "no se usa con el servidor simulado" } }
+    let _ = executable(h) catch { t => return Access { why: t.message() } }
+    Access { plan: (nein.home.read(h.path(PLAN)) ?? "").trim() }
+}
+
+pub fn catalog(h: nein.home.Home, move list: Vec<nein.catalog.Model>) -> Vec<nein.catalog.Model> needs { std.sys.Fs } {
+    let a = access(h)
+    if a.why.is_empty() {
+        // Sin sesión se ofrecen igual: callarlos no deja saber que existen ni cómo entrar.
+        let pending = if a.plan.is_empty() { " · nein-blood claude login" } else { "" }
+        for name in ["opus", "sonnet", "haiku"] { list.push(nein.catalog.Model { id: "claude/$name", name: "Claude Code · $name$pending", context: 200_000, levels: ["low", "medium", "high"] }) }
     }
     list
 }
+
+/// El plan con el que se entró; solo el nombre, sin credencial.
+priv const PLAN: str = "claude-plan"
 
 pub fn once(h: nein.home.Home, a: nein.responses.Ask) -> nein.responses.Reply needs { nein.home.World, std.tasks.Tasks } fails { nein.responses.Trouble } {
     let link = Link.new()
@@ -54,12 +70,26 @@ pub fn Link.idle(mut l: Link) needs { std.sys.Process, std.sys.Clock } {
     if l.state.last > 0 && std.sys.Clock.now() > l.state.last + 300_000_000_000 { l.reset() }
 }
 
-priv fn command(h: nein.home.Home, args: Vec<str>) -> std.sys.Command needs { std.sys.Fs } fails { nein.responses.Trouble } {
+// [AUTH] Solo donde lo deja su instalador, nunca en el PATH: un proyecto puede poner ahí otro `claude`.
+// Una ruta indicada a mano manda, y si no vale no se busca otra.
+priv fn executable(h: nein.home.Home) -> str needs { std.sys.Fs } fails { nein.responses.Trouble } {
     let bin = h.var("N_EIN_CLAUDE_BIN")
-    if !bin.starts_with("/") { fail .Auth("Claude Code: indica la ruta absoluta del ejecutable oficial en N_EIN_CLAUDE_BIN.") }
-    let executable = std.sys.Fs.resolve(bin) ?? fail .Auth("No se encuentra el ejecutable de N_EIN_CLAUDE_BIN.")
+    if bin.is_empty() {
+        for place in [std.path.join(h.user, ".local/bin/claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude"] { if nein.home.exists(place) { bin = place.clone(); break } }
+        if bin.is_empty() { fail .Auth("Claude Code no está instalado, o indica su ruta en N_EIN_CLAUDE_BIN.") }
+    }
+    if !bin.starts_with("/") { fail .Auth("N_EIN_CLAUDE_BIN debe ser la ruta absoluta de Claude Code.") }
+    // Resolver una ruta que no existe no falla: hay que mirarlo aparte.
+    if !nein.home.exists(bin) || nein.home.is_dir(bin) { fail .Auth("No se encuentra el ejecutable de N_EIN_CLAUDE_BIN.") }
+    let found = std.sys.Fs.resolve(bin) ?? fail .Auth("No se encuentra el ejecutable de N_EIN_CLAUDE_BIN.")
     let project = std.sys.Fs.resolve(h.cwd) ?? fail .Auth("No se puede comprobar la ruta del proyecto.")
-    if nein.home.inside(executable, project) || executable == project { fail .Auth("El ejecutable de Claude Code debe estar fuera del proyecto.") }
+    if nein.home.inside(found, project) || found == project { fail .Auth("El ejecutable de Claude Code debe estar fuera del proyecto.") }
+    found
+}
+
+priv fn command(h: nein.home.Home, args: Vec<str>) -> std.sys.Command needs { std.sys.Fs } fails { nein.responses.Trouble } {
+    let program = executable(h)?
+    let project = nein.home.real(h.cwd)
     let dir = h.path("claude")
     let work = h.path("claude-work")
     for path in [dir.clone(), work.clone()] {
@@ -67,7 +97,7 @@ priv fn command(h: nein.home.Home, args: Vec<str>) -> std.sys.Command needs { st
         let real = std.sys.Fs.resolve(path) ?? fail .Auth("Claude Code: directorio no accesible.")
         if nein.home.inside(real, project) || real == project || real != std.path.join(nein.home.real(h.dir), nein.home.base(path)) { fail .Auth("Claude Code necesita un hogar fuera del proyecto.") }
     }
-    let cmd = std.sys.command(executable)
+    let cmd = std.sys.command(program)
     std.sys.in_dir(mut cmd, work)
     for arg in args { std.sys.arg(mut cmd, arg) }
     // [AUTH] Lista cerrada: no heredar claves, endpoints, proveedores cloud ni opciones del intérprete.
@@ -75,12 +105,27 @@ priv fn command(h: nein.home.Home, args: Vec<str>) -> std.sys.Command needs { st
     cmd
 }
 
+/// Pregunta a Claude Code con qué plan se entró y lo apunta; vacío si no hay sesión o no es de suscripción.
+priv fn subscription(h: nein.home.Home) -> str needs { nein.home.World } fails { nein.responses.Trouble } {
+    let status = command(h, ["auth", "status", "--json"])?
+    std.sys.timeout(mut status, 10_000_000_000)
+    let out = std.sys.Process.run_status(status) ?? fail .Auth("No se pudo consultar Claude Code.")
+    let v = nein.js.parse(out.stdout)
+    let plan = nein.js.text(v, "subscriptionType")
+    if !nein.home.ok(out) || !nein.js.flag(v, "loggedIn") || nein.js.text(v, "authMethod") != "claude.ai" || nein.js.text(v, "apiProvider") != "firstParty" || !nein.guard.one_of(["pro", "max", "ultra", "team", "enterprise"], plan) { plan = "" }
+    if plan != access(h).plan { let _ = try nein.home.write_private(h.path(PLAN), plan) }
+    plan
+}
+
 // [AUTH] La terminal pertenece al ejecutable oficial durante todo el inicio de sesión.
 pub fn account(h: nein.home.Home, args: Vec<str>) -> u8 needs { nein.home.World } {
     if args.len() != 1 || !nein.guard.one_of(["login", "status", "logout"], args[0]) { std.sys.Stdio.eprintln("uso: nein-blood claude login | status | logout"); return 64 }
     let cmd = command(h, ["auth", args[0].clone()]) catch { t => { std.sys.Stdio.eprintln(t.message()); return 1 } }
-    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { _ => { std.sys.Stdio.eprintln("No se pudo abrir Claude Code. Comprueba N_EIN_CLAUDE_BIN."); return 1 } }
-    if (try child.wait()) is .Ok(.Code(0)) { 0 } else { 1 }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { _ => { std.sys.Stdio.eprintln("No se pudo abrir Claude Code."); return 1 } }
+    let done = (try child.wait()) is .Ok(.Code(0))
+    let plan = subscription(h) catch { t => { std.sys.Stdio.eprintln(t.message()); return 1 } }
+    if done && args[0] == "login" && plan.is_empty() { std.sys.Stdio.eprintln("Claude Code no ha entrado con un plan de Claude. Repite «nein-blood claude login» y elige la suscripción, no Console."); return 1 }
+    if done { 0 } else { 1 }
 }
 
 priv fn launch(h: nein.home.Home, a: nein.responses.Ask) -> std.sys.IoChild needs { nein.home.World } fails { nein.responses.Trouble } {
@@ -89,11 +134,7 @@ priv fn launch(h: nein.home.Home, a: nein.responses.Ask) -> std.sys.IoChild need
     if !selected(a.model) || !nein.re.hits(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$", model) { fail .Refused("Modelo de Claude no válido.") }
     // Unos ajustes guardados con un esfuerzo que Claude no tiene usan el más cercano.
     let effort = nein.catalog.nearest([one.clone() for one in LEVELS], a.effort)
-    let status = command(h, ["auth", "status", "--json"])?
-    std.sys.timeout(mut status, 10_000_000_000)
-    let out = std.sys.Process.run_status(status) ?? fail .Auth("No se pudo consultar Claude Code. Comprueba N_EIN_CLAUDE_BIN.")
-    let v = nein.js.parse(out.stdout)
-    if !nein.home.ok(out) || !nein.js.flag(v, "loggedIn") || nein.js.text(v, "authMethod") != "claude.ai" || nein.js.text(v, "apiProvider") != "firstParty" || !nein.guard.one_of(["pro", "max", "ultra", "team", "enterprise"], nein.js.text(v, "subscriptionType")) {
+    if subscription(h)?.is_empty() {
         fail .Auth("Claude Code: falta una sesión de suscripción en ${h.path("claude")}. Entra con «nein-blood claude login».")
     }
     let args: Vec<str> = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--model", model, "--effort", effort]

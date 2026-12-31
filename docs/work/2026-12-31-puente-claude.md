@@ -1,6 +1,6 @@
 # Claude Code opcional en Blood
 
-Estado: activo · Rama: fix/hallazgos-alpha.3 · Tests: `./scripts/check.sh`
+Estado: activo · Rama: fix/claude-visible · Tests: `./scripts/check.sh`
 Autorización: implementación y publicación en GitHub con el puente. Samu hará la actualización y prueba en vivo.
 Objetivo: usar Claude Code desde Blood sin copiar credenciales, conservar GPT y cruzar las familias en p_reviewer.
 Siguiente: Samu prueba el puente de Claude con su cuenta (T5).
@@ -17,9 +17,11 @@ Siguiente: Samu prueba el puente de Claude con su cuenta (T5).
 - P6 «que publiques la web de documentacion que hice con otro agente. Para que quede algo como en ein, y actualizar el readme» → `docs-site/`, `web.yml`, README y la página del repositorio. Sonda: la web y `install.sh` responden en Pages.
 - P7 «los colores de amarillo a naranja en todo nein-blood» → sesión, portada, revisor, vista web, acceso, README y capturas. Sonda: no queda el amarillo en el programa.
 - P8 «en las divisiones de las respuestas cuando marca // 00N no mete ningun color» → `ui/markdown_tests.blood`.
+- P9 «no deja, o al menos no veo la opcion, ni puedo elegirlo en modelos ni nada»; «quiero poder digamos hacer login, y luego en modelos elegir lo que quiera» → portada, Sistema, `/modelos`. Sonda: sin variable ni cuenta GPT, la portada ofrece conectar Claude y `/modelos` deja elegir ambos proveedores.
 
 ## Decisiones
 
+- Claude es una cuenta más, no un modo. Se busca en las rutas de su instalador y no en el `PATH`, que un proyecto puede alterar; `N_EIN_CLAUDE_BIN` manda si está. El plan se apunta en `claude-plan` al comprobarlo: preguntar a Claude Code en cada apertura la retrasaría.
 - El naranja es el melocotón `#ff9160` que Samu eligió para la web. La skill `readme` conserva el amarillo: describe los README de n_ein, no este programa.
 
 - [Investigación y medidas](../investigacion/2026-12-31-puente-claude.md). El proceso oficial es opcional; sin Pi, Bun ni Node. Blood conserva el control de herramientas, historial e interfaz. No leer tokens ni sustituir la suscripción por API.
@@ -46,6 +48,7 @@ Siguiente: Samu prueba el puente de Claude con su cuenta (T5).
 - [x] T18 · Quinta revisión (2 hallazgos de pantalla sobre f89df8a, instalación limpia): el motor dice en cada estado qué eligió el enrutador — recorrido completo en `engine/run_tests` y sus sondas.
 - [x] T15 · Revisión terminada y sin hallazgos abiertos — instalación, aislamiento y proveedor revisados hasta f89df8a; T18 solo cambia lo que se muestra y cierra los dos últimos.
 - [x] T13 · Publicar 0.1.0-alpha.4 — PR 6 y etiqueta; SHA-256, atestaciones, Pages y salto real de la alpha.3 con `u`.
+- [x] T19 · Claude visible sin configurar (P9) — `./scripts/check.sh` y recorrido de portada y `/modelos` en terminal
 
 ## Registro
 
