@@ -1,9 +1,9 @@
 # Claude Code opcional en Blood
 
-Estado: activo · Rama: feat/aviso-version · Tests: `./scripts/check.sh`
+Estado: activo · Rama: fix/hallazgos-alpha.3 · Tests: `./scripts/check.sh`
 Autorización: implementación y publicación en GitHub con el puente. Samu hará la actualización y prueba en vivo.
 Objetivo: usar Claude Code desde Blood sin copiar credenciales, conservar GPT y cruzar las familias en p_reviewer.
-Siguiente: Samu prueba ambas cuentas; pasar p_reviewer cuando se renueve el límite de ChatGPT (T5).
+Siguiente: publicar 0.1.0-alpha.4; Samu prueba el puente de Claude con su cuenta (T5).
 
 ## Pedidos
 
@@ -37,8 +37,21 @@ Siguiente: Samu prueba ambas cuentas; pasar p_reviewer cuando se renueve el lím
 - [x] T7 · Aviso y actualización desde la portada — cinco guiones grabados de n_ein en `tests/portada`, `setup/update_tests.blood` y `installer-e2e.sh` en pseudo-terminal con `n` y `u`. Pedidos: P5.
 - [x] T8 · Color, rótulos y documentación — `check.sh`, `installer-e2e.sh`, y `check`, `build` y `test` de `docs-site`. Pedidos: P6, P7, P8.
 - [x] T9 · Publicar 0.1.0-alpha.3 con la web — PR 4 y etiqueta; SHA-256, atestaciones, páginas de Pages y salto real de la alpha.1 en un hogar temporal.
+- [x] T10 · Rutas con `@`: un solo sitio decide qué ruta nombra una herramienta, en el revisor y en los permisos de la sesión — `guard_tests`, `sandbox_tests`, `claude_tests` y sonda del revisor.
+- [x] T11 · Proveedor explícito, autor al retomar, imágenes del historial y esfuerzos de Claude — `engine/run_tests`, `model/claude_tests` y cuatro sondas.
+- [x] T12 · `u` instala lo anunciado, `enter` no se adelanta al aviso y `update` no retrocede — `front_tests`, `installer-e2e.sh` y dos sondas.
+- [x] T14 · Segunda revisión (6 hallazgos sobre 9c80b56) y fuga por el Git de la copia, hallada al corregirlos — `bench_tests`, `sandbox_tests`, `engine/run_tests`, `setup_tests` y las sondas del revisor.
+- [x] T16 · Tercera revisión (4 hallazgos sobre ad75fc3, ninguno de seguridad) — `route_tests`, `setup_tests`, `run_tests`, `bench_tests` y sus sondas.
+- [x] T17 · Cuarta revisión (2 hallazgos sobre 635f4bf): un cerrojo por canal para instalar, volver y desinstalar, y la ruta del enrutador se conserva — `installer-e2e.sh`, `route_tests` y sus sondas.
+- [x] T18 · Quinta revisión (2 hallazgos de pantalla sobre f89df8a, instalación limpia): el motor dice en cada estado qué eligió el enrutador — recorrido completo en `engine/run_tests` y sus sondas.
+- [x] T15 · Revisión terminada y sin hallazgos abiertos — instalación, aislamiento y proveedor revisados hasta f89df8a; T18 solo cambia lo que se muestra y cierra los dos últimos.
+- [ ] T13 · Publicar 0.1.0-alpha.4.
 
 ## Registro
+
+31-12-2026: «Soluciona todo lo pendiente […] Saca la nueva alpha y avisame». Aplica los siete hallazgos de p_reviewer sobre 76e0371.
+
+31-12-2026: «no puedes ir sacando versiones, mientras esta el reviewer funcionando». La alpha.4 espera a la revisión; la regla queda en `docs/versiones.md`.
 
 31-12-2026, corrección de P5: «No aparece el aviso del update como en nein, ni le puedo dar a u desde el launcher ni nada». La alpha.1 y la alpha.2 no llevan el aviso: el primer salto a una versión que lo tenga se hace a mano.
 

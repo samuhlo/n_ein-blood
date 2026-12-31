@@ -21,6 +21,13 @@ test "instalar, actualizar, estropear, volver y desinstalar" {
         std.sys.write_text(h.program, program("1.1.0"))?
         assert run(h, source, "1.1.0", ["--dry-run"], false) == 0 && manifest(at)?.version == "1.0.0"
         assert run(h, source, "1.1.0", [], false) == 0 && manifest(at)?.version == "1.1.0"
+        // Una portada abierta desde antes no deshace una actualización posterior.
+        let launcher = h.clone()
+        launcher.channel = "preview"
+        assert update_to(launcher, "1.0.5") == 0 && manifest(at)?.version == "1.1.0"
+        // Ni una descarga que acaba después que otra más reciente; a mano sí se puede elegir una anterior.
+        std.sys.write_text(h.program, program("1.0.5"))?
+        assert run(h, source, "1.0.5", ["--update"], false) == 0 && manifest(at)?.version == "1.1.0" && verify(at)?.version == "1.1.0"
         // Una versión que no arranca no se queda.
         std.sys.write_text(h.program, "#!/bin/sh\nexit 3\n")?
         assert run(h, source, "1.2.0", [], false) == 1 && manifest(at)?.version == "1.1.0"

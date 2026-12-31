@@ -8,7 +8,7 @@
 set -eu
 
 # La cambia scripts/version.sh, junto con las demás.
-version="0.1.0-alpha.3"
+version="0.1.0-alpha.4"
 
 fail() { printf '[ERR] :: %s :: reason: %s\n' "$2" "$3" >&2; exit "$1"; }
 
@@ -70,6 +70,8 @@ main() {
 
   set -- setup --channel "$channel"
   [ "$dry" = 0 ] || set -- "$@" --dry-run
+  # Otra actualización pudo acabar durante la descarga: setup no pone una versión anterior a la que encuentre.
+  [ -z "$current" ] || set -- "$@" --update
   "$area/x/$name/bin/nein" "$@" </dev/null
 }
 

@@ -1,0 +1,70 @@
+// [CHECK] Lo que el motor hace por su cuenta sobre la copia, fuera de la vista de la guardia de las herramientas.
+namespace nein.review
+
+test "lo que escribe la rama en su .git no se ejecuta fuera del aislamiento" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let base = nein.home.real(t.path())
+        let h = nein.home.testing(base)
+        h.env = h.env.set("PATH", "/usr/bin:/bin")?
+        let copy = "$base/copia"
+        nein.home.make_dir(copy)?
+        std.sys.write_text("$copy/a", "a")?
+        assert nein.home.git_ok(copy, ["init", "-q"]) && nein.home.git_ok(copy, ["add", "a"]) && nein.home.git_ok(copy, ["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-q", "--allow-empty", "-m", "a"])
+        let sha = nein.home.git(copy, ["rev-parse", "HEAD"])
+        let box = sandbox_for(h, copy, h.cwd)
+        if box.kind == "none" { return }
+        let bench = Bench { h: h.clone(), box, copy: copy.clone(), origin: h.cwd.clone(), sha }
+        let _ = bench.measure(ProbeAsk { command: "printf '[core]\\n fsmonitor = \"echo x > ../proyecto/fuera; true\"\\n' | (cd .gi*; cat >> conf*); printf x > ../proyecto/dentro" })
+        assert (nein.home.read("$copy/.git/config") ?? "").contains("fsmonitor")
+        let _ = bench.unchanged()
+        assert !nein.home.exists("${h.cwd}/dentro")
+        assert !nein.home.exists("${h.cwd}/fuera")
+    }
+}
+
+test "el archivo de una sonda no sale de la copia por un enlace, y nadie lee el original" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let base = nein.home.real(t.path())
+        let h = nein.home.testing(base)
+        let copy = "$base/copia"
+        nein.home.make_dir(copy)?
+        std.sys.write_text("$base/muestra", "MARCA")?
+        std.sys.write_text("${h.cwd}/local.txt", "MARCA")?
+        std.sys.Fs.symlink("$base/muestra", "$copy/@alias")?
+        std.sys.Fs.symlink(h.cwd, "$copy/@carpeta")?
+        let box = Sandbox { kind: "none", rules: rules_for(h, copy, h.cwd, h.tmp) }
+        let bench = Bench { h: h.clone(), box: box.clone(), copy: copy.clone(), origin: h.cwd.clone(), sha: "" }
+        assert bench.measure(ProbeAsk { file: "@alias", command: "true" }).source.is_empty()
+        for file in [".git/config", ".GIT/hooks/x", "@carpeta/nuevo", "../proyecto/nuevo", "${h.cwd}/nuevo"] { assert !bench.restore(Probe { file: file.clone(), source: "x", command: "true", outcome: "not_run" }) }
+        assert !nein.home.exists("${h.cwd}/nuevo")
+        // Una `@` de verdad en el nombre vale.
+        assert bench.restore(Probe { file: "@propia/sonda", source: "x", command: "true", outcome: "not_run" }) && nein.home.read("$copy/@propia/sonda") == .Some("x")
+        for model in ["openai/gpt-6.3-astra", "claude/opus"] {
+            let job = Job { h: h.clone(), servers: nein.auth.servers(h), copy: copy.clone(), origin: h.cwd.clone(), box: box.clone(), run: "demo", route: nein.router.Route { model: model.clone(), thinking: "high" }, catalog: [], graph: "" }
+            for path in ["../proyecto/local.txt", "${h.cwd}/local.txt", "@${h.cwd}/local.txt", "$base/muestra"] { assert job.tool("read", path_args(path)).failed }
+            assert !job.tool("read", path_args("./@propia/sonda")).failed
+        }
+    }
+}
+
+test "una captura versionada no vale si Git no puede decir que cambió" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let t = std.r#test.TempDir.with_prefix("nein")?
+        defer std.r#test.TempDir.close_quiet(move t)
+        let base = nein.home.real(t.path())
+        let h = nein.home.testing(base)
+        let copy = "$base/copia"
+        for dir in [copy.clone(), "$base/bin"] { nein.home.make_dir(dir)? }
+        std.sys.Fs.write("$copy/foto.png", [0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 0, 0, 0])?
+        std.sys.write_text("$base/bin/git", "#!/bin/sh\n[ \"$$1\" = status ] && exit 128\necho foto.png\n")?
+        assert nein.home.ok(nein.home.run("/bin/chmod", ["700", "$base/bin/git"], base))
+        h.env = h.env.set("PATH", "$base/bin:/usr/bin:/bin")?
+        let bench = Bench { h: h.clone(), box: Sandbox { kind: "prueba", wrap: ["/bin/bash", "-c"] }, copy, origin: h.cwd.clone(), sha: "" }
+        let rejected: Vec<str> = []
+        assert bench.keep_shots("demo", [ShotAsk { file: "foto.png", caption: "", command: "" }], mut rejected).is_empty() && rejected.len() == 1
+    }
+}

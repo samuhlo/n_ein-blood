@@ -42,6 +42,10 @@ pub fn base(path: str) -> str {
     nein.text.last_of(shown, "/")
 }
 
+/// [AUTH] La ruta que nombra una herramienta. El modelo a veces repite la `@` con la que la persona nombró el
+/// fichero: quien la abre y quien da permiso tienen que quitarla igual, o se juzga una ruta y se abre otra.
+pub fn named(path: str) -> str { if path.starts_with("@") { path[1..].clone() } else { path.clone() } }
+
 /// La ruta entera, sin `.` ni `..`; `~` es la carpeta personal.
 pub fn absolute(path: str, cwd: str, user: str) -> str {
     if path == "~" { return user.clone() }

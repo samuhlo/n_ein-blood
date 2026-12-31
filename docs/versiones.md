@@ -11,6 +11,8 @@ Cada canal guarda sus datos en `~/.n_ein-blood/<canal>`.
 
 ## Publicar
 
+Antes de integrar y etiquetar, la revisión independiente de esa rama tiene que haber terminado y sus hallazgos, estar resueltos. Un arreglo delicado se vuelve a revisar. No se etiqueta con una revisión en marcha: lo que encuentre obligaría a sacar otra versión.
+
 `main` tiene siempre lo publicable y se llega por pull request. Una versión es un tag sobre `main`.
 
 ```sh

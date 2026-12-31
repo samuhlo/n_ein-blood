@@ -14,7 +14,7 @@ tag="${1:-}"
 [ -n "$tag" ] || fail 64 BAD_USAGE "uso: site.sh TAG"
 out=docs-site/dist
 rm -rf "$out"
-(cd docs-site && bun run build)
+(cd docs-site && NEIN_SITE_VERSION="${tag#v}" bun run build)
 [ -f "$out/index.html" ] || fail 70 NO_SITE "path: $out/index.html"
 [ ! -e "$out/install.sh" ] || fail 65 NAME_TAKEN "la web no puede traer su propio install.sh"
 

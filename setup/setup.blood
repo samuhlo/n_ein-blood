@@ -105,14 +105,28 @@ pub fn previous(h: nein.home.Home) -> str needs { std.sys.Fs } {
     ""
 }
 
+const TURN_S: i64 = 60
+
+/// Solo una instalación, vuelta atrás o desinstalación a la vez en cada canal, de principio a fin: a medias, otra
+/// tomaría por suyo lo que hay. El cerrojo es del sistema: si el proceso muere, se suelta.
+fn in_turn(at: str) -> std.sys.Fs.Lock needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
+    std.sys.Fs.make_dir_all(nein.home.parent(at)) catch { e => fail trouble(e) }
+    std.sys.Fs.lock_path_within(at, std.time.seconds(TURN_S)) catch { e => if e.kind is .TimedOut { fail Trouble { why: "otra instalación sigue en marcha; repite cuando termine" } } else { fail trouble(e) } }
+}
+
 fn rename(from: str, to: str) needs { std.sys.Fs } fails { Trouble } { std.sys.Fs.rename(from, to) catch { e => fail trouble(e) } }
 
-/// Prepara el árbol nuevo al lado y lo pone en su sitio. Dice si había uno anterior.
-fn install(h: nein.home.Home, source: str, channel: str, version: str) -> bool needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Trouble } {
+/// Qué pasó al instalar: si había una anterior, o si se dejó la que está por ser igual o más reciente.
+@derive(Copy, Eq)
+enum Placed { First, Replaced, Kept }
+
+/// Prepara el árbol nuevo al lado y lo pone en su sitio. Con `forward`, solo si es posterior a lo que haya.
+fn install(h: nein.home.Home, source: str, channel: str, version: str, forward: bool) -> Placed needs { std.sys.Fs, std.sys.Random, std.sys.Clock } fails { Trouble } {
     let at = target(h, channel)
     let exists = nein.home.exists(at)
     if exists { let _ = manifest(at)? }
     let stage = "$at.${nein.home.uuid()[0..8]}"
+    let kept = false
     let placed = try {
         let files: Vec<Piece> = []
         copy_to(h.program, std.path.join(stage, "bin/nein"), 0o755)?
@@ -121,16 +135,20 @@ fn install(h: nein.home.Home, source: str, channel: str, version: str) -> bool n
         for rel in files_in(stage, "")? { files.push(Piece { sha: sha_of(std.path.join(stage, rel))?, path: rel.clone() }) }
         nein.home.write_private(std.path.join(stage, "install.json"), manifest_text(Manifest { version: version.clone(), channel: channel.clone(), files })) catch { e => fail trouble(e) }
         let _ = verify(stage)?
-        if exists { set_aside(at, "backup")? }
-        rename(stage, at)?
+        // GUARD -> Se mira con el turno cogido, no al pedirla: otra actualización pudo acabar durante la descarga.
+        if forward && exists && !newer(version, manifest(at)?.version) { kept = true } else {
+            if exists { set_aside(at, "backup")? }
+            rename(stage, at)?
+        }
     }
+    if kept { let _ = try std.sys.Fs.remove_tree(stage); return .Kept }
     if placed is .Err(e) {
         let _ = try std.sys.Fs.remove_tree(stage)
         // Si la nueva no llegó a su sitio, vuelve la que había.
         if exists && !nein.home.exists(at) { let old = latest(at); if !old.is_empty() { rename(old, at)? } }
         fail Trouble { why: e.why.clone() }
     }
-    exists
+    if exists { .Replaced } else { .First }
 }
 
 fn set_aside(at: str, kind: str) needs { std.sys.Fs, std.sys.Clock } fails { Trouble } {
@@ -200,8 +218,10 @@ fn tilde(h: nein.home.Home, path: str) -> str { nein.home.short(path, "/", h.use
 pub fn run(h: nein.home.Home, source: str, version: str, rest: Vec<str>, color: bool) -> u8 needs { nein.home.World } {
     let channel = "preview"
     let plan = false
+    // Lo pasa el instalador cuando es una actualización: no se retrocede.
+    let forward = false
     for i in 0..rest.len() {
-        if rest[i] == "--dry-run" { plan = true } else if rest[i] == "--channel" && i + 1 < rest.len() { channel = rest[i + 1].clone() } else if i == 0 || rest[i - 1] != "--channel" { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: no conozco «${rest[i]}» | uso: nein-blood setup [--channel preview|stable] [--dry-run]"); return 64 }
+        if rest[i] == "--dry-run" { plan = true } else if rest[i] == "--update" { forward = true } else if rest[i] == "--channel" && i + 1 < rest.len() { channel = rest[i + 1].clone() } else if i == 0 || rest[i - 1] != "--channel" { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: no conozco «${rest[i]}» | uso: nein-blood setup [--channel preview|stable] [--dry-run]"); return 64 }
     }
     if !nein.guard.one_of(["preview", "stable"], channel) { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: el canal es preview o stable"); return 64 }
     let at = target(h, channel)
@@ -224,8 +244,12 @@ pub fn run(h: nein.home.Home, source: str, version: str, rest: Vec<str>, color: 
         return 0
     }
     let stage = "código"
+    let turn = in_turn(at) catch { Trouble { why } => { r.failed(stage, why); return 1 } }
+    defer turn.release()
     let done = try {
-        let replaced = install(h, source, channel, version)?
+        let placed = install(h, source, channel, version, forward)?
+        if placed == .Kept { say("// 000 AL DÍA · ${manifest(at)?.version}"); return 0 }
+        let replaced = placed == .Replaced
         r.step("código", "$version · $channel${if replaced { " · backup del anterior" } else { "" }}")
         let checked = try {
             stage = "entrada"
@@ -275,7 +299,10 @@ pub fn doctor(h: nein.home.Home, rest: Vec<str>, color: bool) -> u8 needs { nein
 }
 
 pub fn back(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
-    let version = restore(h, channel_in(h, rest)) catch { Trouble { why } => return told("RESTORE_FAIL", why) }
+    let channel = channel_in(h, rest)
+    let turn = in_turn(target(h, channel)) catch { Trouble { why } => return told("RESTORE_FAIL", why) }
+    defer turn.release()
+    let version = restore(h, channel) catch { Trouble { why } => return told("RESTORE_FAIL", why) }
     say("// 000 RESTAURADO · $version")
     0
 }
@@ -284,6 +311,8 @@ pub fn back(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
 pub fn uninstall(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
     let channel = channel_in(h, rest)
     let at = target(h, channel)
+    let turn = in_turn(at) catch { Trouble { why } => return told("UNINSTALL_FAIL", why) }
+    defer turn.release()
     let _ = manifest(at) catch { Trouble { why } => return told("UNINSTALL_FAIL", why) }
     if (try std.sys.Fs.read_link(link_path(h))) is .Ok(now) { if nein.home.inside(now, at) { let _ = try std.sys.Fs.remove(link_path(h)) } }
     set_aside(at, "backup") catch { Trouble { why } => return told("UNINSTALL_FAIL", why) }

@@ -52,14 +52,18 @@ fn Job.ask(j: Job, mut link: nein.claude.Link, ask: nein.responses.Ask) -> nein.
     }
 }
 
+fn Job.place(j: Job) -> nein.tools.Place needs { std.sys.Process } { nein.tools.Place { cwd: j.copy.clone(), user: j.h.user.clone(), tmp: j.h.tmp.clone(), env: clean_env(j.h, cache_of(j.h, j.origin)), wrap: j.box.wrap.clone() } }
+
 fn Job.tool(j: Job, name: str, args: std.json.Value) -> nein.tools.Outcome needs { nein.home.World, std.tasks.Tasks } {
     if name == "codegraph_explore" && !j.graph.is_empty() {
         let files = nein.js.count(args, "maxFiles")
-        let out = nein.home.run(j.graph, ["explore", nein.js.text(args, "query"), "--max-files", if files == 0 { "3" } else { "$files" }], j.copy)
-        return if nein.home.ok(out) { nein.tools.said(out.stdout) } else { nein.tools.failed("CodeGraph failed; use grep and read. ${nein.text.last_line(out.stderr)}") }
+        // Dentro del aislamiento: consulta a Git, y la configuración de la copia ya no es de fiar.
+        let out = nein.tools.bash(j.place(), std.text.join([shell_word(one) for one in [j.graph.clone(), "explore", nein.js.text(args, "query"), "--max-files", if files == 0 { "3" } else { "$files" }]], " "), .Some(60.0))
+        return if out.failed { nein.tools.failed("CodeGraph failed; use grep and read. ${nein.text.last_line(out.output)}") } else { out }
     }
-    if nein.claude.selected(j.route.model) && name != "bash" {
-        let path = nein.js.text(args, "path")
+    // Con cualquier proveedor: las herramientas de archivos corren en el motor, sin aislamiento debajo.
+    if name != "bash" {
+        let path = nein.home.named(nein.js.text(args, "path"))
         let target = nein.guard.landing(if path.is_empty() { "." } else { path }, nein.guard.Context { cwd: j.copy.clone(), scratch: [], home: j.h.user.clone() })
         let root = nein.home.real(j.copy)
         if target != root && !nein.home.inside(target, root) { return nein.tools.failed("Read and write only inside the review copy.") }
@@ -68,8 +72,7 @@ fn Job.tool(j: Job, name: str, args: std.json.Value) -> nein.tools.Outcome needs
     if !blocked.is_empty() { return nein.tools.failed(blocked) }
     // FAIL CLOSED -> Sin aislamiento no se ofrece bash; si aun así llega, no se ejecuta.
     if j.box.kind == "none" && nein.guard.one_of(["bash", "write", "edit"], name) { return nein.tools.failed("No OS sandbox: this review is read-only.") }
-    let place = nein.tools.Place { cwd: j.copy.clone(), user: j.h.user.clone(), tmp: j.h.tmp.clone(), env: clean_env(j.h, cache_of(j.h, j.origin)), wrap: j.box.wrap.clone() }
-    nein.run.plain_tool(place, name, args)
+    nein.run.plain_tool(j.place(), name, args)
 }
 
 /// Trabaja hasta que el modelo deja de pedir herramientas.

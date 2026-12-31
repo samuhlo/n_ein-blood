@@ -291,6 +291,7 @@ pub fn Session.surveyed(mut s: Session, move found: Survey) {
 
 pub fn Session.measured(mut s: Session, move stats: nein.engine.Stats) {
     let old = std.mem.replace(mut s.stats, move stats)
+    if s.stats.routed is .Some(r) { s.route = .Some(r.clone()) }
     s.ease_meter(old.context_percent)
     s.close_with(s.stats.context_percent)
 }

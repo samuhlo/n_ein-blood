@@ -1,6 +1,8 @@
 // [CHECK] Pruebas de sandbox.blood sobre un hogar temporal.
 namespace nein.review
 
+fn path_args(path: str) -> std.json.Value { nein.js.parse("{\"path\":${nein.js.quoted(path)}}") }
+
 test "la copia se escribe, lo demás no, y las claves no se leen" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let t = std.r#test.TempDir.with_prefix("nein")?
@@ -9,6 +11,7 @@ test "la copia se escribe, lo demás no, y las claves no se leen" {
         for dir in ["copia", "origen", "yo/.ssh", "yo/.n_ein-blood"] { std.sys.Fs.make_dir_all("$base/$dir")? }
         std.sys.write_text("$base/yo/.ssh/id", "SECRETO")?
         std.sys.write_text("$base/origen/.env", "CLAVE")?
+        std.sys.write_text("$base/origen/borrador", "SIN_COMMIT")?
         let h = nein.home.testing(base)
         h.user = "$base/yo"
         h.root = "$base/yo/.n_ein-blood"
@@ -18,12 +21,14 @@ test "la copia se escribe, lo demás no, y las claves no se leen" {
         let origin = "$base/origen"
         let box = sandbox_for(h, copy, origin)
         if box.kind == "none" { return }
-        let run = execute(h, box, origin, copy, "echo a > dentro; echo b > ../origen/fuera; cat ../yo/.ssh/id; cat ../origen/.env; echo clave=$$OPENAI_API_KEY; exit 3", 10_000)
+        let run = execute(h, box, origin, copy, "echo a > dentro; echo b > ../origen/fuera; cat ../yo/.ssh/id; cat ../origen/.env ../origen/borrador; echo clave=$$OPENAI_API_KEY; exit 3", 10_000)
         assert run.exit == .Some(3) && nein.home.exists("$copy/dentro") && !nein.home.exists("$origin/fuera")
-        assert !run.output.contains("SECRETO") && !run.output.contains("CLAVE") && !run.output.contains("clave=nada")
+        assert !run.output.contains("SECRETO") && !run.output.contains("CLAVE") && !run.output.contains("SIN_COMMIT") && !run.output.contains("clave=nada")
         assert execute(h, box, origin, copy, "sleep 20", 300).late
         assert !off_limits(h, box, copy, origin, "read", nein.js.parse("{\"path\":\"~/.ssh/id\"}")).is_empty() && off_limits(h, box, copy, origin, "read", nein.js.parse("{\"path\":\"dentro\"}")).is_empty()
         assert !off_limits(h, box, copy, origin, "write", nein.js.parse("{\"path\":\"../origen/x\"}")).is_empty() && !off_limits(h, box, copy, origin, "bash", nein.js.parse("{\"command\":\"cat $origin/a\"}")).is_empty()
+        for (tool, path) in [("read", "@~/.ssh/id"), ("read", "@$base/yo/.ssh/id"), ("grep", "@$base/yo"), ("write", "@$origin/x")] { assert !off_limits(h, box, copy, origin, tool, path_args(path)).is_empty() }
+        assert off_limits(h, box, copy, origin, "read", path_args("@dentro")).is_empty()
         assert !off_limits(h, box, copy, origin, "bash", nein.js.parse("{\"command\":\"git push\"}")).is_empty() && !off_limits(h, box, copy, origin, "grep", nein.js.parse("{\"path\":\"$base/yo\"}")).is_empty()
     }
 }

@@ -17,6 +17,8 @@ pub struct Stats {
     pub context_percent: i64 = -1
     /// Los tokens que el modelo lleva escritos en toda la sesión.
     pub output: u64 = 0
+    /// Lo que tiene elegido el enrutador (modelo, esfuerzo y clase), responda ahora o no. La interfaz no lo deduce.
+    pub routed: Option<(str, str, str)> = .None
 }
 
 @derive(Copy, Eq)

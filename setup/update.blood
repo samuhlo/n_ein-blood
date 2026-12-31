@@ -95,11 +95,23 @@ pub fn news(h: nein.home.Home, current: str, color: bool) needs { nein.home.Worl
 pub fn update(h: nein.home.Home, rest: Vec<str>) -> u8 needs { nein.home.World } {
     for one in rest { if one != "--dry-run" { std.sys.Stdio.eprintln("[ERR] :: BAD_USAGE :: reason: no conozco «$one» | uso: nein-blood update [--dry-run]"); return 64 } }
     if h.channel == "dev" { return told("NOT_INSTALLED", "esto es un checkout: actualízalo con git, o instala con curl -fsSL $SITE/install.sh | sh") }
+    install_from(h, rest, "")
+}
+
+/// Instala la versión que anunció la portada, aunque entretanto se haya publicado otra.
+pub fn update_to(h: nein.home.Home, version: str) -> u8 needs { nein.home.World } { install_from(h, [], version) }
+
+fn install_from(h: nein.home.Home, rest: Vec<str>, version: str) -> u8 needs { nein.home.World } {
     let m = manifest(target(h, h.channel)) catch { Trouble { why } => return told("UPDATE_FAIL", why) }
+    // GUARD -> Una portada abierta desde antes puede anunciar una versión que ya se ha superado.
+    if !version.is_empty() && !newer(version, m.version) { say("// 000 AL DÍA · ${m.version}"); return 0 }
     let url = "${site(h)}/install.sh"
     let got = nein.home.run_within("curl", fetching(url, 60), "", 60_000)
     if !nein.home.ok(got) || !got.stdout.starts_with("#!/bin/sh\n") { return told("UPDATE_FAIL", "no se pudo bajar $url") }
+    // GUARD -> Pages puede servir un rato la copia anterior: sin versión pedida, nunca se retrocede.
+    if version.is_empty() && offered(got.stdout, m.channel, m.version) == .Some("") { say("// 000 AL DÍA · ${m.version}"); return 0 }
     let cmd = std.sys.argv_command(["sh", "-c", got.stdout.clone(), "install.sh", "--channel", m.channel.clone(), "--current", m.version.clone()])
+    if !version.is_empty() { std.sys.arg(mut cmd, "--version"); std.sys.arg(mut cmd, version) }
     for one in rest { std.sys.arg(mut cmd, one) }
     let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }) catch { e => return told("UPDATE_FAIL", e.kind.message()) }
     let ended = child.wait() ?? .Unknown

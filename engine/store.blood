@@ -21,7 +21,7 @@ pub enum Entry {
     Retire { id: str, text: str }
 }
 
-pub struct Session { pub id: str, pub path: str, pub cwd: str, pub entries: Vec<Entry> = [], pub saved: bool = false }
+pub struct Session { pub id: str, pub path: str, pub cwd: str, pub entries: Vec<Entry> = [], pub saved: bool = false, torn: bool = false }
 
 fn encode(e: Entry) -> str {
     let o = nein.js.obj()
@@ -139,7 +139,9 @@ pub fn Session.add(mut s: Session, move e: Entry) needs { std.sys.Fs, std.sys.Cl
         for i in 0..s.entries.len() - 1 { nein.home.append(s.path, "${encode(s.entries[i])}\n")? }
         s.saved = true
     }
-    nein.home.append(s.path, line)?
+    // Tras una línea a medias se empieza otra: pegada a ella se perdería también esta.
+    nein.home.append(s.path, if s.torn { "\n$line" } else { line })?
+    s.torn = false
 }
 
 /// Guarda en memoria lo elegido antes de que haya conversación.
@@ -147,7 +149,7 @@ pub fn Session.hold(mut s: Session, move e: Entry) { s.entries.push(move e) }
 
 pub fn load(path: str) -> Option<Session> needs { std.sys.Fs } {
     let text = nein.home.read(path) ?? return .None
-    let s = Session { id: "", path: path.clone(), cwd: "", saved: true }
+    let s = Session { id: "", path: path.clone(), cwd: "", saved: true, torn: !text.ends_with("\n") }
     for line in text.lines_views() {
         if line.is_empty() { continue }
         let v = nein.js.parse(line)

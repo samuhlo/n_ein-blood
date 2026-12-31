@@ -52,15 +52,6 @@ fn front(h: nein.home.Home, state: nein.front.State, view: u64, intro: bool) -> 
         let got = std.sys.Poll.wait(mut poller, mut events, .Some(rest * 1_000_000)) ?? 0
         f.now = nein.home.now_ms()
         f.tick()
-        if !looking.is_empty() {
-            let ended = looking[0].try_wait() ?? .Some(.Unknown)
-            if ended.is_some() {
-                let c = looking.swap_remove(0) ?? break
-                let version = nein.setup.heard(h, f.state.version, move c)
-                if asked { f.answered(version) } else if version is .Some(v) { f.found(v) }
-                asked = false
-            }
-        }
         let all: Vec<nein.ui.Input> = []
         if got > 0 {
             let into = std.bytes.Bytes.new()
@@ -74,6 +65,16 @@ fn front(h: nein.home.Home, state: nein.front.State, view: u64, intro: bool) -> 
             asked = true
             if looking.is_empty() { if move nein.setup.look(h) is .Some(c) { looking.push(move c) } else { asked = false; f.answered(.None) } }
         }
+        // RUIDO -> Después de las teclas: las que ya habían llegado contestan a lo que se veía, no al aviso.
+        if !looking.is_empty() {
+            let ended = looking[0].try_wait() ?? .Some(.Unknown)
+            if ended.is_some() {
+                let c = looking.swap_remove(0) ?? break
+                let version = nein.setup.heard(h, f.state.version, move c)
+                if asked { f.answered(version) } else if version is .Some(v) { f.found(v) }
+                asked = false
+            }
+        }
         if !f.cycle.is_empty() {
             let axis = std.mem.take(mut f.cycle)
             let saved = try nein.front.cycle_lang(h, axis)
@@ -83,7 +84,7 @@ fn front(h: nein.home.Home, state: nein.front.State, view: u64, intro: bool) -> 
     for one in move looking { let c = move one; c.abort() }
     nein.ui.send("${if color { "\u{1b}]111\u{7}" } else { "" }}$FRONT_LEAVE")
     let _ = try std.sys.Tty.restore(tty, raw)
-    f.action.clone()
+    f.chosen()
 }
 
 fn interactive(h: nein.home.Home) -> bool needs { std.sys.Stdio } { std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) && h.var("TERM") != "dumb" }

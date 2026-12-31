@@ -1,6 +1,6 @@
 Package {
     name: "nein"
-    version: "0.1.0-alpha.3"
+    version: "0.1.0-alpha.4"
     entry: "nein.main"
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

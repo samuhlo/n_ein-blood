@@ -7,6 +7,9 @@ namespace nein.claude
 
 pub fn selected(model: str) -> bool { model.starts_with("claude/") }
 
+/// Los esfuerzos que admite el ejecutable, para un modelo que no está en la lista.
+pub const LEVELS: [str; 5] = ["low", "medium", "high", "xhigh", "max"]
+
 pub fn catalog(h: nein.home.Home, move list: Vec<nein.catalog.Model>) -> Vec<nein.catalog.Model> {
     if h.var("N_EIN_CLAUDE_BIN").starts_with("/") {
         for name in ["opus", "sonnet", "haiku"] { list.push(nein.catalog.Model { id: "claude/$name", name: "Claude Code · $name", context: 200_000, levels: ["low", "medium", "high"] }) }
@@ -83,7 +86,9 @@ pub fn account(h: nein.home.Home, args: Vec<str>) -> u8 needs { nein.home.World 
 priv fn launch(h: nein.home.Home, a: nein.responses.Ask) -> std.sys.IoChild needs { nein.home.World } fails { nein.responses.Trouble } {
     if !h.var("N_EIN_MOCK_URL").is_empty() { fail .Refused("El servidor simulado de GPT no admite Claude Code.") }
     let model = nein.text.after(a.model, "claude/")
-    if !selected(a.model) || !nein.re.hits(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$", model) || !nein.guard.one_of(["low", "medium", "high", "xhigh", "max"], a.effort) { fail .Refused("Modelo o esfuerzo de Claude no válido.") }
+    if !selected(a.model) || !nein.re.hits(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$", model) { fail .Refused("Modelo de Claude no válido.") }
+    // Unos ajustes guardados con un esfuerzo que Claude no tiene usan el más cercano.
+    let effort = nein.catalog.nearest([one.clone() for one in LEVELS], a.effort)
     let status = command(h, ["auth", "status", "--json"])?
     std.sys.timeout(mut status, 10_000_000_000)
     let out = std.sys.Process.run_status(status) ?? fail .Auth("No se pudo consultar Claude Code. Comprueba N_EIN_CLAUDE_BIN.")
@@ -91,7 +96,7 @@ priv fn launch(h: nein.home.Home, a: nein.responses.Ask) -> std.sys.IoChild need
     if !nein.home.ok(out) || !nein.js.flag(v, "loggedIn") || nein.js.text(v, "authMethod") != "claude.ai" || nein.js.text(v, "apiProvider") != "firstParty" || !nein.guard.one_of(["pro", "max", "ultra", "team", "enterprise"], nein.js.text(v, "subscriptionType")) {
         fail .Auth("Claude Code: falta una sesión de suscripción en ${h.path("claude")}. Entra con «nein-blood claude login».")
     }
-    let args: Vec<str> = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--model", model, "--effort", a.effort.clone()]
+    let args: Vec<str> = ["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--include-partial-messages", "--no-session-persistence", "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands", "--model", model, "--effort", effort]
     if !a.tools.is_empty() && a.tools != "[]" {
         args.append_move(["--mcp-config", r#"{"mcpServers":{"blood":{"type":"sdk","name":"blood"}}}"#, "--allowedTools", "mcp__blood"])
     }

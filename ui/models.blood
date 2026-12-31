@@ -146,10 +146,10 @@ fn Session.named(s: Session, mut v: ModelsView) -> str {
     ""
 }
 
-// De un modelo que no está en la lista no se sabe qué niveles admite: todos.
+// De un modelo que no está en la lista no se sabe qué niveles admite: todos los de su proveedor.
 fn ModelsView.levels(v: ModelsView, model: str) -> Vec<str> {
     for one in v.catalog { if one.id == model && !one.levels.is_empty() { return one.levels.clone() } }
-    [level.clone() for level in THINKING]
+    if nein.claude.selected(model) { [level.clone() for level in nein.claude.LEVELS] } else { [level.clone() for level in THINKING] }
 }
 
 fn level_rank(level: str) -> Option<u64> {
@@ -239,8 +239,6 @@ pub fn Session.models_saved(mut s: Session, why: str) {
     }
     s.settings = v.draft.clone()
     if same_route(v.session, v.session_was) { return }
-    // Un modelo puesto a mano sustituye al enrutador: su última elección ya no es la que responde.
-    s.route = .None
     s.say(.Info, s.l("modelo: ${v.session.model} · ${v.session.thinking}", "model: ${v.session.model} · ${v.session.thinking}"))
     s.ask_out(.Model { id: v.session.model.clone(), thinking: v.session.thinking.clone() })
 }
@@ -359,7 +357,7 @@ fn Session.model_row(s: Session, v: ModelsView, row: str, width: u64) -> str {
     let choice = v.choice(row)
     // Con el enrutador se ve a quién le tocó este encargo. Si un nombre no cabe, lo que lo distingue es su id.
     let name = if choice.model.is_empty() { "–" } else { choice.model.clone() }
-    let routed = if s.route is .Some(r) { "${choice.model} → ${short_model(r.0)}" } else { "" }
+    let routed = if s.routed() is .Some(r) { "${choice.model} → ${short_model(r.0)}" } else { "" }
     if row == SESSION_ROW && name == nein.router.AUTO && !routed.is_empty() && !v.changed(row) && nein.text.width(routed) <= c.model { name = routed } else if nein.text.width(name) > c.model { name = short_model(name) }
     let filled = if level_rank(choice.thinking) is .Some(i) { i + 1 } else { 0 }
     let bar = if c.bar { "${p.fg(CONCRETE, std.text.repeat("▰", filled))}${p.fg(STRUCTURE, std.text.repeat("▱", THINKING.len() - filled))} " } else { "" }
@@ -437,7 +435,7 @@ fn Session.model_hint(s: Session, v: ModelsView) -> str {
     let row = v.row()
     // Con el enrutador, la fila de la sesión dice quién responde ahora de verdad.
     if row == SESSION_ROW && !v.changed(row) {
-        if s.route is .Some(r) {
+        if s.routed() is .Some(r) {
             let model = short_model(r.0)
             return s.l("ahora responde $model · ${r.1}${if r.2.is_empty() { "" } else { " (${r.2})" }} · cambia al guardar, solo aquí", "now answering: $model · ${r.1}${if r.2.is_empty() { "" } else { " (${r.2})" }} · changes on save, here only")
         }

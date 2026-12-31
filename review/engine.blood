@@ -122,16 +122,16 @@ fn settle_tour(steps: Vec<TourStep>, changed: Vec<str>, mut rejected: Vec<str>) 
 
 struct Bench { h: nein.home.Home, box: Sandbox, copy: str, sha: str, origin: str }
 
-fn Bench.unchanged(b: Bench) -> bool needs { std.sys.Process } { nein.home.git(b.copy, ["rev-parse", "HEAD"]) == b.sha && nein.home.git(b.copy, ["status", "--porcelain", "--untracked-files=no"]).is_empty() }
+fn Bench.git(b: Bench, args: Vec<str>) -> Option<str> needs { nein.home.World, std.tasks.Tasks } { copy_git(b.h, b.box, b.origin, b.copy, args) }
 
-fn path_args(path: str) -> std.json.Value { nein.js.parse("{\"path\":${nein.js.quoted(path)}}") }
+/// FAIL CLOSED -> Si Git no contesta, no se da por intacta.
+fn Bench.unchanged(b: Bench) -> bool needs { nein.home.World, std.tasks.Tasks } { b.git(["rev-parse", "HEAD"]) == .Some(b.sha.clone()) && b.git(["status", "--porcelain", "--untracked-files=no"]) == .Some("") }
 
 /// Devuelve a la copia el archivo de una sonda anterior, solo si cabe entero y queda dentro de ella.
 fn Bench.restore(b: Bench, p: Probe) -> bool needs { std.sys.Fs } {
     if p.file.is_empty() || p.source.is_empty() || p.source.starts_with("…") { return false }
     // BLINDAJE -> El motor escribe sin aislamiento: un enlace en esa ruta lo sacaría de la copia.
-    if !off_limits(b.h, b.box, b.copy, b.origin, "write", path_args(p.file)).is_empty() { return false }
-    let path = std.path.join(b.copy, p.file)
+    let path = within(b.h, b.copy, p.file) ?? return false
     (try std.sys.Fs.make_dir_all(nein.home.parent(path))).is_ok() && (try std.sys.write_text(path, p.source)).is_ok()
 }
 
@@ -140,9 +140,9 @@ const SOURCE_LIMIT: u64 = 20_000
 /// Repite la sonda y verifica su resultado explícito sobre los bytes fijados.
 fn Bench.measure(b: Bench, ask: ProbeAsk) -> Probe needs { nein.home.World, std.tasks.Tasks } {
     let p = Probe { command: ask.command.clone(), protocol: ask.protocol.clone(), check: ask.check.clone(), compare_base: ask.compare_base, outcome: "not_run" }
-    if !ask.file.is_empty() && off_limits(b.h, b.box, b.copy, b.origin, "write", path_args(ask.file)).is_empty() {
+    if within(b.h, b.copy, ask.file) is .Some(path) {
         p.file = nein.text.after(ask.file, "./")
-        p.source = tail_of(nein.home.read(std.path.join(b.copy, p.file)) ?? "", SOURCE_LIMIT)
+        p.source = tail_of(nein.home.read(path) ?? "", SOURCE_LIMIT)
     }
     let why = if std.tasks.scope_cancelled() { "revisión cancelada" } else if b.box.kind == "none" { "sin aislamiento del sistema no se ejecuta nada" } else if !b.unchanged() { "la copia tiene cambios en el código fijado; restaúralos antes de comprobar" } else { off_limits(b.h, b.box, b.copy, b.origin, "bash", nein.js.parse("{\"command\":${nein.js.quoted(ask.command)}}")) }
     if !why.is_empty() { p.reason = why.clone(); p.output = "no ejecutada: $why"; return p }
@@ -180,20 +180,19 @@ const MAX_SHOTS: u64 = 6
 const SHOT_BYTES: u64 = 2_097_152
 
 /// Guarda las capturas que son imágenes de verdad, de la copia y hechas al revisar.
-fn keep_shots(h: nein.home.Home, copy: str, run: str, asked: Vec<ShotAsk>, mut rejected: Vec<str>) -> Vec<Shot> needs { std.sys.Fs, std.sys.Process } {
+fn Bench.keep_shots(b: Bench, run: str, asked: Vec<ShotAsk>, mut rejected: Vec<str>) -> Vec<Shot> needs { nein.home.World, std.tasks.Tasks } {
     let out: Vec<Shot> = []
     for one in asked {
         let label = "captura «${if one.caption.is_empty() { one.file.clone() } else { one.caption.clone() }}»"
-        let path = std.path.normalize(std.path.join(copy, one.file))
         // BLINDAJE -> Un enlace sacaría del disco del usuario un archivo ajeno a la copia.
-        if !nein.home.inside(nein.home.real(path), nein.home.real(copy)) { rejected.push("$label: no está en la copia (${one.file})"); continue }
+        let .Some(path) = within(b.h, b.copy, one.file) else { rejected.push("$label: no está en la copia (${one.file})"); continue }
         let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { rejected.push("$label: no existe en la copia (${one.file})"); continue } }
         let kind = match nein.tools.image_kind(bytes) { "image/png" => "png", "image/jpeg" => "jpeg", "image/webp" => "webp", _ => "" }
         let why = if bytes.len() > SHOT_BYTES { "pesa más de 2 MB" } else if kind.is_empty() { "no es una imagen PNG, JPEG ni WebP" } else if out.len() >= MAX_SHOTS { "supera el máximo de $MAX_SHOTS capturas" }
-            else if !nein.home.git(copy, ["ls-files", "--", one.file.clone()]).is_empty() && nein.home.git(copy, ["status", "--porcelain", "--", one.file.clone()]).is_empty() { "está versionada y sin cambios; no salió de esta revisión" } else { "" }
+            else if b.git(["ls-files", "--", one.file.clone()]) != .Some("") && (b.git(["status", "--porcelain", "--", one.file.clone()]) ?? "").is_empty() { "está versionada y no consta que haya cambiado; no se sabe si salió de esta revisión" } else { "" }
         if !why.is_empty() { rejected.push("$label: $why"); continue }
         let name = "${out.len() + 1}.$kind"
-        let to = std.path.join(run_dir(h, run), "screenshots/$name")
+        let to = std.path.join(run_dir(b.h, run), "screenshots/$name")
         if (try std.sys.Fs.make_dir_all(nein.home.parent(to))).is_err() || (try std.sys.Fs.copy_file(path, to)).is_err() { rejected.push("$label: no se pudo guardar"); continue }
         out.push(Shot { name, caption: one.caption.clone(), command: one.command.clone(), source: one.file.clone() })
     }
@@ -332,7 +331,7 @@ fn Work.all(w: Work, copy: str, known: Doc) -> Ending needs { nein.home.World, h
         for step in b.tour { let files = step.files.filter { path => still.contains(path) }; if !files.is_empty() { e.tour.push(TourStep { files, earlier: true, ..step.clone() }) } }
     }
     // Antes de repetir sondas: una sonda podría reescribir los archivos declarados.
-    e.shots = if runs { keep_shots(h, copy, w.run.id, report.shots, mut e.rejected) } else { [] }
+    e.shots = if runs { bench.keep_shots(w.run.id, report.shots, mut e.rejected) } else { [] }
     e.summary = report.summary.clone()
     e.gaps = report.gaps.clone()
     e.skipped = report.skipped.clone()

@@ -72,6 +72,10 @@ nein update --dry-run > /dev/null
 grep -q "\"$older\"" "$root/installations/preview/install.json" || die "update --dry-run ha escrito"
 nein update > /dev/null
 grep -q "\"$version\"" "$root/installations/preview/install.json" || die "update no ha instalado la nueva"
+cp "$area/site/install.sh" "$area/fresh"
+sed "s/^version=.*/version=\"$older\"/" "$area/fresh" > "$area/site/install.sh"
+nein update | grep -q "AL DÍA · $version" || die "update retrocede a una versión anterior"
+cp "$area/fresh" "$area/site/install.sh"
 mv "$area/site/install.sh" "$area/away"
 if nein update > /dev/null 2>&1; then die "update dice que fue bien sin poder bajar nada"; fi
 mv "$area/away" "$area/site/install.sh"
@@ -108,6 +112,22 @@ while True:
 sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 ' "$version") || die "la portada no actualiza"
 grep -q "\"$version\"" "$root/installations/preview/install.json" || die "u no ha instalado la nueva"
+
+step "una instalación espera a la que está en marcha"
+cat "$area/json" > "$root/installations/preview/install.json"
+python3 -c '
+import fcntl, sys, time
+with open(sys.argv[1], "a") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    open(sys.argv[2], "w").close()
+    time.sleep(3)
+    open(sys.argv[3], "w").close()
+' "$root/installations/.preview.lock" "$area/busy" "$area/free" &
+tries=0
+while [ ! -e "$area/busy" ]; do tries=$((tries + 1)); [ "$tries" -lt 100 ] || die "no se pudo ocupar el turno"; sleep 0.1; done
+nein update > /dev/null
+[ -e "$area/free" ] || die "instaló sin esperar su turno"
+grep -q "\"$version\"" "$root/installations/preview/install.json" || die "tras esperar no ha instalado"
 
 step "volver atrás y desinstalar"
 nein restore | grep -q "$older" || die "no vuelve a la anterior"

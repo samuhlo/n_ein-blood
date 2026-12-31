@@ -20,6 +20,17 @@ fn Front.act(mut f: Front, step: std.json.Value) {
     else { f.now += nein.js.whole(step, "wait") ?? 0; f.tick() }
 }
 
+test "un enter que llega con el aviso no instala; después, sí, y la versión anunciada" {
+    let f = Front { state: State { version: "1", views: [View { title: "INICIO" }, View { title: "SISTEMA", rows: [Row { label: "actualizaciones", value: "", source: "", action: "check-update" }] }] }, view: 1, now: 1000, started: 0 }
+    f.found("2")
+    f.now += 40
+    f.key("enter")
+    assert !f.done
+    f.now += 400
+    f.key("enter")
+    assert f.done && f.chosen() == "update:2"
+}
+
 test "la portada y las vistas son las de n_ein" {
     provide { std.sys.SystemFs, std.sys.SystemStdio } {
         let wrong: u64 = 0

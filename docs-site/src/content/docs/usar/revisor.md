@@ -31,7 +31,7 @@ Si tienes activado [Claude Code](/n_ein-blood/usar/modelos/#claude-code-opcional
 
 ## Dónde se ejecuta
 
-En una copia de tu proyecto, con `sandbox-exec` en macOS o `bwrap` en Linux. El código de la rama no puede escribir en el original ni leer las carpetas habituales de credenciales. La red queda abierta, porque hace falta para instalar dependencias.
+En una copia de tu proyecto, con `sandbox-exec` en macOS o `bwrap` en Linux. El código de la rama no puede leer ni escribir en el original, ni leer las carpetas habituales de credenciales. La red queda abierta, porque hace falta para instalar dependencias.
 
 ```sh
 nein-blood previewer check
