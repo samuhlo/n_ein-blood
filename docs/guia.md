@@ -72,6 +72,7 @@ El canal es `dev` desde un checkout, y `preview` o `stable` instalado.
 
 ## En qué se diferencia de n_ein
 
+- **El acento es melocotón (`#ff9160`), no amarillo,** el mismo de la web.
 - **ChatGPT por defecto.** El puente local de Claude Code exige un ejecutable externo; no hace falta Pi.
 - **Sin extensiones de Pi ni conectores.** Las de n_ein están compiladas dentro; las del usuario no se cargan.
 - **CodeGraph es opcional.** Usa el del PATH o el que instala n_ein; sin él, ein trabaja con grep y read.

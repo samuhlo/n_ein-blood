@@ -3,7 +3,7 @@ title: Modelos
 description: Uno para cada encargo, según lo que hay en juego.
 ---
 
-nein-blood usa los modelos de tu plan de ChatGPT. De serie elige uno al leer tu primera petición y lo mantiene durante todo el encargo.
+nein-blood usa los modelos de tu plan de ChatGPT, y los de Claude si [lo activas](#claude-code-opcional). De serie elige uno al leer tu primera petición y lo mantiene durante todo el encargo.
 
 ## Las cuatro clases
 
@@ -36,6 +36,24 @@ nein-blood tui --model gpt-6.2-sol --thinking high
 ```
 
 Para cambiar la tabla, usa `/modelos` dentro de la sesión. Se guarda en `~/.n_ein-blood/<canal>/models.json` y admite perfiles con nombre.
+
+## Claude Code, opcional
+
+Con el ejecutable oficial de Claude Code instalado, puedes usar también los modelos de tu plan de Claude:
+
+```sh
+export N_EIN_CLAUDE_BIN="$HOME/.local/bin/claude"
+nein-blood claude login
+nein-blood tui --model claude/opus --thinking medium
+```
+
+`N_EIN_CLAUDE_BIN` es la ruta absoluta del ejecutable, fuera del proyecto. Claude Code gestiona su propia sesión; nein-blood no lee ni copia su credencial. En `/modelos` aparecen `claude/opus`, `claude/sonnet` y `claude/haiku` junto a los de GPT.
+
+:::caution[Uso experimental]
+No consta que Anthropic apruebe este acceso por suscripción, y no se ha comprobado con una cuenta real. Lee las [condiciones y límites](https://github.com/samuhlo/n_ein-blood/blob/main/docs/guia.md#claude-code-opcional-prueba-local) antes de activarlo.
+:::
+
+Al cambiar de proveedor, la conversación que sigue en contexto se envía al nuevo. Para no compartirla, abre otra sesión.
 
 ## Empezar otro encargo
 

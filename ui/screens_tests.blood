@@ -12,8 +12,8 @@ fn Session.limit_ask(mut s: Session, ms: i64) { if ms > 0 { let n = s.asks.len()
 struct Cell { glyph: str, style: str }
 
 const COLORS: [(str, str); 17] = [
-    (CARBON, "carbon"), (CONCRETE, "concrete"), (YELLOW, "yellow"), (MUTED, "muted"), (FAINT, "faint"), (STRUCTURE, "structure"), (FOCUS_BAND, "focusBand"),
-    (TILE_HIGH, "tileHigh"), (TILE_LOW, "tileLow"), (TILE_CARD, "tileCard"), (ADDED, "added"), (REMOVED, "removed"), (YELLOW_DIM, "yellowDim"),
+    (CARBON, "carbon"), (CONCRETE, "concrete"), (ACCENT, "yellow"), (MUTED, "muted"), (FAINT, "faint"), (STRUCTURE, "structure"), (FOCUS_BAND, "focusBand"),
+    (TILE_HIGH, "tileHigh"), (TILE_LOW, "tileLow"), (TILE_CARD, "tileCard"), (ADDED, "added"), (REMOVED, "removed"), (ACCENT_DIM, "yellowDim"),
     (SYNTAX_COMMENT, "syntaxComment"), (SYNTAX_TYPE, "syntaxType"), (SYNTAX_PUNCT, "syntaxPunct"), ("?", "?")
 ]
 

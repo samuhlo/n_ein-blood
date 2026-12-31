@@ -59,4 +59,5 @@ En la sesión, `?` con la entrada vacía enseña esta lista.
 | `r` | Revisor |
 | `e` · `w` | Estado del proyecto · encargo y evidencia |
 | `l` | Entrar con ChatGPT |
+| `u` · `n` | Con versión nueva: instalarla · qué trae |
 | `q` | Salir |

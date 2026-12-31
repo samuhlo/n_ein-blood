@@ -23,7 +23,7 @@ La versión sale de `package.blood` y el fragmento de Blood, de `guard/permissio
 
 ## Decisiones de diseño
 
-- **Un solo acento, el melocotón `#ff9160`:** la sangre de Blood mezclada con el amarillo de n_ein. Ni rojo ni amarillo por separado. Lo eligió Samu.
+- **Un solo acento, el melocotón `#ff9160`:** la sangre de Blood mezclada con el amarillo de n_ein. Ni rojo ni amarillo por separado. Lo eligió Samu, y el programa usa el mismo (`ACCENT` en `ui/paint.blood`).
 - **De n_ein:** las palas de la marca, los rótulos `// 001`, las teclas y la sesión. **De Blood:** los sellos, el margen con el título, las barras tramadas y los grabados que se tocan.
 - **Los grabados se dibujan con código.** No son imágenes ni copias de los de Blood.
 - **Solo tema oscuro**, como la terminal y la web de Blood.

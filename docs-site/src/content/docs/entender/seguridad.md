@@ -4,13 +4,14 @@ description: Qué protege, qué no, y qué conviene saber antes de entrar con tu
 ---
 
 :::caution[Antes de entrar con tu cuenta]
-Blood se declara «early pre-alpha» y su criptografía y su TLS no están auditados. El token de tu cuenta de ChatGPT viaja por ahí. Todo lo comprobado hasta ahora es contra un servidor simulado.
+Blood se declara «early pre-alpha» y su criptografía y su TLS no están auditados. El token de tu cuenta de ChatGPT viaja por ahí. Ya funciona con una cuenta de ChatGPT, pero las pruebas automáticas van contra un servidor simulado, y el puente de Claude Code no se ha comprobado con una suscripción real.
 :::
 
 ## Qué sale de tu máquina
 
 - **A OpenAI:** la conversación, con lo que el agente ha leído de tu proyecto. Va a tu plan de ChatGPT.
-- **A GitHub:** nada al abrir. Solo al instalar o al ejecutar `nein-blood update`.
+- **A Anthropic:** lo mismo, solo si activas [Claude Code](/n_ein-blood/usar/modelos/#claude-code-opcional) y eliges uno de sus modelos.
+- **A GitHub:** la portada de una versión instalada descarga `install.sh` al abrirse para saber si hay una nueva. No envía nada de tu proyecto. También al instalar, al actualizar y al pedir las novedades.
 - Lo que hagan las órdenes que se ejecuten: instalar dependencias, `git push` y demás.
 
 ## Tu credencial

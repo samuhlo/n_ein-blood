@@ -25,6 +25,10 @@ Sigue aunque cierres la sesión. Si vuelves a revisar la misma rama, mira lo nue
 
 Marca los hallazgos que quieres arreglar y pulsa `a`: la selección vuelve a la sesión que pidió la revisión, si sigue abierta, parada y en la misma rama. Si no, escribe en una sesión «aplica la revisión».
 
+## Que revise la otra familia
+
+Si tienes activado [Claude Code](/n_ein-blood/usar/modelos/#claude-code-opcional), `export N_EIN_CROSS_REVIEW=1` hace que GPT revise lo que escribió Claude, y Claude lo que escribió GPT. El material de la revisión puede llegar a los dos proveedores. Un `reviewer` elegido en `models.json` tiene prioridad.
+
 ## Dónde se ejecuta
 
 En una copia de tu proyecto, con `sandbox-exec` en macOS o `bwrap` en Linux. El código de la rama no puede escribir en el original ni leer las carpetas habituales de credenciales. La red queda abierta, porque hace falta para instalar dependencias.

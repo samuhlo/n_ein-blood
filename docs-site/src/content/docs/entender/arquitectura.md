@@ -3,7 +3,7 @@ title: Arquitectura
 description: Cómo viaja un encargo por el programa y qué reglas lo sostienen.
 ---
 
-Es un programa que no arranca ningún otro motor. Lo que en n_ein son extensiones de Pi, un lanzador en Go y un revisor en TypeScript, aquí son módulos compilados juntos.
+Es un programa con su propio motor. Solo arranca otro, el ejecutable de Claude Code, si [lo activas](/n_ein-blood/usar/modelos/#claude-code-opcional). Lo que en n_ein son extensiones de Pi, un lanzador en Go y un revisor en TypeScript, aquí son módulos compilados juntos.
 
 ## Un encargo, de punta a punta
 

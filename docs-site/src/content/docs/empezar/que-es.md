@@ -20,7 +20,7 @@ n_ein trabaja encima de Pi y de Claude Code. Este proyecto pregunta qué pasa si
 
 ## Para quién es
 
-Para quien quiera probar la idea o leer cómo está hecha. Es una alpha: **todavía no se ha usado con una cuenta real de ChatGPT**, y la criptografía de Blood no está auditada. Para el trabajo diario está n_ein.
+Para quien quiera probar la idea o leer cómo está hecha. Es una alpha, y la criptografía de Blood no está auditada. Ya funciona con una cuenta de ChatGPT, pero las pruebas automáticas van contra un servidor simulado, y el puente de Claude Code no se ha comprobado con una suscripción real. Para el trabajo diario está n_ein.
 
 Los dos conviven en el mismo ordenador. nein-blood usa otra orden, otra carpeta (`~/.n_ein-blood`) y otra credencial, y ninguno toca al otro.
 

@@ -7,8 +7,8 @@ La interfaz, las teclas, los permisos, la forma de trabajar y las skills son las
 
 | | nein-blood | n_ein |
 | :--- | :--- | :--- |
-| Motor | Propio | Pi y Claude Code |
-| Modelos | ChatGPT | ChatGPT y Claude |
+| Motor | Propio; Claude Code, si lo activas | Pi y Claude Code |
+| Modelos | ChatGPT; Claude, [opcional](/n_ein-blood/usar/modelos/#claude-code-opcional) | ChatGPT y Claude |
 | Orden | `nein-blood` | `nein` |
 | Carpeta | `~/.n_ein-blood` | `~/.n_ein` |
 | Extensiones de Pi | Las de n_ein, compiladas dentro | Las de n_ein y las tuyas |
@@ -17,7 +17,7 @@ La interfaz, las teclas, los permisos, la forma de trabajar y las skills son las
 
 ## Detalles que se notan
 
-- **No avisa de versiones nuevas.** La portada no consulta la red al abrir. `nein-blood update` mira cuando se lo pides.
+- **El acento es melocotón, no amarillo.** Así se distingue de un vistazo cuál de los dos tienes abierto.
 - **El revisor devuelve la selección a la sesión desde cualquier terminal**, no solo desde Herdr.
 - **Las preferencias no se comparten.** Copia `~/.n_ein/preferences.md` a `~/.n_ein-blood/preferences.md` si quieres las mismas.
 

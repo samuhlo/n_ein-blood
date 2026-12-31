@@ -5,12 +5,16 @@ description: Cambiar de versión, volver atrás y quitarlo sin perder tus datos.
 
 ## Actualizar
 
+La portada avisa cuando hay una versión nueva: `u` la instala y vuelve a abrir la portada, y `n` enseña qué trae. Desde la terminal:
+
 ```sh
 nein-blood update --dry-run   # qué haría
 nein-blood update
 ```
 
-Guarda la versión que tenías. Si la nueva no arranca, vuelve sola la anterior. También está en la portada, en Sistema.
+Guarda la versión que tenías. Si la nueva no arranca, vuelve sola la anterior.
+
+El aviso llegó con la `0.1.0-alpha.3`. Desde una anterior, actualiza con la orden.
 
 ## Volver atrás
 

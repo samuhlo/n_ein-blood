@@ -58,7 +58,7 @@ fn Review.page_of(m: Review, t: Tab, width: u64) -> Page {
     b.page
 }
 
-fn Review.none_yet(m: Review) -> str { m.p.fg(nein.ui.YELLOW, m.l("esta rama todavía no tiene una revisión terminada", "this branch has no finished review yet")) }
+fn Review.none_yet(m: Review) -> str { m.p.fg(nein.ui.ACCENT, m.l("esta rama todavía no tiene una revisión terminada", "this branch has no finished review yet")) }
 
 // -----------------------------------------------------------------------------
 // QUÉ CAMBIA
@@ -84,7 +84,7 @@ fn Review.tour_page(m: Review, mut b: Builder) {
     let .Some(run) = m.view.run.clone() else { b.add(m.none_yet()); return }
     if run.spec is .Some(spec) {
         match spec.source {
-            "none" => b.wrapped(m.l("sin especificación: ${spec.note}", "no specification: ${spec.note}"), "", nein.ui.YELLOW)
+            "none" => b.wrapped(m.l("sin especificación: ${spec.note}", "no specification: ${spec.note}"), "", nein.ui.ACCENT)
             "head" => b.wrapped(m.l("especificación: ${spec.path} del head", "specification: ${spec.path} at the head"), "", nein.ui.MUTED)
             _ => b.wrapped(m.l("especificación: ${spec.path} del árbol de trabajo, fuera de git · modificado ${spec.modified}", "specification: ${spec.path} from the working tree, outside git · modified ${spec.modified}"), "", nein.ui.MUTED)
         }
@@ -93,7 +93,7 @@ fn Review.tour_page(m: Review, mut b: Builder) {
     if run.suite is .Some(s) {
         let passed = s.outcome == "passed"
         let detail = if passed { "${s.seconds} s" } else { headline(s.reason) }
-        b.wrapped(std.text.join([one.clone() for one in [suite_word(s.outcome, en), s.command.clone(), detail] if !one.is_empty()], " · "), "", if passed { nein.ui.MUTED } else { nein.ui.YELLOW })
+        b.wrapped(std.text.join([one.clone() for one in [suite_word(s.outcome, en), s.command.clone(), detail] if !one.is_empty()], " · "), "", if passed { nein.ui.MUTED } else { nein.ui.ACCENT })
         // Si falló por la rama, el final de su salida es lo que hay que arreglar.
         if s.outcome == "regressed" || s.outcome == "failed" {
             let all = (if s.head is .Some(side) { side.output.clone() } else { "" }).split("\n")
@@ -126,7 +126,7 @@ fn Review.tour_page(m: Review, mut b: Builder) {
     for shot in run.screenshots {
         b.wrapped("${shot.caption} · ${shot.source}", "   ", nein.ui.CONCRETE)
         if !shot.command.is_empty() { b.wrapped(shot.command, "   ", nein.ui.FAINT) }
-        if shot.exists { b.wrapped(shot.path, "   ", nein.ui.FAINT) } else { b.wrapped(m.l("la imagen ya no está en la carpeta de la revisión", "the image is no longer in the review folder"), "   ", nein.ui.YELLOW) }
+        if shot.exists { b.wrapped(shot.path, "   ", nein.ui.FAINT) } else { b.wrapped(m.l("la imagen ya no está en la carpeta de la revisión", "the image is no longer in the review folder"), "   ", nein.ui.ACCENT) }
     }
     b.item(from, Item { key: "shots" })
 }
@@ -182,7 +182,7 @@ fn Review.card(m: Review, mut b: Builder, f: FindingView) {
     let en = m.lang == "en"
     // Cada marca lleva su color: una que cierra el suyo dejaría sin tono a las que la siguen.
     let tags: Vec<str> = [p.bold(p.fg(nein.ui.CONCRETE, nein.ui.two(f.number))), p.fg(nein.ui.MUTED, severity_word(f.severity, en))]
-    if f.security { tags.push(p.bold(p.fg(nein.ui.YELLOW, m.security_word()))) }
+    if f.security { tags.push(p.bold(p.fg(nein.ui.ACCENT, m.security_word()))) }
     tags.push(p.fg(nein.ui.MUTED, kind_word(f.kind, en)))
     if f.preexisting { tags.push(p.fg(nein.ui.CONCRETE, m.preexisting_word())) }
     tags.push(p.fg(nein.ui.MUTED, status_word(f.status, en)))
@@ -298,7 +298,7 @@ fn row_line(p: nein.ui.Painter, row: RowView, width: u64) -> str {
     let gutter = "${count_text(row.before)} ${count_text(row.after)} "
     let room = nein.text.most(10, nein.text.less(width, 3 + gutter.len() + nein.text.width(tail)))
     let text = nein.text.truncate(row.text, room)
-    let line = "${if row.cited { p.fg(nein.ui.YELLOW, "▏") } else { " " }}${p.fg(nein.ui.STRUCTURE, gutter)}${p.fg(color, "$sign $text")}"
+    let line = "${if row.cited { p.fg(nein.ui.ACCENT, "▏") } else { " " }}${p.fg(nein.ui.STRUCTURE, gutter)}${p.fg(color, "$sign $text")}"
     if tail.is_empty() { line } else { "$line${nein.text.space(room - nein.text.width(text))}${p.bold(p.fg(nein.ui.CONCRETE, tail))}" }
 }
 
@@ -306,7 +306,7 @@ fn Review.changes_page(m: Review, mut b: Builder) {
     let p = m.p
     let v = m.view
     if v.run.is_none() { b.add(m.none_yet()); return }
-    if v.truncated { b.add(p.fg(nein.ui.YELLOW, m.l("el diff no cabía entero: se ve hasta el último archivo completo", "the diff did not fit: it shows up to the last whole file"))); b.blank() }
+    if v.truncated { b.add(p.fg(nein.ui.ACCENT, m.l("el diff no cabía entero: se ve hasta el último archivo completo", "the diff did not fit: it shows up to the last whole file"))); b.blank() }
     for i in 0..v.files.len() {
         let file = v.files[i]
         if !hits(m.filter, [file.path.clone()]) { continue }
@@ -339,17 +339,17 @@ fn Review.chain_page(m: Review, mut b: Builder) {
     let .Some(chain) = m.view.chain.clone() else { return }
     b.add("${p.bold(p.fg(nein.ui.CONCRETE, chain.name))}${p.fg(nein.ui.MUTED, " · ${m.snapshot()} ${chain.revision}")}")
     if chain.complete { b.add(p.fg(nein.ui.CONCRETE, m.l("Integración revisada", "Integration reviewed"))) } else {
-        b.add(p.fg(nein.ui.YELLOW, m.l("Revisión parcial · integración pendiente", "Partial review · integration pending")))
+        b.add(p.fg(nein.ui.ACCENT, m.l("Revisión parcial · integración pendiente", "Partial review · integration pending")))
         if chain.last_reviewed is .Some(last) { b.wrapped("${m.last_check()}: ${last.stage} · ${m.snapshot()} ${last.revision} · ${short(last.head_sha)}", "", nein.ui.MUTED) }
     }
-    if !chain.drift.is_empty() { b.wrapped("${m.l("Las referencias han cambiado. Estos resultados corresponden a los SHA guardados:", "Refs have changed. These results belong to the saved SHAs:")} ${std.text.join(chain.drift, ", ")}", "", nein.ui.YELLOW) }
+    if !chain.drift.is_empty() { b.wrapped("${m.l("Las referencias han cambiado. Estos resultados corresponden a los SHA guardados:", "Refs have changed. These results belong to the saved SHAs:")} ${std.text.join(chain.drift, ", ")}", "", nein.ui.ACCENT) }
     for i in 0..chain.stages.len() {
         let s = chain.stages[i]
         b.blank()
         let from = b.page.lines.len()
         b.add("${p.fg(nein.ui.STRUCTURE, "${i + 1}.")} ${p.bold(p.fg(nein.ui.CONCRETE, if s.kind == "integration" { m.l("Integración", "Integration") } else { s.name.clone() }))}${p.fg(nein.ui.MUTED, " · ${stage_word(s.status, m.lang == "en")} · ${short(s.base_sha)} → ${short(s.head_sha)}")}")
         if !s.pr_url.is_empty() { b.add("   ${p.fg(nein.ui.FAINT, link(p, s.pr_url, "PR"))}") }
-        if !s.error.is_empty() { b.wrapped(s.error, "   ", nein.ui.YELLOW) }
+        if !s.error.is_empty() { b.wrapped(s.error, "   ", nein.ui.ACCENT) }
         b.item(from, Item { key: "stage:$i", stage: .Some(i) })
     }
 }
@@ -400,11 +400,11 @@ fn Review.header(m: Review, total: u64) -> Vec<str> {
     let out: Vec<str> = ["$left${nein.text.space(gap)}${p.fg(nein.ui.FAINT, right)}", "", "  ${nein.ui.heading(p, 0, "${m.l("REVISIÓN", "REVIEW")} · $name")}", "  ${p.fg(nein.ui.MUTED, std.text.join(meta, " · "))}"]
     if v.run is .Some(run) { if run.fallback is .Some(f) {
         // Entera aunque ocupe dos líneas: el motivo es lo que dice cómo recuperar el modelo elegido.
-        for line in nein.text.wrap(fallback_note(model_name(run.model), f, run.self_reviewed, m.lang == "en"), nein.text.most(10, nein.text.least(total - 2, TEXT_WIDTH))) { out.push("  ${p.fg(nein.ui.YELLOW, line)}") }
+        for line in nein.text.wrap(fallback_note(model_name(run.model), f, run.self_reviewed, m.lang == "en"), nein.text.most(10, nein.text.least(total - 2, TEXT_WIDTH))) { out.push("  ${p.fg(nein.ui.ACCENT, line)}") }
     } }
     if v.historical {
         let seen = if v.review_label is .Some(l) { l.name.clone() } else if v.run is .Some(run) { short(run.head_sha) } else { "" }
-        out.push("  ${p.fg(nein.ui.YELLOW, "${m.historical_word()}${if seen.is_empty() { "" } else { " · $seen" }}")}")
+        out.push("  ${p.fg(nein.ui.ACCENT, "${m.historical_word()}${if seen.is_empty() { "" } else { " · $seen" }}")}")
     }
     if v.latest is .Some(latest) {
         let line = match latest.status {
@@ -415,7 +415,7 @@ fn Review.header(m: Review, total: u64) -> Vec<str> {
             }
             _ => { let why = if latest.error.is_empty() { stage_word(latest.status, m.lang == "en") } else { latest.error.clone() }; m.l("la última revisión no terminó: $why", "the latest review did not finish: $why") }
         }
-        if !line.is_empty() { out.push("  ${p.fg(nein.ui.YELLOW, nein.text.truncate(line, total - 2))}") }
+        if !line.is_empty() { out.push("  ${p.fg(nein.ui.ACCENT, nein.text.truncate(line, total - 2))}") }
     }
     let strip: Vec<str> = [if t == m.tab { p.bold(p.fg(nein.ui.CONCRETE, m.tab_label(t))) } else { p.fg(nein.ui.FAINT, m.tab_label(t)) } for t in m.tabs()]
     out.append_move(["", "  ${std.text.join(strip, "   ")}", "", "  ${nein.ui.heading(p, at_tab(m.tab) + 1, m.tab_title(m.tab))}", ""])
@@ -429,12 +429,12 @@ pub fn fallback_note(used: str, f: Fallback, own: bool, en: bool) -> str {
 
 fn Review.historical_word(m: Review) -> str { m.l("Evidencia histórica · valora y selecciona en el balance actual", "Historical evidence · rate and select in the current balance") }
 
-fn Review.typing(m: Review, what: str, text: str) -> str { "${m.p.fg(nein.ui.MUTED, "$what: ")}${m.p.fg(nein.ui.CONCRETE, text)}${m.p.fg(nein.ui.YELLOW, "█")}" }
+fn Review.typing(m: Review, what: str, text: str) -> str { "${m.p.fg(nein.ui.MUTED, "$what: ")}${m.p.fg(nein.ui.CONCRETE, text)}${m.p.fg(nein.ui.ACCENT, "█")}" }
 
 fn Review.status_line(m: Review) -> str {
     let p = m.p
-    if m.asking { return p.bold(p.fg(nein.ui.YELLOW, m.l("¿vuelvo a revisar la rama? cuesta una ejecución del modelo y unos minutos · s/n", "review the branch again? it costs a model run and a few minutes · y/n"))) }
-    if !m.confirm.is_empty() { return p.bold(p.fg(nein.ui.YELLOW, m.l("¿envío «${m.phrase()}» a ${m.confirm}? s/n", "send «${m.phrase()}» to ${m.confirm}? y/n"))) }
+    if m.asking { return p.bold(p.fg(nein.ui.ACCENT, m.l("¿vuelvo a revisar la rama? cuesta una ejecución del modelo y unos minutos · s/n", "review the branch again? it costs a model run and a few minutes · y/n"))) }
+    if !m.confirm.is_empty() { return p.bold(p.fg(nein.ui.ACCENT, m.l("¿envío «${m.phrase()}» a ${m.confirm}? s/n", "send «${m.phrase()}» to ${m.confirm}? y/n"))) }
     if m.input is .Some(t) { return m.typing(m.l("motivo", "reason"), t.text) }
     if m.searching { return m.typing(m.l("filtro", "filter"), m.filter) }
     if !m.message.is_empty() { return p.fg(if m.message_error { nein.ui.REMOVED } else { nein.ui.CONCRETE }, m.message) }
@@ -513,7 +513,7 @@ pub fn Review.screen(mut m: Review) -> Vec<str> {
         for i in top..nein.text.least(top + room, all.len()) {
             let line = nein.text.truncate(all[i], total)
             if focus != .Some(i) { out.push(line); continue }
-            let marked = "${p.fg(nein.ui.YELLOW, "▸")}${if line.starts_with(" ") { line[1..].clone() } else { line }}"
+            let marked = "${p.fg(nein.ui.ACCENT, "▸")}${if line.starts_with(" ") { line[1..].clone() } else { line }}"
             out.push(if p.color { p.bg(nein.ui.FOCUS_BAND, "$marked${nein.text.space(nein.text.less(total, nein.text.width(marked)))}") } else { marked })
         }
         let down = nein.text.less(all.len(), top + room)

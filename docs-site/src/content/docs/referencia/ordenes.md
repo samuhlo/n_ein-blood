@@ -22,6 +22,8 @@ description: Todo lo que admite nein-blood en la terminal.
 | :--- | :--- |
 | `nein-blood login` | Entra con ChatGPT |
 | `nein-blood logout [--olvidar]` | Sale; con `--olvidar` borra también el registro del equipo |
+| `nein-blood claude login` | Entra en el [Claude Code](/n_ein-blood/usar/modelos/#claude-code-opcional) local |
+| `nein-blood claude status` · `nein-blood claude logout` | Su estado · sale |
 
 ## Trabajo
 

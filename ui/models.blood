@@ -345,7 +345,7 @@ fn Session.profile_title(s: Session, v: ModelsView, width: u64) -> str {
     let title = heading(p, 1, s.l("MODELOS", "MODELS"))
     if v.rows.len() < 2 { return title }
     title.push("  ${p.fg(FAINT, s.l("perfil", "profile"))} ${p.fg(CONCRETE, s.profile_name(v.current()))}")
-    if v.profile_changed() { title.push(" ${p.fg(YELLOW, "•")}") }
+    if v.profile_changed() { title.push(" ${p.fg(ACCENT, "•")}") }
     let keys = if v.draft.profile.is_empty() { s.l("p cambia · g guarda como", "p switch · g save as") } else { s.l("p cambia · g guarda como · n renombra · x borra", "p switch · g save as · n rename · x delete") }
     let room = nein.text.less(width, nein.text.width(title) + 3)
     if room >= nein.text.width(keys.split(" · ")[0]) { title.push("   ${p.fg(FAINT, fit_keys(keys, room))}") }
@@ -365,7 +365,7 @@ fn Session.model_row(s: Session, v: ModelsView, row: str, width: u64) -> str {
     let bar = if c.bar { "${p.fg(CONCRETE, std.text.repeat("▰", filled))}${p.fg(STRUCTURE, std.text.repeat("▱", THINKING.len() - filled))} " } else { "" }
     let parts: Vec<str> = [if row == v.row() { p.bold(p.fg(CONCRETE, label)) } else { p.fg(MUTED, label) }, p.fg(CONCRETE, nein.text.pad(name, c.model)), "$bar${p.fg(CONCRETE, nein.text.pad(choice.thinking, c.level))}"]
     if c.origin { parts.push(p.fg(FAINT, nein.text.pad(if row == SESSION_ROW { s.l("ahora", "now") } else if v.draft.agents.routes.contains(row) { s.l("ajuste", "setting") } else { s.l("paquete", "package") }, ORIGIN))) }
-    "${std.text.join(parts, if c.bar { "  " } else { " " })}${if v.changed(row) { " ${p.fg(YELLOW, "•")}" } else { "" }}".trim_end()
+    "${std.text.join(parts, if c.bar { "  " } else { " " })}${if v.changed(row) { " ${p.fg(ACCENT, "•")}" } else { "" }}".trim_end()
 }
 
 fn context_label(tokens: u64) -> str {

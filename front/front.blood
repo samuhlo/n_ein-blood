@@ -175,7 +175,7 @@ fn Front.notice(f: Front, p: nein.ui.Painter, total: u64) -> Vec<str> {
     let keys = "u actualizar · n novedades"
     let title = "▲ nueva versión ${f.update}"
     let inline = nein.text.width("$title · $keys") <= total - 4
-    let head = "${p.bold(p.fg(nein.ui.YELLOW, title))}${if inline { p.fg(nein.ui.FAINT, " · $keys") } else { "" }}"
+    let head = "${p.bold(p.fg(nein.ui.ACCENT, title))}${if inline { p.fg(nein.ui.FAINT, " · $keys") } else { "" }}"
     let out: Vec<str> = [if f.notice_on() { center(head, total) } else { "" }]
     if !inline { out.push(center(p.fg(nein.ui.FAINT, keys), total)) }
     out.push("")
@@ -186,7 +186,7 @@ fn menu_line(one: Item, focus: bool, p: nein.ui.Painter) -> str {
     let label = nein.text.pad(nein.text.truncate(one.label, LABEL - 1), LABEL)
     let note = nein.text.pad(nein.text.truncate(one.note, NOTE - 1), NOTE)
     let shown = if focus { p.bold(p.fg(nein.ui.CONCRETE, label)) } else { p.fg(if one.action.is_empty() { nein.ui.FAINT } else { nein.ui.MUTED }, label) }
-    let line = "${if focus { p.fg(nein.ui.YELLOW, "▸") } else { " " }} $shown${p.fg(nein.ui.FAINT, note)}${p.fg(nein.ui.FAINT, one.key)}"
+    let line = "${if focus { p.fg(nein.ui.ACCENT, "▸") } else { " " }} $shown${p.fg(nein.ui.FAINT, note)}${p.fg(nein.ui.FAINT, one.key)}"
     if focus { p.bg(nein.ui.FOCUS_BAND, line) } else { line }
 }
 
@@ -213,7 +213,7 @@ fn row_line(row: Row, focus: bool, p: nein.ui.Painter, total: u64) -> str {
     let source = "[${row.source}]"
     let label = nein.text.pad(nein.text.truncate(row.label, ROW_LABEL), ROW_LABEL)
     let value = nein.text.truncate(row.value, nein.text.most(8, nein.text.less(total, 7 + ROW_LABEL + nein.text.width(source))))
-    let line = "${if focus { p.fg(nein.ui.YELLOW, "▸") } else { " " }} ${if focus { p.bold(p.fg(nein.ui.CONCRETE, label)) } else { p.fg(nein.ui.MUTED, label) }} ${p.fg(nein.ui.CONCRETE, value)}  ${p.fg(nein.ui.FAINT, source)}"
+    let line = "${if focus { p.fg(nein.ui.ACCENT, "▸") } else { " " }} ${if focus { p.bold(p.fg(nein.ui.CONCRETE, label)) } else { p.fg(nein.ui.MUTED, label) }} ${p.fg(nein.ui.CONCRETE, value)}  ${p.fg(nein.ui.FAINT, source)}"
     "  ${if focus && p.color { p.bg(nein.ui.FOCUS_BAND, "$line${nein.text.space(nein.text.less(total - 2, nein.text.width(line)))}") } else { line }}"
 }
 
