@@ -139,11 +139,12 @@ fn judge(mode: Mode, call: Call, context: Context) -> Verdict needs { std.sys.Fs
     }
     if call.tool == "edit" || call.tool == "write" {
         if mode == .Bypass { return .Pass }
-        let guarded = is_protected(call.path, context)
+        let path = nein.home.named(call.path)
+        let guarded = is_protected(path, context)
         if mode == .Auto { return if guarded { .Review { why: "this file controls how Git, the shell or an agent behaves", danger: .None } } else { .Pass } }
         // Un borrador en la carpeta temporal no cambia el proyecto.
-        if mode == .Plan { return if !holds(context.cwd, landing(call.path, context)) && mine(call.path, context) { .Pass } else { .Deny("Blocked by plan mode. $PLANNING") } }
-        return if mode == .Edits && !guarded && mine(call.path, context) { .Pass } else { .Ask { about: .Edit, danger: .None } }
+        if mode == .Plan { return if !holds(context.cwd, landing(path, context)) && mine(path, context) { .Pass } else { .Deny("Blocked by plan mode. $PLANNING") } }
+        return if mode == .Edits && !guarded && mine(path, context) { .Pass } else { .Ask { about: .Edit, danger: .None } }
     }
     if mode == .Auto || mode == .Bypass { return .Pass }
     .Ask { about: .Tool, danger: .None }

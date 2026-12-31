@@ -24,6 +24,8 @@ test "la copia se escribe, lo demás no, y las claves no se leen" {
         assert execute(h, box, origin, copy, "sleep 20", 300).late
         assert !off_limits(h, box, copy, origin, "read", nein.js.parse("{\"path\":\"~/.ssh/id\"}")).is_empty() && off_limits(h, box, copy, origin, "read", nein.js.parse("{\"path\":\"dentro\"}")).is_empty()
         assert !off_limits(h, box, copy, origin, "write", nein.js.parse("{\"path\":\"../origen/x\"}")).is_empty() && !off_limits(h, box, copy, origin, "bash", nein.js.parse("{\"command\":\"cat $origin/a\"}")).is_empty()
+        for (tool, path) in [("read", "@~/.ssh/id"), ("read", "@$base/yo/.ssh/id"), ("grep", "@$base/yo"), ("write", "@$origin/x")] { assert !off_limits(h, box, copy, origin, tool, path_args(path)).is_empty() }
+        assert off_limits(h, box, copy, origin, "read", path_args("@dentro")).is_empty()
         assert !off_limits(h, box, copy, origin, "bash", nein.js.parse("{\"command\":\"git push\"}")).is_empty() && !off_limits(h, box, copy, origin, "grep", nein.js.parse("{\"path\":\"$base/yo\"}")).is_empty()
     }
 }

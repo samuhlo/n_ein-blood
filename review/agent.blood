@@ -59,7 +59,7 @@ fn Job.tool(j: Job, name: str, args: std.json.Value) -> nein.tools.Outcome needs
         return if nein.home.ok(out) { nein.tools.said(out.stdout) } else { nein.tools.failed("CodeGraph failed; use grep and read. ${nein.text.last_line(out.stderr)}") }
     }
     if nein.claude.selected(j.route.model) && name != "bash" {
-        let path = nein.js.text(args, "path")
+        let path = nein.home.named(nein.js.text(args, "path"))
         let target = nein.guard.landing(if path.is_empty() { "." } else { path }, nein.guard.Context { cwd: j.copy.clone(), scratch: [], home: j.h.user.clone() })
         let root = nein.home.real(j.copy)
         if target != root && !nein.home.inside(target, root) { return nein.tools.failed("Read and write only inside the review copy.") }

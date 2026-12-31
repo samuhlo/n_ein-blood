@@ -163,7 +163,7 @@ fn off_limits(h: nein.home.Home, box: Sandbox, copy: str, origin: str, tool: str
         if nein.re.hits(r"\bgit\b[^|;&\n]*\b(push|pull|fetch|remote|clone|worktree|config|submodule)\b|(^|[\s;&|(])gh\s", command) { return "The review copy has no remotes and nothing is published from a review." }
         return ""
     }
-    let path = nein.js.text(args, "path")
+    let path = nein.home.named(nein.js.text(args, "path"))
     let target = nein.guard.landing(if path.is_empty() { "." } else { path }, nein.guard.Context { cwd: copy.clone(), scratch: [], home: h.user.clone() })
     let root = nein.home.real(copy)
     if tool == "write" || tool == "edit" { return if target == root || nein.home.inside(target, root) { "" } else { "Review probes are written only inside the review copy." } }

@@ -254,7 +254,7 @@ fn target(one: Item) -> str {
 
 fn reads_doc(one: Item, doc: str, cwd: str) -> bool {
     if doc.is_empty() || one.failed { return false }
-    if one.name == "read" { return nein.home.absolute(nein.js.text(one.args, "path"), cwd, "") == doc }
+    if one.name == "read" { return nein.home.absolute(nein.home.named(nein.js.text(one.args, "path")), cwd, "") == doc }
     if one.name != "bash" || !is_exploration(one) { return false }
     simple_commands(nein.js.text(one.args, "command")).any({ words => words.any({ word => nein.home.absolute(word, cwd, "") == doc }) })
 }

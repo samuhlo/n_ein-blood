@@ -13,11 +13,7 @@ pub struct Place {
     pub wrap: Vec<str> = []
 }
 
-pub fn Place.full(p: Place, path: str) -> str {
-    // El modelo a veces repite la `@` con la que la persona nombró el fichero.
-    let named = if path.starts_with("@") { path[1..].clone() } else { path.clone() }
-    nein.home.absolute(named, p.cwd, p.user)
-}
+pub fn Place.full(p: Place, path: str) -> str { nein.home.absolute(nein.home.named(path), p.cwd, p.user) }
 
 fn why(e: std.sys.IoError) -> str { e.kind.message() }
 

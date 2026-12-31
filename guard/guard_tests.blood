@@ -382,6 +382,10 @@ test "cada modo decide lo suyo" {
         assert decide(.Manual, Call { tool: "edit", path: "a.ts" }, c) is .Ask { .. }
         assert decide(.Edits, Call { tool: "edit", path: "a.ts" }, c) is .Pass
         assert decide(.Edits, Call { tool: "write", path: ".git/config" }, c) is .Ask { .. }
+        // La herramienta quita la `@`: se juzga la ruta que abrirá.
+        assert decide(.Edits, Call { tool: "edit", path: "@a.ts" }, c) is .Pass
+        assert decide(.Edits, Call { tool: "write", path: "@/etc/b" }, c) is .Ask { .. }
+        assert decide(.Edits, Call { tool: "write", path: "@.git/config" }, c) is .Ask { .. }
         assert decide(.Edits, Call { tool: "bash", command: .Some("mkdir -p a && mv a b") }, c) is .Pass
         assert decide(.Edits, Call { tool: "bash", command: .Some("mv a /etc/b") }, c) is .Ask { .. }
         assert decide(.Edits, Call { tool: "bash", command: .Some("sed -i '' 's/a/b/' x.ts") }, c) is .Pass

@@ -22,5 +22,6 @@ test "revisión cruzada por autor, con respaldo visible" {
         let answer = job.work("revisa")
         assert answer.error.is_empty() && report_in(answer.text)?.summary == "revisado"
         assert job.tool("read", nein.js.parse(r#"{"path":"../proyecto/a.txt"}"#)).failed
+        assert job.tool("read", path_args("@${h.cwd}/a.txt")).failed && !job.tool("read", path_args("@a.txt")).failed
     }
 }
